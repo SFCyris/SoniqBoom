@@ -133,11 +133,16 @@ test('the mixer: a muted voice plays the server render in place of the reference
   assert.equal(q.get('kind'), 'mix');
   assert.equal(q.get('mask'), '6');
   assert.equal(q.get('subsong'), '2');
-  // the first buffer starts where the tune will be when it plays (3 s + the lead)
-  assert.equal(Number(q.get('start')), Math.round((3 + 0.35) * 44100));
-  assert.equal(started[0].when, 10 + 0.35);
-  // the reference's own path ramps out at that instant (5 ms)
-  assert.deepEqual(gateCalls.at(-1), [0, 10 + 0.35]);
+  // the first buffer starts where the tune will be when it plays (3 s + the
+  // lead), and is a short one (a render that can start at the playhead — a
+  // SID mix, sidmix — is heard as soon as it comes)
+  assert.ok(MX.LEAD_S > 0 && MX.LEAD_S <= 0.15, `lead ${MX.LEAD_S}`);
+  assert.equal(Number(q.get('start')), Math.round((3 + MX.LEAD_S) * 44100));
+  assert.equal(Number(q.get('count')), Math.round(MX.FIRST_S * 44100));
+  assert.ok(MX.FIRST_S < MX.CHUNK_S);
+  assert.equal(started[0].when, 10 + MX.LEAD_S);
+  // the reference's own path ramps out from that instant (5 ms, the two crossing over)
+  assert.deepEqual(gateCalls.at(-1), [0, 10 + MX.LEAD_S + MX.RAMP_S]);
   // a seek while muted: the reference stays out (silence, never the muted voice)
   const n0 = gateCalls.length, u0 = urls.length;
   player.currentTime = 40;
@@ -148,12 +153,231 @@ test('the mixer: a muted voice plays the server render in place of the reference
   // the first chunk after the seek starts where the tune will be then; the
   // next one follows it back to back
   const starts = urls.slice(u0).map((u) => Number(new URL(u, 'http://x').searchParams.get('start')));
-  assert.equal(starts[0], Math.round((40 + 0.35) * 44100));
-  if (starts.length > 1) assert.equal(starts[1], starts[0] + 2 * 44100);
+  assert.equal(starts[0], Math.round((40 + MX.LEAD_S) * 44100));
+  if (starts.length > 1) assert.equal(starts[1], starts[0] + Math.round(MX.FIRST_S * 44100));
+  if (starts.length > 2) assert.equal(starts[2], starts[1] + MX.CHUNK_S * 44100);
   m.setAudible(0b111);                                 // all on → the reference
   assert.equal(m.state, 'off');
   assert.equal(gateCalls.at(-1)[0], 1);
   } finally { m.detach(); }
+});
+
+test('the mixer: another set of voices while a mix plays crosses over to it — no silence between', async () => {
+  const gains = [], sources = [];
+  const param = (log) => ({ value: 1, cancelScheduledValues() {},
+    setValueAtTime(v) { this.value = v; },
+    linearRampToValueAtTime(v, t) { this.value = v; log.push([v, t]); } });
+  const ctx = {
+    currentTime: 10,
+    createGain() { const g = { log: [], connect() {}, disconnect() {} }; g.gain = param(g.log); gains.push(g); return g; },
+    createBuffer(ch, n, rate) { return { ch, n, rate, copyToChannel() {} }; },
+    createBufferSource() {
+      const src = { stops: [], connect(g) { src.out = g; }, start(when) { src.when = when; },
+                    stop(at) { src.stops.push(at); } };
+      sources.push(src);
+      return src;
+    },
+  };
+  const gateLog = [];
+  const gate = { gain: param(gateLog) };
+  const player = { currentTime: 3, playing: true, audio: { volume: 0.5, muted: false },
+                   voiceOverlay: () => ({ ctx, input: {}, gate }), on() {} };
+  let hold = null;                                     // (an answer held back: the server rendering)
+  const fetchImpl = async (url) => {
+    const frames = Number(new URL(url, 'http://x').searchParams.get('count'));
+    if (hold) await hold;
+    const h = new Map([['X-Voices-Channels', '2'], ['X-Voices-Frames', String(frames)], ['X-Voices-Total', '9999999']]);
+    return { ok: true, status: 200, headers: { get: (k) => h.get(k) ?? null },
+             arrayBuffer: async () => new ArrayBuffer(frames * 4) };
+  };
+  const m = MX.createVoiceMixer({ player, fetchImpl });
+  m.attach({ id: 't1' }, { voices: ['A', 'B', 'C'], rate: 44100, scope_rate: 22050, scope: true });
+  try {
+    m.setAudible(0b110);                               // Mute voice 1: the first mix
+    await new Promise((r) => setTimeout(r, 30));
+    assert.equal(m.state, 'on');
+    const first = sources.filter((x) => x.when !== undefined);
+    const firstOut = first[0].out;
+    assert.ok(first.length >= 1 && first.every((x) => x.out === firstOut));
+    // Solo voice 2, the server's answer not in yet: the first mix plays on
+    let release;
+    hold = new Promise((r) => { release = r; });
+    ctx.currentTime = 11;
+    m.setAudible(0b010);
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(m.state, 'on');
+    assert.ok(first.every((x) => x.stops.length === 0), 'the first mix stopped before the next came');
+    assert.ok(firstOut.log.every(([v]) => v > 0), 'the first mix faded before the next came');
+    // the answer: the new mix starts at 11 + the lead; there the two cross over
+    hold = null; release();
+    await new Promise((r) => setTimeout(r, 30));
+    const T = 11 + MX.LEAD_S;
+    const next = sources.filter((x) => x.when !== undefined && x.out !== firstOut);
+    assert.ok(next.length >= 1 && next[0].when === T, `next starts ${next[0] && next[0].when}`);
+    // from the instant it starts, the two cross over (RAMP_S), both sounding
+    assert.deepEqual(firstOut.log.at(-1), [0, T + MX.RAMP_S]);
+    assert.deepEqual(next[0].out.log.at(-1), [0.5, T + MX.RAMP_S]);
+    assert.ok(first.every((x) => x.stops.at(-1) === T + MX.RAMP_S));
+    assert.ok(gateLog.every(([v]) => v === 0), 'the reference came back between the mixes');
+    // and another set again: a third mix, the second crossing over to it
+    const before = sources.length;
+    m.setAudible(0b011);
+    await new Promise((r) => setTimeout(r, 30));
+    assert.ok(sources.length > before);
+    assert.ok(next.every((x) => x.stops.length === 1), 'the second mix stopped once, at the third');
+  } finally { m.detach(); }
+});
+
+test('the mixer: a second key before the next mix came — the mix heard plays on to the third', async () => {
+  const sources = [];
+  const param = (log) => ({ value: 1, cancelScheduledValues() {}, setValueAtTime(v) { this.value = v; },
+    linearRampToValueAtTime(v, t) { this.value = v; log.push([v, t]); } });
+  const ctx = {
+    currentTime: 10,
+    createGain() { const g = { log: [], connect() {}, disconnect() {} }; g.gain = param(g.log); return g; },
+    createBuffer(ch, n, rate) { return { ch, n, rate, copyToChannel() {} }; },
+    createBufferSource() {
+      const src = { stops: [], connect(g) { src.out = g; }, start(when) { src.when = when; }, stop(at) { src.stops.push(at); } };
+      sources.push(src); return src;
+    },
+  };
+  const gate = { gain: param([]) };
+  let overlayOk = true;
+  const player = { currentTime: 3, playing: true, audio: { volume: 0.5, muted: false },
+                   voiceOverlay: () => (overlayOk ? { ctx, input: {}, gate } : null), on() {} };
+  const holds = [];
+  const fetchImpl = async (url) => {
+    const frames = Number(new URL(url, 'http://x').searchParams.get('count'));
+    if (holds.length) await holds[0].p;
+    const h = new Map([['X-Voices-Channels', '2'], ['X-Voices-Frames', String(frames)], ['X-Voices-Total', '9999999']]);
+    return { ok: true, status: 200, headers: { get: (k) => h.get(k) ?? null }, arrayBuffer: async () => new ArrayBuffer(frames * 4) };
+  };
+  const hold = () => { let release; const p = new Promise((r) => { release = r; }); holds.push({ p, release }); };
+  const m = MX.createVoiceMixer({ player, fetchImpl });
+  m.attach({ id: 't1' }, { voices: ['A', 'B', 'C'], rate: 44100, scope_rate: 22050, scope: true });
+  try {
+    m.setAudible(0b110);                                   // the first mix
+    await new Promise((r) => setTimeout(r, 30));
+    const first = sources.filter((x) => x.when !== undefined);
+    assert.ok(first.length >= 1);
+    hold();
+    m.setAudible(0b010);                                   // a second key: its mix not in yet …
+    await new Promise((r) => setTimeout(r, 10));
+    m.setAudible(0b100);                                   // … and a third
+    await new Promise((r) => setTimeout(r, 10));
+    assert.ok(first.every((x) => x.stops.length === 0), 'the mix heard was cut before the next came');
+    assert.ok(first[0].out.log.every(([v]) => v > 0), 'the mix heard faded before the next came');
+    holds.shift().release();
+    await new Promise((r) => setTimeout(r, 40));
+    const later = sources.filter((x) => x.when !== undefined && x.out !== first[0].out);
+    assert.ok(later.length >= 1);
+    assert.ok(first.every((x) => x.stops.length === 1 && x.stops[0] === later[0].when + MX.RAMP_S),
+              JSON.stringify(first.map((x) => x.stops)));
+    assert.equal(m.state, 'on');
+    // the overlay gone at a crossover (no Web Audio): a held mix never plays on, unstopped
+    overlayOk = false;
+    m.setAudible(0b001);
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(m.state, 'error');
+    assert.ok(later.every((x) => x.stops.length === 1), 'a held mix left playing');
+  } finally { overlayOk = true; m.detach(); }
+});
+
+test('scopes: a chunk short of what was asked (the render not done) is asked again', async () => {
+  const player = { currentTime: 0.2, playing: true, audio: { volume: 1, muted: false }, on() {} };
+  const starts = [];
+  const fetchImpl = async (url) => {
+    const q = new URL(url, 'http://x').searchParams;
+    const count = Number(q.get('count'));
+    starts.push(Number(q.get('start')));
+    // the server's wait ran out with half the chunk rendered (not done, not marked partial)
+    const frames = count / 2;
+    const h = new Map([['X-Voices-Channels', '2'], ['X-Voices-Frames', String(frames)], ['X-Voices-Done', '0']]);
+    return { ok: true, status: 200, headers: { get: (k) => h.get(k) ?? null },
+             arrayBuffer: async () => new ArrayBuffer(frames * 2 * 2) };
+  };
+  const m = MX.createVoiceMixer({ player, fetchImpl });
+  m.attach({ id: 't1' }, { voices: ['A', 'B'], rate: 44100, scope_rate: 22050, scope: true });
+  const out = new Float32Array(64);
+  const drawing = setInterval(() => m.scopeWindow(0, 64, out), 50);     // (a scope view draws)
+  try {
+    m.wantScopes(true);
+    await new Promise((r) => setTimeout(r, 1200));
+    assert.ok(starts.filter((k) => k === 0).length >= 2, `chunk 0 asked ${starts.filter((k) => k === 0).length}x`);
+  } finally { clearInterval(drawing); m.wantScopes(false); m.detach(); }
+});
+
+test('scopes: a new tune does not wait out the last tune\'s fetch back-off', async () => {
+  const player = { currentTime: 30, playing: true, audio: { volume: 1, muted: false }, on() {} };
+  const asked = [];
+  let fail = true;
+  const fetchImpl = async (url) => {
+    asked.push(url);
+    if (fail) return { ok: false, status: 500, headers: { get: () => null }, arrayBuffer: async () => new ArrayBuffer(0) };
+    const count = Number(new URL(url, 'http://x').searchParams.get('count'));
+    const h = new Map([['X-Voices-Channels', '1'], ['X-Voices-Frames', String(count)], ['X-Voices-Done', '1']]);
+    return { ok: true, status: 200, headers: { get: (k) => h.get(k) ?? null },
+             arrayBuffer: async () => new ArrayBuffer(count * 2) };
+  };
+  const m = MX.createVoiceMixer({ player, fetchImpl });
+  const info = { voices: ['A'], rate: 44100, scope_rate: 22050, scope: true };
+  m.attach({ id: 'old' }, info);
+  const out = new Float32Array(64);
+  const drawing = setInterval(() => m.scopeWindow(0, 64, out), 50);
+  try {
+    m.wantScopes(true);
+    await new Promise((r) => setTimeout(r, 150));
+    assert.ok(asked.some((u) => u.includes('/old/')), 'the first tune asked');
+    fail = false;                         // (its fetch failed: a 4 s back-off)
+    m.attach({ id: 'new' }, info);
+    player.currentTime = 0.2;
+    await new Promise((r) => setTimeout(r, 600));
+    assert.ok(asked.some((u) => u.includes('/new/')), 'the new tune waited out the old back-off');
+  } finally { clearInterval(drawing); m.wantScopes(false); m.detach(); }
+});
+
+// A server answering every scope chunk in full, with ``ch`` voices.
+function fullScopes(ch, starts) {
+  return async (url) => {
+    const q = new URL(url, 'http://x').searchParams;
+    const count = Number(q.get('count'));
+    starts.push(Number(q.get('start')));
+    const h = new Map([['X-Voices-Channels', String(ch)], ['X-Voices-Frames', String(count)], ['X-Voices-Done', '1']]);
+    const pcm = new Int16Array(ch * count).fill(9000);
+    return { ok: true, status: 200, headers: { get: (k) => h.get(k) ?? null }, arrayBuffer: async () => pcm.buffer };
+  };
+}
+
+test('scopes: paused just past a chunk boundary, the chunk before is fetched too — the view is whole', async () => {
+  const player = { currentTime: 10.01, playing: false, audio: { volume: 1, muted: false }, on() {} };
+  const starts = [];
+  const m = MX.createVoiceMixer({ player, fetchImpl: fullScopes(2, starts) });
+  m.attach({ id: 't1' }, { voices: ['A', 'B'], rate: 44100, scope_rate: 22050, scope: true });
+  const out = new Float32Array(1146);
+  const drawing = setInterval(() => m.scopeWindow(0, 1146, out), 50);
+  try {
+    m.wantScopes(true);
+    await new Promise((r) => setTimeout(r, 1200));
+    assert.ok(starts.includes(9 * 22050), `chunks asked: ${[...new Set(starts)]}`);
+    assert.equal(m.scopeReady(1146), 'full');
+    m.scopeWindow(0, 1146, out);
+    assert.equal(out.filter((x) => x === 0).length, 0, 'no silent samples in the view');
+  } finally { clearInterval(drawing); m.wantScopes(false); m.detach(); }
+});
+
+test('scopes: a chunk with fewer voices than the tune (renders for one chip) is asked again, not full', async () => {
+  const player = { currentTime: 3.5, playing: false, audio: { volume: 1, muted: false }, on() {} };
+  const starts = [];
+  const m = MX.createVoiceMixer({ player, fetchImpl: fullScopes(3, starts) });
+  m.attach({ id: 't1' }, { voices: Array.from({ length: 9 }, (_, i) => `V${i + 1}`), rate: 44100, scope_rate: 22050, scope: true });
+  const out = new Float32Array(64);
+  const drawing = setInterval(() => m.scopeWindow(0, 64, out), 50);
+  try {
+    m.wantScopes(true);
+    await new Promise((r) => setTimeout(r, 1500));
+    assert.ok(starts.filter((k) => k === 3 * 22050).length >= 2, `chunk 3 s asked ${starts.filter((k) => k === 3 * 22050).length}x`);
+    assert.equal(m.scopeReady(64), 'partial');
+  } finally { clearInterval(drawing); m.wantScopes(false); m.detach(); }
 });
 
 test('the Voices tab: mounted by the Track Info panel, scopes through the viz engine', () => {

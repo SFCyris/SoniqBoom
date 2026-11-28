@@ -492,6 +492,17 @@ def test_silence_end_counts_only_after_audio():
     dc = _array.array("h", [69, 39] * (rate * 5)).tobytes()
     st = {"heard": False, "quiet": 0}
     assert stream._silence_end(loud + dc, st, ch, rate, 3.0) is not None
+    # libresidfp 1.3's background noise after the music (it replaced the
+    # dither: a silent SID swings 35–40 per block) is silence too
+    import random as _random
+    rnd = _random.Random(5)
+    noise = _array.array("h", [rnd.randint(-20, 20) for _ in range(rate * ch * 5)]).tobytes()
+    st = {"heard": False, "quiet": 0}
+    assert stream._silence_end(loud + noise, st, ch, rate, 3.0) is not None
+    # … and a quiet note is not
+    soft = _array.array("h", [200, 200, -200, -200] * (rate * 5 // 2)).tobytes()   # (each channel swings 400)
+    st = {"heard": False, "quiet": 0}
+    assert stream._silence_end(loud + soft, st, ch, rate, 3.0) is None
 
 
 def test_xmprender_measures_and_renders_one_pass():

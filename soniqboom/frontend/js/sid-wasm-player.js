@@ -19,8 +19,10 @@
  */
 'use strict';
 
+import { psidChipCount } from './vu/vumr.js';
+
 const FLAG_KEY = 'sb.sidWasmPlayback';
-const WORKER_URL = '/assets/js/vu-sid-worker.js?v=6';
+const WORKER_URL = '/assets/js/vu-sid-worker.js?v=7';
 
 export function sidWasmPlaybackEnabled() {
   // Default OFF (opt-in): only an explicit '1' (user turned it on in Settings)
@@ -140,11 +142,13 @@ function _renderAudioVU(sidBytes, subsong, dur) {
 
 /**
  * Render a C64 SID to a playable object URL + its VUMR, in the browser.
- * @returns {Promise<{url:string, wav:ArrayBuffer, vumr:ArrayBuffer|null, frames:number, tune:number|null}|null>}
+ * @returns {Promise<{url:string, wav:ArrayBuffer, vumr:ArrayBuffer|null, frames:number, tune:number|null, chips:number|null}|null>}
+ *   `chips`: the SID chips the engine played the file on (its WAV is their
+ *   mono mix; the VUMR has 3 voices whatever the count).
  *   `url` is an object URL the caller MUST revoke when done; null on any failure
  *   (caller then falls back to the normal server-stream path).
  */
-export async function renderSidForPlayback(trackId, subsong, durSec) {
+export async function renderSidForPlayback(trackId, subsong, durSec, { chipsUnknown = false } = {}) {
   if (_unavailable) return null;
   if (!sidWasmSupported()) {
     _notifyUnavailable('this browser lacks WebAssembly SIMD, which the SID core needs');
@@ -154,14 +158,21 @@ export async function renderSidForPlayback(trackId, subsong, durSec) {
     const res = await fetch(`/api/tracks/${encodeURIComponent(trackId)}/sid`, { credentials: 'include' });
     if (!res.ok) { console.warn('[sid-wasm] /sid fetch failed:', res.status); return null; }
     const sidBytes = await res.arrayBuffer();
-    const { wav, vumr, frames, tune } = await _renderAudioVU(sidBytes, Number(subsong) || 0, durSec);
+    // ``chipsUnknown``: the row stores no chip count (an online collection's
+    // tune before its first play is read).  A 2SID / 3SID file then has nothing
+    // to gain here — this render's meter has 3 voices (the worker's one-chip
+    // meter) and the server refuses its warm; app.js renders its 6 / 9 voices
+    // once the page knows the chips.
+    if (chipsUnknown && psidChipCount(new Uint8Array(sidBytes)) >= 2) return null;
+    const { wav, vumr, frames, tune, chips } = await _renderAudioVU(sidBytes, Number(subsong) || 0, durSec);
     if (!wav || !wav.byteLength) { console.warn('[sid-wasm] render produced no audio'); return null; }
     const url = URL.createObjectURL(new Blob([wav], { type: 'audio/wav' }));
     // Return the raw WAV too (a fresh allocation, distinct from the Blob's copy)
     // so the caller can upload it to warm the server cache — the next play of
     // this SID (any client, cast, offline) then streams it with zero render.
     // ``tune``: the tune the worker rendered, which that upload must name.
-    return { url, wav, vumr: vumr || null, frames: frames || 0, tune: Number.isInteger(tune) ? tune : null };
+    return { url, wav, vumr: vumr || null, frames: frames || 0, tune: Number.isInteger(tune) ? tune : null,
+             chips: Number.isInteger(chips) ? chips : null };
   } catch (e) {
     // A superseded render is a cancellation, not a failure — a newer play took
     // over.  Return a sentinel so the caller abandons quietly (no toast, no

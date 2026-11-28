@@ -1089,7 +1089,15 @@ async def test_a_play_arriving_while_its_pump_is_stopped_gets_real_audio(monkeyp
     body = await asyncio.wait_for(_collect(resp2.body_iterator), timeout=30)
     assert len(body) == int(resp2.headers["content-length"])
     assert body[44:].count(0) == 0                       # every byte the new pump's
-    stream._INFLIGHT_TRANSCODES[tid]["pump_task"].cancel()
+    # Stop the pump and let it end here: cancelled but never run again, it
+    # would leave its ``_TRANSCODE_PROGRESS`` entry (and its fake ffmpeg)
+    # behind, and a library websocket opened by a later test in this worker
+    # gets that entry in its on-connect snapshot.
+    pump = stream._INFLIGHT_TRANSCODES[tid]["pump_task"]
+    pump.cancel()
+    with contextlib.suppress(BaseException):
+        await asyncio.wait_for(pump, timeout=10)
+    assert tid not in stream._TRANSCODE_PROGRESS
 
 
 @pytest.mark.asyncio

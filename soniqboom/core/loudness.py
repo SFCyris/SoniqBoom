@@ -376,9 +376,12 @@ def variant_of(cache_key: str) -> str:
     variant … — as 8 hex digits ("" when it names none).  A tune measured
     under other settings is measured again: a soundfont or chip-model change
     can move a tune's loudness by several dB, while a re-render under the
-    SAME settings (a SID's random power-on state) is not measured again."""
+    SAME settings (a SID's random power-on state) is not measured again — nor
+    one by the SID engine revision of 2.3.2 (``conversion_cache.SID_ENGINE_PART``:
+    the renders differ by −43 to −55 dB)."""
+    from soniqboom.core.conversion_cache import SID_ENGINE_PART
     parts = [p for p in (cache_key or "").split("__")[1:]
-             if not (p.startswith("sub") or p.startswith("dur"))]
+             if not (p.startswith("sub") or p.startswith("dur") or p == SID_ENGINE_PART)]
     if not parts:
         return ""
     import hashlib

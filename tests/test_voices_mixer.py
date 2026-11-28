@@ -130,6 +130,45 @@ def test_a_kss_kssrender_plays_has_no_libgme_voices(clean_registry):
     assert voices.request_chip_vu("t3", 0) is False
 
 
+def test_a_vgm_or_nsfe_libgme_plays_has_its_voices_and_its_sidecar(clean_registry, monkeypatch,
+                                                                   tmp_path):
+    """A VGM / VGZ / NSFe renders under libgme's "e1" key (2.3.0): the
+    voices and the sidecar of that render are libgme's — they read as
+    "unsupported" and the sidecar was never found before."""
+    from soniqboom.core import conversion_cache as cc
+    from soniqboom.core import gme_voices
+    monkeypatch.setattr(gme_voices, "is_available", lambda: True)
+    key = cc._cache_key("t4", "gme", 1, variant="e1")
+    voices.note_chip_vu_wanted("gme", "t4", 1, key, "/x/a.vgz")
+    assert voices.chip_vu_skipped_reason("t4", 1) is None
+    assert voices._family_supported(voices._WANTED["gme:t4:1"])
+    monkeypatch.setattr(cc, "get_conversion_cache_dir", lambda: tmp_path)
+    tid = "abe10000-1111-2222-3333-444444444444"
+    for k in (cc._cache_key(tid, "gme", 1, variant="e1"), cc._cache_key(tid, "gme", 1, variant="kss1")):
+        wav = cc._cache_path(k, "gme")
+        wav.parent.mkdir(parents=True, exist_ok=True)
+        wav.write_bytes(b"RIFF")
+        wav.with_suffix(".vu").write_bytes(b"VUMR")
+    e1 = cc._cache_key(tid, "gme", 1, variant="e1")
+    kss = cc._cache_key(tid, "gme", 1, variant="kss1")
+    with cc._state_lock:
+        cc._meta[kss] = {"path": str(cc._cache_path(kss, "gme")), "format_type": "gme"}
+    try:
+        with cc._state_lock:
+            p_kss = next((Path(e["path"]) for k, e in cc._meta.items() if k == kss), None)
+        assert p_kss is not None
+        # only kssrender's render cached: its sidecar is not libgme's
+        found = cc.get_vu_sidecar_path(tid, 1)
+        assert found != p_kss.with_suffix(".vu")
+        with cc._state_lock:
+            cc._meta[e1] = {"path": str(cc._cache_path(e1, "gme")), "format_type": "gme"}
+        assert cc.get_vu_sidecar_path(tid, 1) == cc._cache_path(e1, "gme").with_suffix(".vu")
+    finally:
+        with cc._state_lock:
+            cc._meta.pop(e1, None)
+            cc._meta.pop(kss, None)
+
+
 # ── the mixer's temp renders ────────────────────────────────────────────────
 
 def test_job_reads_mix_frames_and_half_rate_scope_voices(tmp_path, monkeypatch):

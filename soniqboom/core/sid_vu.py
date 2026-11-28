@@ -70,6 +70,13 @@ def _read_wav_samples(wav_path: Path) -> "tuple[array.array, int] | tuple[None, 
     return samples, rate
 
 
+# A peak this low is a silent render: libresidfp 1.3's background noise (it
+# replaced the dither) reaches |sample| ~20 where every voice is silent —
+# normalised against itself it would draw as a full-scale meter (sidlite,
+# the passes' usual engine, has none).  Music is far louder (−60 dBFS).
+_SILENT_PEAK = 32
+
+
 def build_vu(
     voice_wavs: "list[Path]",
     duration_s: float,
@@ -120,7 +127,7 @@ def build_vu(
         cols.append(col)
 
     peak = max((max(c) for c in cols), default=0)
-    if peak <= 0:
+    if peak <= _SILENT_PEAK:
         return None  # completely silent — no useful meter
 
     mono = bytearray(n_win * channels)

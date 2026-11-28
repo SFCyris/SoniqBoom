@@ -4542,7 +4542,12 @@ a.btn-secondary { display: inline-flex; align-items: center; text-decoration: no
   backdrop-filter: blur(8px);
   -webkit-backdrop-filter: blur(8px);
   display: flex;
-  align-items: center;
+  /* The panel hangs from a fixed top (where a panel at its tallest, 88vh,
+     sits centred): a tab of another height, or a pane that fills in, moves
+     only its bottom edge — never the tab bar under the pointer.  While open
+     it never shrinks either (--ti-hold, js/trackinfo.js): no backdrop shows
+     where the panel was, so a quick second click can't close it. */
+  align-items: flex-start;
   justify-content: center;
 }
 #ti-overlay.hidden { display: none; }
@@ -4563,6 +4568,8 @@ body.ti-open {
   width: 720px;
   max-width: 96vw;
   max-height: 88vh;
+  margin-top: 6vh;
+  min-height: min(var(--ti-hold, 0px), 88vh);
   display: flex;
   flex-direction: column;
   overflow: hidden;

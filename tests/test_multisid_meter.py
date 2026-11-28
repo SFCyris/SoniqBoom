@@ -138,6 +138,8 @@ def jobs(tmp_path, monkeypatch):
         await asyncio.sleep(0.05)
         job.done = True
     monkeypatch.setattr(voices, "_sid_job", fake_sid_job)
+    # (the sidplayfp path these tests are about, whether or not sidmix is installed)
+    monkeypatch.setattr(voices, "_sidmix_binary", lambda: None)
     yield renders
     for j in list(voices._JOBS.values()):
         j.close()
@@ -165,6 +167,92 @@ def test_the_scope_job_has_every_voice_and_the_meter_shares_it(jobs):
         assert await voices.sid_voice_renders(three, "u", 0, Path("t.sid"), 180) is None
     asyncio.run(run())
     assert jobs == [(("t", 0, "scope", 0), 3), (("u", 0, "scope", 0), 3)]   # rendered once each
+
+
+def test_a_job_for_another_chip_count_is_replaced_on_the_tabs_next_ask(jobs, monkeypatch):
+    """A catalogue SID's chip count is stored once its first play's read
+    lands: a scope job begun before (3 voices for a 3SID tune) is replaced
+    on the Voices tab's next ask — never while the meter reads its files,
+    and a meter for another chip count does not take the tab's."""
+    key = ("t", 0, "scope", 0)
+    one = SimpleNamespace(channels=None, format="SID")      # (before the first-play read)
+    three = SimpleNamespace(channels=3, format="SID")
+    src = {"family": "sid", "src": Path("t.sid"), "duration": 180}
+    shown = {"track": one}
+
+    async def resolve(track_id, subsong, request):
+        return track_id, shown["track"], 0
+    monkeypatch.setattr(voices, "_resolve", resolve)
+    from soniqboom.core import data
+
+    async def get_track(track_id):
+        return three                                   # (stored once the read landed)
+    monkeypatch.setattr(data, "get_track", get_track)
+    monkeypatch.setitem(voices._SOURCES, ("t", 0), dict(src, cache_key="k", pin=None))
+
+    async def ask():
+        r = await voices.get_voice_pcm("t", kind="scope", mask=0, start=0, count=10,
+                                       subsong=None, request=None, _user=None)
+        return int(r.headers["X-Voices-Channels"])
+
+    async def run():
+        assert await ask() == 3
+        old = voices._JOBS[key]
+        assert old.chips == 1
+        assert await ask() == 3 and voices._JOBS[key] is old     # (same chips: kept)
+        shown["track"] = three                                    # the read landed
+        old.pins += 1                                             # the meter reads it
+        assert await ask() == 3 and voices._JOBS[key] is old
+        old.pins -= 1
+        assert await ask() == 9                                   # replaced: every voice
+        new = voices._JOBS[key]
+        assert new is not old and new.chips == 3 and not old.work.exists()
+        # a meter for the old count renders on its own: the tab's job stays
+        assert await voices.sid_voice_renders(one, "t", 0, Path("t.sid"), 180) is None
+        assert voices._JOBS[key] is new
+        # a mix made for the old count goes too
+        shown["track"] = one
+        await voices._start_job(one, "t", 0, "mix", 5, src)
+        voices._drop_stale_sid_job(three, "t", 0, "mix", 5)
+        assert ("t", 0, "mix", 5) not in voices._JOBS
+    asyncio.run(run())
+    assert [k for k, _ in jobs].count(key) == 2
+
+
+def test_a_meter_with_the_stored_chip_count_takes_over_a_stale_job(jobs, monkeypatch):
+    """The meter's pass after a catalogue SID's chip count was stored finds the
+    tab's job begun for one chip: that job goes and one set of 9 renders is
+    shared (not 9 of the meter's own, then 9 more for the tab).  A meter whose
+    count is the stale one, or a job being read, is left alone."""
+    key = ("t", 0, "scope", 0)
+    one = SimpleNamespace(channels=None, format="SID")
+    three = SimpleNamespace(channels=3, format="SID")
+    src = {"family": "sid", "src": Path("t.sid"), "duration": 180}
+    from soniqboom.core import data
+
+    async def get_track(track_id):
+        return three
+    monkeypatch.setattr(data, "get_track", get_track)
+
+    async def run():
+        old = await voices._start_job(one, "t", 0, "scope", 0, src)
+        await asyncio.sleep(0.01)                      # (its renders begun)
+        old.pins += 1                                  # (being read: left alone)
+        assert await voices.sid_voice_renders(three, "t", 0, Path("t.sid"), 180) is None
+        assert voices._JOBS[key] is old
+        old.pins -= 1
+        got = await voices.sid_voice_renders(three, "t", 0, Path("t.sid"), 180)
+        assert got is not None and got is not old and got.chips == 3 and len(got.files) == 9
+        assert not old.work.exists() and voices._JOBS[key] is got
+        got.pins -= 1
+        # the tab's next ask shares it (no drop: the same count)
+        voices._drop_stale_sid_job(three, "t", 0, "scope", 0)
+        assert voices._JOBS[key] is got
+        # a meter with the stale count does not take the right job
+        assert await voices.sid_voice_renders(one, "t", 0, Path("t.sid"), 180) is None
+        assert voices._JOBS[key] is got
+    asyncio.run(run())
+    assert [k for k, _ in jobs].count(key) == 2
 
 
 def test_the_meter_pass_builds_from_the_shared_renders(jobs, tmp_path, monkeypatch):
@@ -302,7 +390,7 @@ def test_the_light_engine_draws_and_never_plays(monkeypatch):
     three = SimpleNamespace(channels=3)
     scope = voices._sid_voice_cmds("sidplayfp", Path("t.sid"), three, 0, 180, 1, "scope", 0,
                                    [f"v{i}.wav" for i in range(9)], light=True)
-    assert len(scope) == 9 and all(c[1] == "--sidlite" for c in scope)
+    assert len(scope) == 9 and all("--sidlite" in c[1:3] for c in scope)
     (mix,) = voices._sid_voice_cmds("sidplayfp", Path("t.sid"), three, 0, 180, 1, "mix", 0b11,
                                     ["o.wav"], light=True)
     assert "--sidlite" not in mix                         # (heard: reSIDfp)
@@ -325,3 +413,27 @@ def test_sidlite_is_used_only_where_it_renders(tmp_path, monkeypatch):
         pytest.skip("no sidplayfp here")
     assert s.sidlite_ok(real) is True
     assert not list(tmp_path.glob("sidlite-*"))           # (its probe files are gone)
+
+
+def _js_chip_cases() -> list:
+    """``CHIP_CASES`` of tests/js/multisid_meter.test.mjs — the table
+    vu/vumr.js ``psidChipCount`` is tested on (one table for both)."""
+    import re
+    src = (Path(__file__).resolve().parent / "js" / "multisid_meter.test.mjs").read_text()
+    block = src[src.index("const CHIP_CASES = ["):]
+    block = block[:block.index("];")]
+    rows = re.findall(r"\['(\w{4})', (\d+), (0x[0-9A-Fa-f]+), (0x[0-9A-Fa-f]+), (\d)\]", block)
+    assert len(rows) >= 10
+    return [(m, int(v), int(a, 16), int(b, 16), int(w)) for m, v, a, b, w in rows]
+
+
+@pytest.mark.parametrize("magic,version,a,b,want", _js_chip_cases())
+def test_the_header_chip_count_in_python_and_js(magic, version, a, b, want):
+    """The server's chip count and the desktop meter's (vu/vumr.js
+    ``psidChipCount``, tested on the same table) agree."""
+    from soniqboom.core.metadata import psid_chip_count
+    h = bytearray(0x7C)
+    h[0:4] = magic.encode()
+    h[4:6] = version.to_bytes(2, "big")
+    h[0x7A], h[0x7B] = a, b
+    assert psid_chip_count(bytes(h)) == want

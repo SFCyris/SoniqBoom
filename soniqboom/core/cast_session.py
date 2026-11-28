@@ -643,6 +643,18 @@ class CastSession:
                     if path is None:
                         continue
                     from soniqboom.api import stream as _stream_mod
+                    from soniqboom.core import online_catalog
+                    # (a catalogue 2SID / 3SID tune not yet read on a play:
+                    # its chip count from the file's header, as the cast's
+                    # own play will render it — stereo, under "st")
+                    await online_catalog.store_sid_chips(item.track_id, path)
+                    if not _sid_st and _stream_mod.sid_stereo_by_id(item.track_id):
+                        _sid_st = True
+                        ck = _ck(track_id=item.track_id, format_type="sid",
+                                 subsong=int(item.subsong or 0), duration=target_dur,
+                                 variant="st")
+                        if await is_cache_ready(ck):
+                            continue
                     if not await asyncio.to_thread(_stream_mod._is_c64_sid, path):
                         # A SidMon (Amiga) .sid: uade, as the play renders it.
                         _stream_mod._schedule_prewarm(

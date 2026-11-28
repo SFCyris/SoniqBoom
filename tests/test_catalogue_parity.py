@@ -5,8 +5,9 @@
 module / SID to the web player before its first play (A), open pages take
 what that play read (B), its meter / pattern / SID requests wait for the
 play's download instead of answering "not there" (C), the file's own author
-stays the artist (D), Modland's HVSC mirror has STIL (E), and a SID's first
-play renders its real length (F)."""
+stays the artist (D), Modland's HVSC mirror has STIL (E), a SID's first
+play renders its real length (F), and a 2SID / 3SID tune's first play all its
+chips, in stereo, however late its merge lands (G)."""
 from __future__ import annotations
 
 import asyncio
@@ -17,7 +18,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).parent))
 from test_modland_catalog import (  # noqa: E402,F401  (fixture)
-    ROOT, SERVED, _enable, _tid, env)
+    ROOT, SERVED, _enable, _psid_bytes, _tid, env)
 
 from soniqboom.core import catalogue  # noqa: E402
 from soniqboom.core import modland_catalog as mc  # noqa: E402
@@ -160,6 +161,278 @@ async def test_a_catalogue_sids_first_play_renders_its_hvsc_length(env, monkeypa
             "    track = await _catalogue_sid_read(") in src
     # a local / merged track passes straight through
     assert await stream._catalogue_sid_read(tid, track, ext) is track
+
+
+# ── G ───────────────────────────────────────────────────────────────────────
+
+_SID2 = "HVSC/MUSICIANS/T/Test_Two/Two_2SID.sid"
+_SID3 = "HVSC/MUSICIANS/T/Test_Three/Three_3SID.sid"
+
+
+def _multi_psid(chips: int) -> bytes:
+    """``_psid_bytes`` as a PSID v3 (2SID) / v4 (3SID) tune: its extra chips'
+    addresses at 0x7A / 0x7B ($D420, $D440) — the same length."""
+    h = bytearray(_psid_bytes())
+    h[4:6] = (3 if chips == 2 else 4).to_bytes(2, "big")
+    h[0x7A] = 0x42
+    if chips == 3:
+        h[0x7B] = 0x44
+    return bytes(h)
+
+
+@pytest.fixture
+def multi_sid(monkeypatch):
+    """A 2SID and a 3SID tune in the fake Modland's HVSC mirror (requested
+    before ``env``, which serves and indexes ``SERVED``)."""
+    monkeypatch.setitem(SERVED, _SID2, _multi_psid(2))
+    monkeypatch.setitem(SERVED, _SID3, _multi_psid(3))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("hvsc", [False, True])
+@pytest.mark.parametrize("rel,chips", [(_SID3, 3), (_SID2, 2),
+                                       ("HVSC/MUSICIANS/H/Hubbard_Rob/Commando.sid", 1)])
+async def test_a_multi_sid_tunes_first_play_renders_every_chip_though_its_merge_is_late(
+        multi_sid, env, monkeypatch, rel, chips, hvsc):
+    """G: the play route itself (``/api/stream``) on a catalogue tune whose
+    first-play merge hasn't landed when the render is decided (no HVSC: no
+    wait at all; HVSC: the 4 s wait runs out).  The render, its cache key,
+    the per-voice meter and the voice mixer's source take the chip count of
+    the file's header, stored before the merge; a one-chip tune stays mono
+    and its row as it was."""
+    import httpx
+    from fastapi import FastAPI
+    from fastapi.responses import Response
+    from soniqboom.api import stream, voices
+    from soniqboom.core.conversion_cache import _cache_key
+    await _enable(env)
+
+    class _Cfg:
+        def is_configured(self): return hvsc
+    monkeypatch.setattr("soniqboom.core.hvsc.get_hvsc", lambda: _Cfg())
+    held = asyncio.Event()
+
+    async def late_merge(track_id, local):              # (never lands in this test)
+        try:
+            await held.wait()
+        finally:
+            mc._merging.discard(track_id)               # (as the real merge does)
+    monkeypatch.setattr(mc, "_merge", late_merge)
+    waits = []
+
+    async def wait_runs_out(track_id, timeout):
+        waits.append(timeout)
+        return False
+    monkeypatch.setattr(mc, "await_merge", wait_runs_out)
+    got = {}
+
+    async def progressive(request, sid_path, subsong, duration, full_key, base_headers,
+                          background=None, web=False, stereo=False, chips=1):
+        got.update(key=full_key, stereo=stereo, chips=chips, dur=duration)
+        return Response(b"", media_type="audio/wav")
+    monkeypatch.setattr(stream, "_serve_sid_progressive", progressive)
+    monkeypatch.setattr(stream, "ensure_sid_vu_sidecar",
+                        lambda *a, chips=1, **k: got.update(meter_chips=chips))
+    sources = []
+    real_note = voices.note_voice_source
+    monkeypatch.setattr(voices, "note_voice_source",
+                        lambda fam, tid, sub, key, *a, **k: (sources.append(key),
+                                                             real_note(fam, tid, sub, key, *a, **k)))
+
+    async def _noauth(*a, **k):
+        return None
+    monkeypatch.setattr(stream, "_require_stream_auth", _noauth)
+    app = FastAPI()
+    app.include_router(stream.router, prefix="/api")
+    tid = _tid(rel)
+    assert not (env["store"].get_track(tid) or {}).get("channels")     # (the bare index row)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),
+                                 base_url="http://t") as c:
+        r = await c.get(f"/api/stream/{tid}")
+    assert r.status_code == 200, r.text
+    row = env["store"].get_track(tid)
+    assert not mc.is_merged(row)                         # the merge didn't do it
+    assert waits == ([4.0] if hvsc else [])
+    want_key = _cache_key(tid, "sid", 0, duration=got["dur"],
+                          variant="st" if chips > 1 else None)
+    assert got["key"] == want_key and sources == [want_key]
+    assert got["stereo"] is (chips > 1)
+    assert got["chips"] == chips and got["meter_chips"] == chips
+    assert row.get("channels") == (chips if chips > 1 else None)
+    held.set()
+
+
+@pytest.mark.asyncio
+async def test_the_chip_count_is_stored_only_for_an_unread_catalogue_c64_sid(
+        multi_sid, env, monkeypatch, tmp_path):
+    from soniqboom.core import online_catalog
+    await _enable(env)
+    store = env["store"]
+    f3 = tmp_path / "three.sid"
+    f3.write_bytes(_multi_psid(3))
+    tid = _tid(_SID3)
+    await online_catalog.store_sid_chips(tid, tmp_path / "missing.sid")   # (no file: nothing)
+    assert not store.get_track(tid).get("channels")
+    store.update_track_fields(tid, {"mtime": 5.0})                        # read on a play already
+    await online_catalog.store_sid_chips(tid, f3)
+    assert not store.get_track(tid).get("channels")
+    store.update_track_fields(tid, {"mtime": 0})
+    await online_catalog.store_sid_chips(tid, f3)
+    assert store.get_track(tid)["channels"] == 3
+    # not a SID by its name (a module), whatever its bytes say
+    mod = _tid("Protracker/Test Artist/tiny song.mod")
+    await online_catalog.store_sid_chips(mod, f3)
+    assert not store.get_track(mod).get("channels")
+    # a SidMon (Amiga) .sid: no PSID header, one chip, nothing written
+    amiga = tmp_path / "a.sid"
+    amiga.write_bytes(b"\x00" * 200)
+    tid2 = _tid(_SID2)
+    await online_catalog.store_sid_chips(tid2, amiga)
+    assert not store.get_track(tid2).get("channels")
+
+
+@pytest.mark.asyncio
+async def test_a_play_cancelled_while_the_chips_are_read_releases_its_archive_pin(
+        env, monkeypatch, tmp_path):
+    """The chip read is the resolver's one wait after a ZIP member's pin is
+    taken: cancelled there (the play gone), the pin is released — the
+    caller never gets it to release."""
+    from types import SimpleNamespace
+    from soniqboom.api import stream
+    from soniqboom.core import filesource, online_catalog
+    await _enable(env)
+    sid = tmp_path / "Tune_3SID.sid"
+    sid.write_bytes(_multi_psid(3))
+    track = SimpleNamespace(id="pack-member", path=f"{ROOT}:/Some Packs/pack.zip::Tune_3SID.sid",
+                            genre=["Chiptune", "C64"], file_size=len(sid.read_bytes()), mtime=0)
+    monkeypatch.setattr(filesource, "get_source", lambda root: object())
+    monkeypatch.setattr(catalogue, "is_cached", lambda p: True)
+    monkeypatch.setattr(catalogue, "permit_play", lambda p: True)
+    monkeypatch.setattr(stream, "_refuse_cache_flood", lambda p, t: None)
+
+    async def no_package(track_id, path_str, lane):
+        return None
+    monkeypatch.setattr(stream, "_catalogue_expand", no_package)
+    monkeypatch.setattr(stream._remote_zip, "archive_for_member",
+                        lambda *a, **k: tmp_path / "pack.zip")
+
+    async def extracted(path_str, track_id, bank_fallback=None):
+        return sid
+    monkeypatch.setattr(stream, "_get_or_extract_zip_member", extracted)
+    pins = []
+    monkeypatch.setattr(stream, "_zip_pin", lambda tid: pins.append(("pin", tid)))
+    monkeypatch.setattr(stream, "_zip_unpin", lambda tid: pins.append(("unpin", tid)))
+
+    merges = []
+    monkeypatch.setattr(online_catalog, "merge_after_play", lambda tid, p: merges.append((tid, p)))
+
+    async def cancelled(track_id, local_path):
+        raise asyncio.CancelledError
+    monkeypatch.setattr(online_catalog, "store_sid_chips", cancelled)
+    with pytest.raises(asyncio.CancelledError):
+        await stream._resolve_play_source("pack-member", track)
+    assert pins == [("pin", "pack-member"), ("unpin", "pack-member")]
+    assert merges == [("pack-member", sid)]              # (the read still happens)
+
+    async def read(track_id, local_path):
+        return None
+    monkeypatch.setattr(online_catalog, "store_sid_chips", read)
+    pins.clear()
+    path, ext, _n, pin = await stream._resolve_play_source("pack-member", track)
+    assert (path, ext, pin) == (sid, ".sid", "pack-member") and pins == [("pin", "pack-member")]
+
+
+def test_every_play_path_that_fetches_a_catalogue_tune_stores_the_chips_first():
+    """The play resolver (play, prewarm, endless, Track Info reads), the cast
+    stream's two fetches and the cast lookahead store the chip count before
+    the render is decided (the merge follows)."""
+    import inspect
+    from soniqboom.api import cast_stream, stream
+    from soniqboom.core import cast_session
+    src = inspect.getsource(stream._resolve_play_source)
+    assert "await online_catalog.note_local_copy(track_id, path)" in src
+    assert "merge_after_play" not in src                 # (only through note_local_copy)
+    cs = inspect.getsource(cast_stream)
+    assert cs.count("await online_catalog.note_local_copy(track_id, path_obj)") == 2
+    assert "merge_after_play" not in cs
+    assert "await online_catalog.store_sid_chips(item.track_id, path)" in inspect.getsource(
+        cast_session)
+
+
+@pytest.mark.asyncio
+async def test_the_merge_is_scheduled_even_when_the_chip_read_is_cancelled(monkeypatch):
+    from soniqboom.core import online_catalog
+    merged = []
+    monkeypatch.setattr(online_catalog, "merge_after_play", lambda tid, p: merged.append(tid))
+
+    async def cancelled(track_id, local_path):
+        raise asyncio.CancelledError
+    monkeypatch.setattr(online_catalog, "store_sid_chips", cancelled)
+    with pytest.raises(asyncio.CancelledError):
+        await online_catalog.note_local_copy("a", "/x.sid")
+    assert merged == ["a"]
+
+    async def read(track_id, local_path):
+        return None
+    monkeypatch.setattr(online_catalog, "store_sid_chips", read)
+    await online_catalog.note_local_copy("b", "/x.sid")
+    assert merged == ["a", "b"]
+
+
+@pytest.mark.asyncio
+async def test_open_pages_are_told_when_the_chips_are_stored_and_only_then(
+        multi_sid, env, monkeypatch, tmp_path):
+    """The desktop page re-reads the row (``track_updated``): its meter leaves
+    the browser's one-chip render for the server's 6 / 9 voices."""
+    from soniqboom.api import library
+    from soniqboom.core import online_catalog
+    await _enable(env)
+    told = []
+
+    async def broadcast(track_id):
+        told.append(track_id)
+    monkeypatch.setattr(library, "broadcast_track_updated", broadcast)
+    f3 = tmp_path / "three.sid"
+    f3.write_bytes(_multi_psid(3))
+    tid = _tid(_SID3)
+    await online_catalog.store_sid_chips(tid, f3)
+    await asyncio.sleep(0)
+    assert told == [tid]
+    await online_catalog.store_sid_chips(tid, f3)        # (stored already: nothing new)
+    await asyncio.sleep(0)
+    assert told == [tid]
+    one = tmp_path / "one.sid"
+    one.write_bytes(_psid_bytes())
+    commando = _tid("HVSC/MUSICIANS/H/Hubbard_Rob/Commando.sid")
+    await online_catalog.store_sid_chips(commando, one)  # (one chip: no write, no word)
+    await asyncio.sleep(0)
+    assert told == [tid]
+
+
+@pytest.mark.asyncio
+async def test_a_row_read_by_another_paths_merge_is_taken_with_its_length(env, monkeypatch):
+    """A merge another path started (a prewarm, Track Info) finished before
+    the play reached ``_catalogue_sid_read``: the play takes the read row —
+    its HVSC length — though the chip counts agree."""
+    from types import SimpleNamespace
+    from soniqboom.api import stream
+    from soniqboom.core.data import get_track
+    await _enable(env)
+
+    class _Cfg:
+        def is_configured(self): return True
+    monkeypatch.setattr("soniqboom.core.hvsc.get_hvsc", lambda: _Cfg())
+
+    async def no_task(track_id, timeout):
+        return False
+    monkeypatch.setattr(mc, "await_merge", no_task)
+    tid = _tid("HVSC/MUSICIANS/H/Hubbard_Rob/Commando.sid")
+    held = await get_track(tid)                          # (the play's row: unread)
+    env["store"].update_track_fields(tid, {"mtime": 5.0, "hvsc_lengths": [123.0],
+                                           "duration": 123.0})
+    got = await stream._catalogue_sid_read(tid, held, ".sid")
+    assert got is not held and got.hvsc_lengths == [123.0]
+    assert stream._sid_target_seconds(got, 0) == 123
 
 
 # ── C ───────────────────────────────────────────────────────────────────────
@@ -314,8 +587,13 @@ async def test_a_sids_first_play_waits_only_with_hvsc_for_a_c64_tune(env, monkey
 def test_the_refresh_rebuilds_the_meter_only_when_what_picks_it_changed():
     src = (Path(__file__).resolve().parent.parent / "soniqboom/frontend/js/app.js").read_text()
     body = src[src.index("async function _refreshTrack"):src.index("// A Track Info save")]
-    assert "if (!perVoice && ('format' in changed || 'genre' in changed)) _handleVU(cur);" in body
-    assert "'channels' in changed" not in body
+    assert "else if (!perVoice && ('format' in changed || 'genre' in changed)) _handleVU(cur);" in body
+    # A channels change rebuilds only a 2SID / 3SID tune's meter, and only one
+    # short of its voices (the browser's one-chip render) — never a live one.
+    assert body.count("'channels' in changed") == 1
+    assert "if ('channels' in changed && multiSidTrack(cur)) _sidChipsLearned(cur);" in body
+    learned = src[src.index("function _sidChipsLearned"):src.index("// Fetch the raw .sid")]
+    assert "if (_vumr && _vumr.channels >= vuExpectedVoices(t)) return;" in learned
     assert "Library.patchTrack(id, changed || fields)" in body
     ti = (Path(__file__).resolve().parent.parent / "soniqboom/frontend/js/trackinfo.js").read_text()
     # An open edit form is never redrawn under the listener's typing.

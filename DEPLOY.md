@@ -61,8 +61,9 @@ mkdir -p music
 
 # 3. Build and start (first run takes a few minutes — it compiles the
 #    retro-format players; after that, starts in seconds).  To leave out the
-#    online collections or the scene information, first uncomment
-#    SONIQBOOM_COLLECTIONS / SONIQBOOM_SCENE_INFO in docker-compose.yml (see Step 2).
+#    online collections, the scene information, the SoundFonts or the game-title
+#    lists, first uncomment SONIQBOOM_COLLECTIONS / SONIQBOOM_SCENE_INFO /
+#    SONIQBOOM_SOUNDFONTS / SONIQBOOM_GAME_TITLES in docker-compose.yml (see Step 2).
 docker compose up -d
 
 # 4. Create your login — replace 'me' and the password with your own (keep the quotes)
@@ -107,10 +108,16 @@ On its first start, a new deployment (an empty data volume) also switches on the
 your library and fetched when you play them; the Modland catalogue needs about 1 GB more
 memory) and downloads the **scene information**
 (HVSC song lengths and STIL, the Modland checksum list, the UADE song database and
-Demozoo, about 250 MB). To leave either out, or pick some, set
-`SONIQBOOM_COLLECTIONS` / `SONIQBOOM_SCENE_INFO` (the `environment:` lines in
+Demozoo, about 250 MB). It also downloads what SoniqBoom can't include: the
+**SoundFonts** for MIDI that the server can fetch (GeneralUser GS, FluidR3 GM — already in
+the image —, MuseScore General and TimGM6mb, about 250 MB) and the **TOSEC and Redump
+game-title lists** (the TOSEC pack is a download of about 100 MB). To leave any of them out,
+or pick some, set `SONIQBOOM_COLLECTIONS` / `SONIQBOOM_SCENE_INFO` /
+`SONIQBOOM_SOUNDFONTS` / `SONIQBOOM_GAME_TITLES` (the `environment:` lines in
 `docker-compose.yml`) before the first start (see [Configuration](#configuration)); after
-it, add or remove them as described in [Handy commands](#handy-commands).
+it, add or remove them as described in [Handy commands](#handy-commands). The Roland
+MT-32 / CM-32L ROMs for the MT-32 synth are never downloaded: they are Roland's, and only
+your own copies can be used (gear → **Renderers → MIDI synths**).
 
 ---
 
@@ -545,6 +552,8 @@ player cancels that request when you skip to another track.
 | `TZ` | container default | Set e.g. `Europe/Berlin` for correct log/scan timestamps. |
 | `SONIQBOOM_COLLECTIONS` | `yes` | Read at a new deployment's first start only: which online collections to switch on — `yes`, `no`, or a comma-separated list of `modland`, `hvsc`, `aminet`, `sceneorg`. Any other value adds none. |
 | `SONIQBOOM_SCENE_INFO` | `yes` | Read at a new deployment's first start only: which scene information to download — `yes`, `no`, or a comma-separated list of `hvsc`, `modland`, `songdb`, `demozoo`. Any other value adds none. |
+| `SONIQBOOM_SOUNDFONTS` | `yes` (the image) | Read at a new deployment's first start only: which SoundFonts to download — `yes`, `no`, or a comma-separated list of `generaluser`, `fluidr3`, `musescore`, `timgm6mb`. Any other value adds none. Outside the Docker image (not set): none. |
+| `SONIQBOOM_GAME_TITLES` | `yes` (the image) | Read at a new deployment's first start only: which game-title lists to download — `yes`, `no`, or a comma-separated list of `tosec`, `redump`. Any other value adds none. Outside the Docker image (not set): none. |
 | `SONIQBOOM_SUBSONIC_CORS` | `1` | Set to `0` to stop web-based Subsonic players hosted on other sites from calling `/rest`. Native apps are not affected. |
 | `SONIQBOOM_CORS_ORIGINS` | not set | Comma-separated list of web origins (e.g. `https://dashboard.example.com`) allowed to call `/api` from a browser, with the browser's SoniqBoom sign-in. By default only SoniqBoom's own pages can; a page of any other origin — another port of the same host included — can't change anything through `/api` or open its live connections (403). |
 | `SONIQBOOM_FRAME_ANCESTORS` | not set | Space- or comma-separated list of web origins whose pages may show SoniqBoom's web UI in a frame (by default only SoniqBoom's own pages can). |
@@ -600,6 +609,12 @@ docker compose exec soniqboom soniqboom collections add
 docker compose exec soniqboom soniqboom scene-info add
                                 # download the scene information (all, or name some:
                                 # hvsc modland songdb demozoo); `scene-info list` lists them
+docker compose exec soniqboom soniqboom soundfonts add
+                                # download the SoundFonts (all, or name some: generaluser
+                                # fluidr3 musescore timgm6mb); `soundfonts list` lists them
+docker compose exec soniqboom soniqboom game-titles add
+                                # download the TOSEC and Redump game-title lists (both, or
+                                # name one); `game-titles remove tosec` deletes one
 docker compose exec soniqboom soniqboom collections remove aminet
                                 # switch a collection off (name one or more, or all)
 docker compose exec soniqboom soniqboom scene-info remove demozoo
@@ -642,7 +657,7 @@ in for 15 minutes, even with the right password; `docker compose restart` ends t
   under `tini`, and Docker's health check asks `/api/health` every 30 seconds.
 - **Renderers degrade gracefully.** If a format won't play, the player names the package
   it needs; everything else keeps working. The image includes every player: ffmpeg,
-  FluidSynth and adplay from Debian; libopenmpt / openmpt123 0.8.9, sidplayfp 3.1.0
+  FluidSynth and adplay from Debian; libopenmpt / openmpt123 0.8.10, sidplayfp 3.2.3
   (with the reSIDfp engine), libgme 0.6.5, psgplay, sc68, `kssrender` (MSX KSS and MGSDRV
   songs, built from libkss with the MGSDRV driver), `dsfrender` (Dreamcast and Naomi DSF, built from Highly Theoretical and
   psflib), `milkyrender` (early DSIK `.dsm` modules, built from MilkyPlay), `mlrender`
@@ -670,7 +685,7 @@ in for 15 minutes, even with the right password; `docker compose restart` ends t
   and `-lzs-` — and an archive packed with another method (`-lh2-`, `-lh3-`, `-pm0-` …
   `-pm2-`, `-lk7-`) with the `lha` program from Debian's lhasa package.
 - **Face The Music.** `.ftm` modules (and `FTM.title` names in archives) play through the
-  image's libopenmpt 0.8.9; a module saved without its samples doesn't play. A FamiTracker
+  image's libopenmpt 0.8.10; a module saved without its samples doesn't play. A FamiTracker
   `.ftm` module is told apart by its content and plays through `furnace-headless`, as
   does a DefleMask `.dmf` module (X-Tracker, DSMI Compact and Software Visions `.dmf`
   modules play through libopenmpt).
@@ -695,7 +710,9 @@ in for 15 minutes, even with the right password; `docker compose restart` ends t
   with **Refresh now**, again after a failed read, and shortly after a start that finds its
   index missing or out of date (as after an update); it downloads a tune when you play it,
   when it is about to play or when you open its Track Info.
-- **Other downloads** you start under gear → **Metadata** reach their own sites over HTTPS:
+- **Other downloads** you start under gear → **Metadata** (and a new deployment's first
+  start, unless `SONIQBOOM_SCENE_INFO` / `SONIQBOOM_GAME_TITLES` leave them out) reach their
+  own sites over HTTPS:
   `ftp.modland.com` (Scene origin), `raw.githubusercontent.com` and `api.github.com`
   (song database, and its check for newer data), `data.demozoo.org` (Demozoo; also once by
   itself after an update that needs a newer Demozoo index) and `www.tosecdev.org` (TOSEC);
@@ -725,10 +742,13 @@ in for 15 minutes, even with the right password; `docker compose restart` ends t
   - `api.listenbrainz.org` / `ws.audioscrobbler.com` (last.fm) for scrobbling, once an
     account is connected (a scrobble that couldn't be sent is tried again every minute,
     from startup on);
-  - downloads you start under gear → **Renderers**: the SoundFonts under **Download Known
-    Soundfonts** come from Dropbox, SourceForge, `ftp.osuosl.org`, `archive.org` and
-    `musical-artifacts.com`, and **Download bundled ffmpeg** (offered when ffmpeg is
-    missing or incomplete) from `github.com`.
+  - downloads you start under gear → **Renderers** (the SoundFonts also at a new
+    deployment's first start, unless `SONIQBOOM_SOUNDFONTS` leaves them out): the SoundFonts
+    under **Download Known Soundfonts** come from Dropbox (`dropbox.com`,
+    `dropboxusercontent.com`), SourceForge (`sourceforge.net` and its download mirrors),
+    `ftp.osuosl.org` and `raw.githubusercontent.com` (three more there are links to their own pages, for your
+    browser), and **Download bundled ffmpeg** (offered when ffmpeg is missing or incomplete)
+    from `github.com`.
 
   With `SONIQBOOM_OFFLINE=1` (see [Configuration](#configuration)) the server contacts none
   of the hosts in these notes; network shares on your own network still work.
@@ -736,15 +756,14 @@ in for 15 minutes, even with the right password; `docker compose restart` ends t
 - **MIDI** plays with the General-MIDI SoundFont FluidR3_GM (Debian's `fluid-soundfont-gm`)
   out of the box; add richer SoundFonts later under gear → **Renderers → Soundfonts**
   (they're stored in `/data/soniqboom/soundfonts`, on the volume).
-- **Casting (Beta) and the DLNA Media Server (Beta).** The image doesn't include the
-  Python packages casting uses (`pychromecast`, `pyatv`, `async-upnp-client`); when no
-  device is found, the cast picker lists the ones missing. Both casting and the DLNA
+- **Casting (Beta) and the DLNA Media Server (Beta).** The image includes the Python
+  packages casting uses (`pychromecast`, `pyatv`, `async-upnp-client`). Both casting and the DLNA
   Media Server find devices or announce themselves by multicast on your network (the
   DLNA Media Server on UDP port 1900) and give devices the server's own address, so on
   Docker's default network they see the container's internal address instead of your
   machine's. They need the container on the host's network (on a Linux host:
   `network_mode: host` in place of `ports:` in `docker-compose.yml`, or `--network host`
-  in place of `-p` with `docker run`); casting also needs those packages added to the image.
+  in place of `-p` with `docker run`).
 - **Licences and source code**: each [GitHub release](https://github.com/SFCyris/SoniqBoom/releases)
   includes the source code of the third-party programs in the prebuilt image, a list of its
   Debian packages and their source packages — see [THIRD-PARTY-LICENSES.md](THIRD-PARTY-LICENSES.md#source-code-for-distributed-binaries).

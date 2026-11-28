@@ -1,0 +1,35 @@
+--- a/src/sidemu.cpp
++++ b/src/sidemu.cpp
+@@ -18,6 +18,9 @@
+  * You should have received a copy of the GNU General Public License
+  * along with this program; if not, write to the Free Software
+  * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
++ *
++ * Modified 2026-11-27 for SoniqBoom (soniqboom/native/sidmix): voice() applies
++ * a change of a voice's mute at once.
+  */
+ 
+ #include "sidemu.h"
+@@ -62,7 +65,22 @@
+ void sidemu::voice(unsigned int voice, bool mute)
+ {
+     if (voice < 4) LIKELY
++    {
++        const bool changed = isMuted[voice] != mute;
+         isMuted[voice] = mute;
++        // SoniqBoom: a mute takes effect at the voice's next control register
++        // write (writeReg), which some players make only at the next note.
++        // Write the last value again, so a change made while the tune plays
++        // applies now: muted, the waveform and gate bits are masked off (the
++        // envelope goes to release); unmuted, they are back.
++        if (changed && isLocked)
++        {
++            static const uint_least8_t reg[4] = { 0x04, 0x0b, 0x12, 0x18 };
++            uint8_t regs[0x20];
++            getStatus(regs);
++            writeReg(reg[voice], regs[reg[voice]]);
++        }
++    }
+ }
+ 
+ void sidemu::filter(bool enable)

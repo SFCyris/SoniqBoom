@@ -22,6 +22,11 @@ ALL_COLL = ["modland", "hvsc", "aminet", "sceneorg"]
 ALL_SCENE = ["hvsc", "modland", "songdb", "demozoo"]
 
 
+def K(**kinds) -> dict:
+    """A ``{kind: [names]}`` of every request kind — the ones not given empty."""
+    return {k: list(kinds.get(k, [])) for k in sr.KINDS}
+
+
 @pytest.fixture
 def clean(monkeypatch, tmp_path):
     """The suite's conf without a ``setup`` section, put back afterwards; an
@@ -60,7 +65,7 @@ def test_choices_parse():
 def test_requests_add_up_in_a_fixed_order(clean):
     assert sr.request("collections", ["aminet"]) == ["aminet"]
     assert sr.request("collections", ["hvsc", "aminet"]) == ["hvsc", "aminet"]
-    assert sr.pending() == {"collections": ["hvsc", "aminet"], "scene_info": []}
+    assert sr.pending() == K(collections=["hvsc", "aminet"], scene_info=[])
     sr._drop("collections", "hvsc")
     assert sr.pending()["collections"] == ["aminet"]
 
@@ -75,8 +80,8 @@ def test_requests_add_up_in_a_fixed_order(clean):
 ])
 def test_a_new_installs_first_start(clean, env, coll, scene):
     chosen = sr.first_start_defaults(env)
-    assert chosen == {"collections": coll, "scene_info": scene}
-    assert sr.pending() == {"collections": coll, "scene_info": scene}
+    assert chosen == K(collections=coll, scene_info=scene)
+    assert sr.pending() == K(collections=coll, scene_info=scene)
     assert sr.asked()
     sr._drop("collections", "aminet")
     assert sr.first_start_defaults(env) is None        # once only
@@ -87,7 +92,7 @@ def test_an_existing_install_is_not_changed(clean):
     (clean / "library.json").write_text("{}")
     assert sr.first_start_defaults({}) is None
     assert not sr.asked()                       # (the installer asks it, once)
-    assert sr.pending() == {"collections": [], "scene_info": []}
+    assert sr.pending() == K(collections=[], scene_info=[])
 
 
 # ── The CLI (a process of its own, on a conf and data folder of its own) ────
@@ -112,7 +117,7 @@ def test_cli_add_and_list(tmp_path):
     r, setup = _cli(tmp_path, "collections", "add", "hvsc", "sceneorg")
     assert r.returncode == 0, r.stderr
     assert "Requested: HVSC (High Voltage SID Collection), scene.org." in r.stdout
-    assert setup["pending"] == {"collections": ["hvsc", "sceneorg"], "scene_info": []}
+    assert setup["pending"] == K(collections=["hvsc", "sceneorg"], scene_info=[])
     r, setup = _cli(tmp_path, "scene-info", "add")                  # (all)
     assert setup["pending"]["scene_info"] == ALL_SCENE
     r, _ = _cli(tmp_path, "collections", "list")
@@ -129,7 +134,7 @@ def test_cli_first_run_setup(tmp_path):
     # no terminal: yes to both, unless a flag says no
     r, setup = _cli(tmp_path, "first-run-setup", "--scene-info", "no")
     assert r.returncode == 0, r.stderr
-    assert setup["pending"] == {"collections": ALL_COLL, "scene_info": []}
+    assert setup["pending"] == K(collections=ALL_COLL, scene_info=[])
     assert setup["asked"] is True
     # asked once only: a second run changes nothing
     r, setup2 = _cli(tmp_path, "first-run-setup")
@@ -148,7 +153,7 @@ def test_cli_first_run_setup_on_an_existing_library(tmp_path):
                     conf={"setup": {"first_run_done": True}})
     assert r.returncode == 0, r.stderr
     assert setup["asked"] is True and "first_run_done" not in setup
-    assert setup["pending"] == {"collections": ["aminet"], "scene_info": []}
+    assert setup["pending"] == K(collections=["aminet"], scene_info=[])
     assert "Checking what is already set up" in r.stdout
 
 
@@ -160,7 +165,7 @@ def test_cli_an_update_without_a_terminal_takes_only_the_flags(tmp_path):
     r, setup = _cli(tmp_path, "first-run-setup", "--collections", "no")
     assert r.returncode == 0, r.stderr
     assert setup["asked"] is True
-    assert sr._pending_of({"setup": setup}) == {"collections": [], "scene_info": []}
+    assert sr._pending_of({"setup": setup}) == K(collections=[], scene_info=[])
 
 
 def test_cli_reads_the_library_when_no_server_recorded_it(tmp_path):
@@ -273,7 +278,7 @@ def test_cli_first_run_mentions_what_is_already_there(tmp_path):
             "— left as is.") in out
     assert "scene.org is already on — left as is." in out
     assert "To add it anyway: Settings → Collections" in out
-    assert setup["pending"] == {"collections": ["modland"], "scene_info": []}
+    assert setup["pending"] == K(collections=["modland"], scene_info=[])
     assert "Online collections: modland" in out
 
 
@@ -412,9 +417,10 @@ async def test_every_request_does_what_its_switch_does(clean, calls):
     sr.request("collections", ["modland", "aminet", "sceneorg"])
     sr.request("scene_info", ALL_SCENE)
     done = await sr.apply_pending()
-    assert done == {"collections": ["modland", "aminet", "sceneorg"], "scene_info": ALL_SCENE,
-                    "removed": {"collections": [], "scene_info": []},
-                    "left": {"collections": [], "scene_info": []}}
+    assert done == {**K(collections=["modland", "aminet", "sceneorg"], scene_info=ALL_SCENE),
+                    "removed": K(collections=[], scene_info=[]),
+                    "left": K(collections=[], scene_info=[]),
+                    "dropped": K(collections=[], scene_info=[])}
     assert got == [
         ("modland", {"enabled": True}),
         ("online", "aminet", {"enabled": True}),
@@ -424,7 +430,7 @@ async def test_every_request_does_what_its_switch_does(clean, calls):
         ("songdb", "auto", True), ("songdb", "refresh"),
         ("demozoo", "refresh"), ("demozoo", "apply"),
     ]
-    assert sr.pending() == {"collections": [], "scene_info": []}
+    assert sr.pending() == K(collections=[], scene_info=[])
     # asked again once the indexes are in: already there, left as is
     got.clear()
     sr.request("scene_info", ["modland", "songdb", "demozoo"])
@@ -444,7 +450,7 @@ async def test_a_failed_download_waits_and_a_local_hvsc_folder_stays(clean, call
     # the local HVSC folder is kept; the failed download stays requested
     assert (done["collections"], done["left"]["scene_info"]) == (["modland"], ["hvsc"])
     assert ("settings", {"renderers": {"hvsc_source": "online"}}) not in got
-    assert sr.pending() == {"collections": [], "scene_info": ["demozoo"]}
+    assert sr.pending() == K(collections=[], scene_info=["demozoo"])
     got.clear()
     await sr.apply_pending()                           # (within the hour: not again)
     assert got == []
@@ -596,8 +602,8 @@ async def test_the_real_switch_handler(clean, monkeypatch):
 def test_the_later_request_for_a_name_wins(clean):
     sr.request("collections", ["hvsc", "aminet"])
     sr.request("collections", ["aminet"], remove=True)
-    assert sr.pending() == {"collections": ["hvsc"], "scene_info": []}
-    assert sr.pending(remove=True) == {"collections": ["aminet"], "scene_info": []}
+    assert sr.pending() == K(collections=["hvsc"], scene_info=[])
+    assert sr.pending(remove=True) == K(collections=["aminet"], scene_info=[])
     sr.request("collections", ["aminet"])
     assert sr.pending(remove=True)["collections"] == []
     assert sr.pending()["collections"] == ["hvsc", "aminet"]
@@ -669,7 +675,7 @@ async def test_every_removal_does_what_its_switch_or_reset_does(clean, removals)
     sr.request("collections", ["modland", "sceneorg"], remove=True)
     sr.request("scene_info", ALL_SCENE, remove=True)
     done = await sr.apply_pending()
-    assert done["removed"] == {"collections": ["modland", "sceneorg"], "scene_info": ALL_SCENE}
+    assert done["removed"] == K(collections=["modland", "sceneorg"], scene_info=ALL_SCENE)
     assert got == [
         ("modland", {"enabled": False}),
         ("online", "sceneorg", {"enabled": False}),
@@ -680,7 +686,7 @@ async def test_every_removal_does_what_its_switch_or_reset_does(clean, removals)
         ("demozoo", "reset"),
     ]
     assert not any(f.exists() or f.with_name(f.name + "-wal").exists() for f in files.values())
-    assert sr.pending(remove=True) == {"collections": [], "scene_info": []}
+    assert sr.pending(remove=True) == K(collections=[], scene_info=[])
 
 
 async def test_a_failed_reset_keeps_the_download_and_waits(clean, removals):

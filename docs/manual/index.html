@@ -841,10 +841,19 @@ docker compose -p soniqboom -f deploy/docker-compose.https.yml <span class="k">u
        <b>Voices</b> tab: a row per voice of the tune that is playing, with its name, an oscilloscope of that voice
        on its own, and <b>M</b> (mute) and <b>S</b> (solo) keys. Muting or soloing plays the tune rendered again with the
        other voices switched off inside the emulation — for a SID, its filter and mixer then act on the voices left —
-       in place of the saved render, from the same position, a moment after the key is pressed (a SID render needs a
-       few seconds to reach a point far into the tune); <b>All voices</b> goes back to the saved render, which never
-       changes. Muting lasts until the track changes. sidplayfp starts each render after a random power-on delay, so a
-       muted SID render can sit slightly apart in time from the saved one. A tune for two or three SID chips has a row for each voice of every chip — 6 or 9. The scopes are a
+       in place of the saved render, from the same position, a moment after the key is pressed. When such a tune
+       starts playing in the browser, the server plays it through once and keeps its place every second or so (further
+       apart in long tunes) — for a SID tune the <code>sidmix</code> tool, for an AdLib tune <code>oplvoices</code>
+       (both built by <code>install.sh</code> and in the Docker image), for a console chiptune a helper of SoniqBoom's
+       own — so Mute and Solo are heard within a fraction of a second, however far into the tune, and a change from
+       one set of voices to another has no gap. Only when the tune was already playing before that run started (the
+       page opened or reloaded part-way through) does the first key wait while the run catches up: about 1 s per 20 s
+       of tune for one SID chip, per 8 s for three, per 20 s for a VGM, per 20–50 s for an AdLib tune. Without those tools
+       a mix starts at the beginning of the tune and needs a few seconds to reach a point far into it, as it does in the
+       macOS app: its dependency setup installs neither <code>sidmix</code> nor <code>oplvoices</code>, and it plays
+       console chiptunes without the helper. <b>All voices</b> goes back to the saved render, which never changes. Muting lasts
+       until the track changes. A muted SID render lines up with the saved one, unless the server's sidplayfp can't fix
+       the C64's power-on delay: then it can sit a few milliseconds apart from it. A tune for two or three SID chips has a row for each voice of every chip — 6 or 9. The scopes are a
        now-playing visualization: they draw only while the tab shows, are hidden with the visualization switches off
        (Mute and Solo still work) and show one still frame with reduced motion. Other formats have no Voices tab.</p>
 
@@ -1432,7 +1441,8 @@ docker compose -p soniqboom -f deploy/docker-compose.https.yml <span class="k">u
     <p class="sec-sub">Send what you're playing to a TV, speaker or receiver on your network.</p>
     <div class="note beta"><b>Casting is in Beta.</b> Chromecast, AirPlay and DLNA targets are supported;
       behaviour can vary by device. Each target type needs its Python package in SoniqBoom's environment —
-      <code>pychromecast</code>, <code>pyatv</code> or <code>async-upnp-client</code>, installed separately (neither <code>install.sh</code> nor the Docker image installs them).</div>
+      <code>pychromecast</code>, <code>pyatv</code> or <code>async-upnp-client</code>. The Docker image includes all three; with
+      <code>install.sh</code>, add them with <code>.venv/bin/pip install -e '.[cast]'</code> in the SoniqBoom folder.</div>
     <ol class="steps">
       <li>Press the <b>cast button</b> in the player toolbar.</li>
       <li>Pick a device from the list — discovered Chromecast, Apple TV / HomePod (AirPlay), and DLNA receivers appear together.</li>
@@ -1807,7 +1817,10 @@ soniqboom collections list             # what there is, and what is still waitin
        <code>install.sh</code> asks once, on its terminal — a new install, and an update too (<code>--no-collections</code> and
        <code>--no-scene-info</code> answer no), a new Docker deployment through <code>SONIQBOOM_COLLECTIONS</code> and
        <code>SONIQBOOM_SCENE_INFO</code> (<code>yes</code> when not set, <code>no</code>, or a list of names; any
-       other value adds nothing). With the HVSC collection on, its song lengths and STIL serve your own SID files
+       other value adds nothing). A new Docker deployment also downloads, at its first start, the SoundFonts the
+       server can fetch and the TOSEC and Redump game-title lists — <code>SONIQBOOM_SOUNDFONTS</code> and
+       <code>SONIQBOOM_GAME_TITLES</code>, <code>yes</code> in the image; later, <code>soniqboom soundfonts add</code>
+       and <code>soniqboom game-titles add</code> (<code>list</code>, <code>remove</code> too) do it at any time. With the HVSC collection on, its song lengths and STIL serve your own SID files
        too, and a local HVSC folder found later takes over; without it, the <strong>HVSC SID database</strong> card
        is set to <em>Download from the internet</em> — choose <em>Local DOCUMENTS folder</em> there to use your own.</p>
 
@@ -2137,7 +2150,7 @@ bash setup-admin.sh -user bob -disable                                 <span cla
     <h2 class="sec"><span class="num">14</span>Settings &amp; integrations</h2>
     <p class="sec-sub">Open the admin panel with the gear icon (top-right) to connect outside services and tune the extras.</p>
     <div class="grid cols-2">
-      <div class="card"><span class="ico">🎹</span><h4>SoundFonts for MIDI</h4><p>Open <strong>gear → Renderers → Soundfonts</strong>. Click <strong>↑ Upload .sf2/.sf3</strong> to add your own bank, or pick one from <strong>Download Known Soundfonts</strong> for a one-click install. Select an installed bank to make it the active MIDI voice.</p></div>
+      <div class="card"><span class="ico">🎹</span><h4>SoundFonts for MIDI</h4><p>Open <strong>gear → Renderers → Soundfonts</strong>. Click <strong>↑ Upload .sf2/.sf3</strong> to add your own bank, or pick one from <strong>Download Known Soundfonts</strong> for a one-click install — a few of them (Timbres of Heaven, the Roland SC-55, Salamander Grand Piano) only a browser can download from their sites: <strong>↗ Get it</strong> opens the page; download the file there (Timbres of Heaven comes as a <code>.7z</code> archive: unpack it first) and add the <code>.sf2</code> with Upload. Select an installed bank to make it the active MIDI voice.</p></div>
       <div class="card"><span class="ico">🧬</span><h4>HVSC for SID</h4><p>Download the <a href="https://www.hvsc.de/" target="_blank" rel="noopener">High Voltage SID Collection</a>, then in <strong>gear → Renderers → HVSC SID database</strong> paste the path to its <code>DOCUMENTS</code> folder and click <strong>Save &amp; reload</strong> — every SID gains its exact per-tune length and STIL credits. If your music folders hold an HVSC copy and no path is set yet, a scan finds its <code>DOCUMENTS</code> folder and sets it for you (to turn that off, set <code>"hvsc_autodetect": false</code> under <code>"renderers"</code> in <code>SoniqBoom.conf</code> and restart SoniqBoom). <strong>Re-extract SID metadata</strong> applies HVSC to the SIDs already in the library, <strong>Clean up auto-imported HVSC folders</strong> removes scan folders inside the HVSC tree that hold only SIDs, and <strong>gear → Metadata → HVSC (SID)</strong> shows its status with <strong>Rescan SID lengths</strong>.</p></div>
       <div class="card"><span class="ico">🎹</span><h4>MIDI synths</h4><p>In <strong>gear → Renderers → MIDI synths</strong>, choose what MIDI plays on. <em>Standard MIDI files</em> (MID, KAR, RMI) play on the <strong>SoundFont</strong> (FluidSynth, the default), on an <strong>OPL3</strong> FM chip (the AdLib / Sound Blaster sound, Nuked OPL3), on an <strong>OPN2</strong> FM chip (the Mega Drive's, Nuked OPN2) or on a <strong>Roland MT-32</strong>. <em>Game MIDI</em> (XMI, DMX MUS, HMI / HMP, GMF) plays on OPL3 with the instruments of the game's sound library (the default), on OPN2 or on the MT-32. The MT-32 needs ROMs SoniqBoom doesn't include: put your own MT-32 or CM-32L control ROM and PCM ROM files in a folder on the server, enter it under <em>MT-32 ROM folder</em> and press <strong>Check ROM folder</strong> — the line below it says which ROMs were found, or <em>MT-32 ROMs not set</em>. Press <strong>Save MIDI synths</strong>; the next play of each song renders it on the new synth.</p></div>
       <div class="card"><span class="ico">🎛️</span><h4>SID fidelity</h4><p>In <strong>gear → Renderers → SID fidelity</strong>, dial in how the C64 chip is voiced: pick the <strong>6581</strong> or <strong>8580</strong> model (or <em>Auto</em>, which follows each tune), tick <em>Force model over tune's own choice</em> to use your model even for tunes that name one, and toggle filter emulation, filter curve and digiboost, then <strong>Save SID options</strong> — the next play of a tune uses the new sound. <em>SID duration</em> under <strong>System → Settings</strong> is the length of a SID without an HVSC entry, and also of a console chiptune whose file states no length. For SIDs, a change applies to those indexed after it; SIDs already in the library keep the length they were given when they were scanned.</p></div>
@@ -2254,8 +2267,7 @@ bash setup-admin.sh -user bob -disable                                 <span cla
        behaviour varies by device. Wake the device, then use the picker's <em>Search again</em> button. In Docker,
        finding devices and the DLNA Media Server <span class="badge beta">Beta</span> need the container on the host's
        network (<code>network_mode: host</code> — remove the <code>ports:</code> lines; the server is then on the host's
-       port 8080), and casting needs the cast packages (<code>pychromecast</code>,
-       <code>pyatv</code>, <code>async-upnp-client</code>) installed in the image.</p>
+       port 8080).</p>
     <h3>Settings or shares are gone after a Docker update</h3>
     <p>In Docker, <code>SoniqBoom.conf</code> (shares, folder aliases, services and other admin settings),
        <code>prefs.json</code>, SoundFonts you add, and saved share passwords and last.fm / ListenBrainz logins are kept

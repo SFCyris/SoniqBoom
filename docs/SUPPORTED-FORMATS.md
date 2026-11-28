@@ -22,11 +22,11 @@ from Homebrew or the Linux distribution.
 |---|---|---|---|
 | Browser (no conversion) | — | MP3, FLAC, WAV, Ogg Vorbis, Opus; AAC (and ALAC in Safari) after a codec check | — |
 | ffmpeg | Debian package (or the bundled static build) | Every other ordinary audio format, surround streams, DSD; measures loudness (EBU R128) for volume leveling | Included |
-| sidplayfp (libsidplayfp with reSIDfp) | sidplayfp 3.1.0, libsidplayfp 3.1.0, libresidfp 1.2.2 | C64 SID tunes, C64 Sidplayer songs, GoatTracker songs (after `gt2reloc`) | Included |
+| sidplayfp (libsidplayfp with reSIDfp) | sidplayfp 3.2.3, libsidplayfp 3.1.2, libresidfp 1.3.0 | C64 SID tunes, C64 Sidplayer songs, GoatTracker songs (after `gt2reloc`) | Included |
 | `gt2reloc` (GoatTracker's packer) | GoatTracker 2.77 | Converts GoatTracker songs to SID tunes | Included |
 | FluidSynth | Debian package, with the FluidR3 General MIDI SoundFont | Standard MIDI files (the default synth) | Included |
 | `midirender` (libADLMIDI, libOPNMIDI, libmt32emu) | midirender 1.0, libADLMIDI 1.6.2.1, libOPNMIDI 1.6.2, libmt32emu 2.8.6 (munt 2.8.4) | Game MIDI formats (XMI, DMX MUS, HMI / HMP, GMF, KLM); any MIDI song on OPL3 FM, OPN2 FM or a Roland MT-32 (with your own ROMs) | Included (no MT-32 ROMs) |
-| libopenmpt / `openmpt123` | 0.8.9 | Tracker modules | Included |
+| libopenmpt / `openmpt123` | 0.8.10 | Tracker modules | Included |
 | `xmprender` (libxmp) | xmprender 1.0, libxmp 4.7.4 | The modules only libxmp reads, and packed modules SoniqBoom converts | Included |
 | UADE (`uade123`) | 3.05 | AHX and the Amiga custom-player formats | Not in a `SLIM=1` build (heavy source build) |
 | `hvl2wav` (HivelyTracker replayer) | bundled with SoniqBoom | HivelyTracker; measures where an AHX tune ends | Included |

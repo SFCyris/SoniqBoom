@@ -312,6 +312,25 @@ _state_lock = threading.RLock()
 _RENDER_REVS = {"sndh": 2, "gme": 3, "psf": 1, "tracker": 3, "adlib": 2, "imf": 2,
                 "uade": 2}
 
+# A C64 SID render's engine revision, the key part right after ``dur<D>``.
+# "e2" (2.3.2): libsidplayfp 3.1.2 / libresidfp 1.3.0 builds and the power-on
+# delay 0 (``stream._sid_render_cmd`` passes ``--delay=0`` once
+# ``stream.sid_delay_ok`` has probed the sidplayfp) — the render a Mute / Solo
+# mix (``native/sidmix``) reproduces sample for sample, so the mixer's
+# crossfades line up with it.  A render cached before (random power-on delay,
+# the older engine) is made again once; its meter sidecar is still found by
+# its ``<id>__sub<N>__`` prefix and its loudness is kept (``loudness.variant_of``
+# skips this part: the engines' renders differ by −43 to −55 dB).
+SID_ENGINE_PART = "e2"
+# The browser engine whose SID render may warm an "e2" slot (``POST
+# /tracks/{id}/sid-audio``, the flag-gated in-browser playback): the
+# libsidplayfp 3.1.2 / libresidfp 1.3.0 WASM (``native/sidwasm``), whose
+# render is sidplayfp's sample for sample over the tune's first ~80 s — after
+# the point where ~97.4 s are left it is 101 frames (2.3 ms) on, sidplayfp
+# dropping them (its 32-bit buffer-size wrap) where the WASM doesn't.  A page
+# still running the 2.16.1 one (random power-on delay) sends no such name: 409.
+SID_BROWSER_ENGINE = "lsp-3.1.2"
+
 
 def _cache_key(
     track_id: str,
@@ -348,6 +367,7 @@ def _cache_key(
         parts.append(f"sub{subsong}")
         dur = int(duration if duration is not None else settings.sid_default_duration)
         parts.append(f"dur{dur}")
+        parts.append(SID_ENGINE_PART)
         # SID fidelity settings shape the rendered audio — key on any
         # NON-default value so changing the chip model / filter doesn't
         # serve stale WAVs.  At defaults NO parts are appended, keeping
@@ -434,6 +454,16 @@ def _cache_path(cache_key: str, format_type: str) -> Path:
     base = get_conversion_cache_dir() / format_type
     shard = cache_key[:2]
     return base / shard / f"{cache_key}.wav"
+
+
+def libgme_render_keys(track_id: str, subsong: int = 0) -> "tuple[str, str]":
+    """The keys libgme's own render of a tune is cached under: the plain
+    ``gme`` key and the one of a VGM / VGZ / NSFe (variant "e1",
+    ``stream._gme_variant``) — not a KSS kssrender plays ("kss1"), which is
+    another renderer's.  What the per-voice pass and the voice mixer
+    (``api/voices.py``) accept as libgme's render."""
+    return (_cache_key(track_id, "gme", int(subsong)),
+            _cache_key(track_id, "gme", int(subsong), variant="e1"))
 
 
 def sid_warm_eligible() -> bool:
@@ -612,8 +642,12 @@ def get_vu_sidecar_path(track_id: str, subsong: int = 0,
                     continue
             elif fmt in ("gme", "adlib", "imf"):
                 # libgme / AdLib renders get VU from api/voices.py (their
-                # libgme render's key only — a KSS kssrender played is not).
-                if cache_key != _cache_key(track_id, fmt, int(subsong)):
+                # libgme render's key only, a VGM / VGZ / NSFe's "e1" one too —
+                # a KSS kssrender played is not).
+                if fmt == "gme":
+                    if cache_key not in libgme_render_keys(track_id, int(subsong)):
+                        continue
+                elif cache_key != _cache_key(track_id, fmt, int(subsong)):
                     continue
             else:
                 continue
@@ -2600,14 +2634,18 @@ _detached_renders: set[asyncio.Task] = set()
 
 
 async def find_shorter_sid_entry(
-    track_id: str, subsong: int, target_dur: int, tail: str = "",
+    track_id: str, subsong: int, target_dur: int, tail: str | None = None,
 ) -> tuple[Path, int] | None:
     """Find any cached SID entry for this track with a shorter duration.
 
-    ``tail``: what the wanted key has after its ``dur<D>`` part (fidelity,
-    fade, stereo — ``_cache_key``); only an entry with the same tail is the
-    same render cut shorter (a plain mono render is no shorter version of a
-    2SID tune's stereo one)."""
+    ``tail``: what the wanted key has after its ``dur<D>`` part (the engine
+    revision, fidelity, fade, stereo — ``_cache_key``); only an entry with the
+    same tail is the same render cut shorter (a plain mono render is no
+    shorter version of a 2SID tune's stereo one, an older engine's render no
+    shorter version of this one's).  None: the tail of a key with no other
+    part (``__`` + ``SID_ENGINE_PART``)."""
+    if tail is None:
+        tail = f"__{SID_ENGINE_PART}"
     prefix = f"{track_id}__sub{subsong}__dur"
     # Snapshot under the state lock — otherwise an in-flight
     # ``_maybe_evict`` on a worker thread can mutate ``_meta`` mid-iteration
@@ -3121,8 +3159,10 @@ async def purge_sid_entries_for(
                 continue
             # Preserve entries whose embedded duration is still valid.
             if tid in keep:
+                # (``…__dur<D>`` then the key's other parts — the engine
+                # revision, fidelity, fade, stereo: only the digits of D)
                 try:
-                    dur_str = key.rsplit("__dur", 1)[-1]
+                    dur_str = key.rsplit("__dur", 1)[1].split("__", 1)[0]
                     if int(dur_str) in keep[tid]:
                         continue  # keep this entry
                 except (ValueError, IndexError):

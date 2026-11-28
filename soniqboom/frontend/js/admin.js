@@ -2869,7 +2869,7 @@ const KNOWN_SOUNDFONTS = [
     label: "FluidR3 GM",
     category: "General MIDI",
     description: "Ships with FluidSynth. Solid general MIDI soundfont.",
-    size: "141 MB",
+    size: "148 MB",
     url: "https://sourceforge.net/projects/pianobooster/files/pianobooster/1.0.0/FluidR3_GM.sf2/download",
     license: "MIT",
   },
@@ -2878,7 +2878,7 @@ const KNOWN_SOUNDFONTS = [
     label: "MuseScore General",
     category: "General MIDI",
     description: "Highest quality. Rich, natural instrument samples from MuseScore.",
-    size: "350 MB",
+    size: "216 MB",
     url: "https://ftp.osuosl.org/pub/musescore/soundfont/MuseScore_General/MuseScore_General.sf2",
     license: "MIT",
   },
@@ -2886,9 +2886,12 @@ const KNOWN_SOUNDFONTS = [
     name: "Timbres_of_Heaven.sf2",
     label: "Timbres of Heaven",
     category: "General MIDI",
-    description: "Lush orchestral sounds with excellent pianos and strings. Vorbis-compressed.",
-    size: "15 MB",
-    url: "https://archive.org/download/toh-gmgsxg/Timbres%20Of%20Heaven%20GM_GS_XG_SFX%20V%203.4%20Final_Vorbis.sf2",
+    description: "Lush orchestral sounds with excellent pianos and strings.",
+    size: "a 299 MB .7z",
+    // (the one direct .sf2 copy, archive.org's, is Vorbis-packed "sfpk" — FluidSynth
+    // can't read it; its author publishes .7z archives)
+    page: "https://midkar.com/SoundFonts/TOH.html",
+    how: "Download it from its author's page, unpack the .7z, then Upload the .sf2 here.",
     license: "Free",
   },
   // ── Retro / Game ──────────────────────────────────────────────────────
@@ -2898,7 +2901,9 @@ const KNOWN_SOUNDFONTS = [
     category: "Retro & game",
     description: "Tiny GM soundfont (~6 MB). Authentic 'old MIDI' character.",
     size: "6 MB",
-    url: "https://musical-artifacts.com/artifacts/4146/TimGM6mb.sf2",
+    // (MuseScore 1.3's, as the pretty-midi project ships it: musical-artifacts.com
+    // refuses downloads by a server)
+    url: "https://raw.githubusercontent.com/craffel/pretty-midi/main/pretty_midi/TimGM6mb.sf2",
     license: "GPL",
   },
   {
@@ -2907,7 +2912,8 @@ const KNOWN_SOUNDFONTS = [
     category: "Retro & game",
     description: "Roland Sound Canvas SC-55 emulation — the '90s MIDI sound.",
     size: "32 MB",
-    url: "https://musical-artifacts.com/artifacts/2986/SC-55.sf2",
+    page: "https://musical-artifacts.com/artifacts/2986",
+    how: "Its site lets only a browser download it: download it there, then Upload it here.",
     license: "Free (non-commercial)",
   },
   // ── Piano ─────────────────────────────────────────────────────────────
@@ -2917,7 +2923,8 @@ const KNOWN_SOUNDFONTS = [
     category: "Piano",
     description: "High-quality Yamaha C5 grand piano samples by Alexander Holm.",
     size: "120 MB",
-    url: "https://musical-artifacts.com/artifacts/1281/SalamanderGrandPianoV3_44.1khz16bit.sf2",
+    page: "https://musical-artifacts.com/artifacts/1281",
+    how: "Its site lets only a browser download it: download it there, then Upload it here (FreePats has a 1.3 GB version).",
     license: "CC-BY",
   },
 ];
@@ -2987,17 +2994,22 @@ function renderKnownSoundfonts(installedNames) {
       const installed = installedNames.includes(sf.name);
       const row = document.createElement('div');
       row.className = 'sf-known-row';
+      // (a SoundFont whose site lets only a browser download it: a link to that
+      // page and how to add it — Upload — in place of the Download button)
+      const manual = !sf.url && !!sf.page;
       row.innerHTML = `
         <div class="sf-known-info">
           <span class="sf-known-label">${esc(sf.label)}</span>
-          <span class="sf-known-desc">${esc(sf.description)}</span>
+          <span class="sf-known-desc">${esc(sf.description)}${manual && sf.how ? ' ' + esc(sf.how) : ''}</span>
           <span class="sf-known-meta">${esc(sf.size)} &middot; ${esc(sf.license)}</span>
         </div>
-        <button class="sf-known-btn${installed ? ' sf-known-installed' : ''}"
+        ${manual && !installed
+          ? `<a class="sf-known-btn" href="${esc(sf.page)}" target="_blank" rel="noopener noreferrer">\u2197 Get it</a>`
+          : `<button class="sf-known-btn${installed ? ' sf-known-installed' : ''}"
                 ${installed ? 'disabled' : ''}
                 data-name="${esc(sf.name)}"
-                data-url="${esc(sf.url)}">${installed ? '\u2713 Installed' : '\u2193 Download'}</button>`;
-      if (!installed) {
+                data-url="${esc(sf.url)}">${installed ? '\u2713 Installed' : '\u2193 Download'}</button>`}`;
+      if (!installed && !manual) {
         row.querySelector('.sf-known-btn').addEventListener('click', () => {
           downloadKnownSoundfont(sf.name, sf.url, row.querySelector('.sf-known-btn'));
         });

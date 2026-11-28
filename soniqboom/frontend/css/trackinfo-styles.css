@@ -653,7 +653,8 @@
 
 /* ── Narrow windows (both looks): the cover and its facts above the tabs ─── */
 @media (max-width: 600px) {
-  #ti-panel { width: 100%; max-width: calc(100vw - 16px); max-height: 92vh; border-radius: 14px; }
+  #ti-panel { width: 100%; max-width: calc(100vw - 16px); max-height: 92vh; border-radius: 14px;
+              margin-top: 4vh; min-height: min(var(--ti-hold, 0px), 92vh); }
   #ti-panel .ti-nav { padding: 10px 12px; gap: 6px; }
   #ti-panel .ti-body { flex-direction: column; min-height: 0; }
   #ti-panel .ti-left {

@@ -2433,6 +2433,7 @@ async def upload_sid_audio(
     duration: int = Query(..., ge=1, le=3600),
     wav_sha256: str = Query(..., min_length=64, max_length=64),
     tune: int | None = Query(None, ge=1, le=1025),
+    engine: str | None = Query(None, max_length=32),
     user=_Depends(_require_admin),
 ):
     """Cache-warm: persist a CLIENT-rendered SID WAV into the exact conversion-
@@ -2466,6 +2467,10 @@ async def upload_sid_audio(
       (8) subsong > 0: ``tune`` must name the rendered 1-based tune, the one
           the server renders for that wire → 409 otherwise
           (``_client_tune_mismatch``).
+      (9) ``engine`` must name the browser engine whose render the slot's key
+          holds (``conversion_cache.SID_BROWSER_ENGINE``) → 409 otherwise: a
+          page still running an older engine (random power-on delay) never
+          warms a slot its Mute / Solo mixes must line up with.
     """
     from soniqboom.core.conversion_cache import (
         _cache_key, get_cached, store_cached, _lock_for,
@@ -2473,7 +2478,8 @@ async def upload_sid_audio(
     )
 
     track_id = _as_played(track_id)
-    if _client_tune_mismatch(track_id, subsong, tune):
+    from soniqboom.core.conversion_cache import SID_BROWSER_ENGINE
+    if _client_tune_mismatch(track_id, subsong, tune) or engine != SID_BROWSER_ENGINE:
         raise HTTPException(409, "client SID renderer is out of date — reload the page")
 
     track = await get_track(track_id)

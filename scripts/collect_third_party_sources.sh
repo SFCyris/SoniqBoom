@@ -109,6 +109,13 @@ LIBXMP_VERSION="$(arg LIBXMP_VERSION)"
 fetch "https://github.com/libxmp/libxmp/releases/download/libxmp-${LIBXMP_VERSION}/libxmp-${LIBXMP_VERSION}.tar.gz" \
       "libxmp-${LIBXMP_VERSION}.tar.gz" libxmp "$LIBXMP_VERSION" "$(arg LIBXMP_SHA256)"
 
+# python-zeroconf (LGPL-2.1-or-later) — the mDNS library of the image's
+# casting packages, pip-installed at this version (its modules compiled with
+# Cython from these sources): its source release from PyPI
+ZEROCONF_VERSION="$(arg ZEROCONF_VERSION)"
+fetch "https://files.pythonhosted.org/packages/source/z/zeroconf/zeroconf-${ZEROCONF_VERSION}.tar.gz" \
+      "zeroconf-${ZEROCONF_VERSION}.tar.gz" zeroconf "$ZEROCONF_VERSION" "$(arg ZEROCONF_SHA256)"
+
 # libADLMIDI, libOPNMIDI and libmt32emu (munt) — midirender: their release
 # archives (SHA-256 checked), built unmodified.  The FM banks the build
 # doesn't use and whose terms are unclear are left out of the bundle:
@@ -237,13 +244,25 @@ OMPTVER="$(arg LIBOPENMPT_VERSION)"
 fetch "https://lib.openmpt.org/files/libopenmpt/src/libopenmpt-${OMPTVER}+release.autotools.tar.gz" \
       "libopenmpt-${OMPTVER}+release.autotools.tar.gz" libopenmpt "$OMPTVER" "$(arg LIBOPENMPT_SHA256)"
 
-# libsidplayfp — the browser SID engine; its wrapper, patches and build
-# script are in soniqboom/native/sidwasm/ (URL and SHA-256 pinned there)
+# libresidfp and libsidplayfp — the browser SID engine; its wrapper, patches
+# and build script are in soniqboom/native/sidwasm/ (versions, URLs and
+# SHA-256 pinned there).  A release the image's SID chain above already
+# collected (the same file and SHA-256) is not fetched twice.
 pin() { sed -n "s/^$1=\"\(.*\)\"$/\1/p" "$SIDWASM_BUILD" | head -1; }
-SIDURL="$(pin LIBSIDPLAYFP_URL)"; SIDSHA="$(pin LIBSIDPLAYFP_SHA256)"
-[ -n "$SIDURL" ] && [ -n "$SIDSHA" ] \
-    || { echo "no LIBSIDPLAYFP_URL / LIBSIDPLAYFP_SHA256 in $SIDWASM_BUILD" >&2; exit 1; }
-fetch "$SIDURL" "$(basename "$SIDURL")" libsidplayfp "$(basename "$SIDURL" .tar.gz)" "$SIDSHA"
+for c in libresidfp:RESIDFP libsidplayfp:LIBSIDPLAYFP; do
+    name="${c%%:*}"; key="${c#*:}"
+    ver="$(pin "${key}_VERSION")"; url="$(pin "${key}_URL")"; sha="$(pin "${key}_SHA256")"
+    [ -n "$ver" ] && [ -n "$url" ] && [ -n "$sha" ] \
+        || { echo "no ${key}_VERSION / ${key}_URL / ${key}_SHA256 in $SIDWASM_BUILD" >&2; exit 1; }
+    file="$(basename "$url")"
+    have="$(awk -F '\t' -v f="$file" '$4 == f { print $5 }' "$OUT/SOURCES.txt" | head -1)"
+    if [ -n "$have" ]; then
+        [ "$have" = "$sha" ] \
+            || { echo "$file: collected with SHA-256 $have, $SIDWASM_BUILD pins $sha" >&2; exit 1; }
+        continue
+    fi
+    fetch "$url" "$file" "$name" "$ver" "$sha"
+done
 
 echo "Collected into $OUT:"
 column -t -s "$(printf '\t')" "$OUT/SOURCES.txt" 2>/dev/null || cat "$OUT/SOURCES.txt"

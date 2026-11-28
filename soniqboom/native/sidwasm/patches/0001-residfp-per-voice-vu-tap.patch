@@ -1,75 +1,156 @@
-SoniqBoom modification to libsidplayfp 2.16.1 (reSIDfp), 2026-10-07:
-per-voice level tap (sb_vu_tap, sb_vu_peak) in SID::clock().
+SoniqBoom modification to libresidfp 1.3.0, 2026-11-27:
+per-voice level tap (sb_vu_tap, sb_vu_peak) in Filter::clock(), for every SID chip.
 
---- a/src/builders/residfp-builder/residfp/SID.h
-+++ b/src/builders/residfp-builder/residfp/SID.h
+--- a/src/Filter.h
++++ b/src/Filter.h
 @@ -1,4 +1,7 @@
  /*
-+ * Modified by S.F. Cyris for SoniqBoom, 2026-10-07: per-voice level tap (sb_vu_tap, sb_vu_peak).
++ * Modified by S.F. Cyris for SoniqBoom, 2026-11-27: per-voice level tap (sb_vu_tap, sb_vu_peak) in Filter::clock().
 + */
 +/*
   * This file is part of libsidplayfp, a SID player engine.
   *
-  * Copyright 2011-2025 Leandro Nini <drfiemost@users.sourceforge.net>
-@@ -25,6 +28,7 @@
- 
- #include <memory>
- #include <cstdint>
-+#include <cmath>
+  * Copyright 2011-2026 Leandro Nini <drfiemost@users.sourceforge.net>
+@@ -29,6 +32,24 @@
  
  #include "siddefs-fp.h"
- #include "ExternalFilter.h"
-@@ -33,6 +37,16 @@
  
- #include "sidcxx11.h"
- 
++#include <cmath>
++
 +/**
 + * Per-voice level tap (SoniqBoom).
-+ * While sb_vu_tap is true, SID::clock() keeps the running maximum of
-+ * |voice[i].output()| (pre-filter) in sb_vu_peak[i]. The caller resets
-+ * sb_vu_peak. Off by default; when off, clock() is unchanged apart from
-+ * one predicted-false branch per cycle.
++ * While sb_vu_tap is true, every SID chip with a tap slot keeps the running
++ * maximum of |voice[i].output()| (pre-filter; the values Filter::clock()
++ * reads anyway, so the emulation runs as without the tap) in
++ * sb_vu_peak[3 * slot + i]. A SID takes the lowest free slot (0..2) when it
++ * is made and frees it when it is destroyed, so the chips libsidplayfp makes
++ * for a tune -- the first, second and third SID, made in that order once the
++ * previous tune's are destroyed -- have slots 0, 1 and 2. A SID made while
++ * three others live has no slot and no tap. The caller resets sb_vu_peak.
++ * Off by default; when off, clock() is unchanged apart from one
++ * predicted-false branch per cycle.
 + */
 +extern bool sb_vu_tap;
-+extern float sb_vu_peak[3];
++extern float sb_vu_peak[9];
 +
  namespace reSIDfp
  {
  
-@@ -340,6 +354,16 @@
-                 voice[1].envelope()->clock();
-                 voice[2].envelope()->clock();
+@@ -96,6 +117,9 @@
+     bool lp = false;
+     //@}
  
-+                if (unlikely(sb_vu_tap))
-+                {
-+                    for (int v = 0; v < 3; v++)
-+                    {
-+                        const float a = std::fabs(voice[v].output());
-+                        if (a > sb_vu_peak[v])
-+                            sb_vu_peak[v] = a;
-+                    }
-+                }
++    /// SoniqBoom: this chip's 3 levels in sb_vu_peak, nullptr for none
++    float* sbVuPeak = nullptr;
 +
-                 const int sidOutput = static_cast<int>(filter->clock(voice[0], voice[1], voice[2]));
-                 const int c64Output = externalFilter.clock(sidOutput + INT16_MIN);
-                 if (unlikely(resampler->input(c64Output)))
---- a/src/builders/residfp-builder/residfp/SID.cpp
-+++ b/src/builders/residfp-builder/residfp/SID.cpp
+ private:
+     /// Current volume.
+     uint8_t vol = 0;
+@@ -203,6 +227,13 @@
+     void input(int16_t input) { extin = input/65535.f; }
+ 
+     void restart() { restartIntegrators(); Vhp = 0; Vlp = 0; Vbp = 0; }
++
++    /**
++     * SoniqBoom: where this chip's per-voice levels go (sb_vu_tap).
++     *
++     * @param peak 3 floats in sb_vu_peak, or nullptr for no tap
++     */
++    void setVuTap(float* peak) { sbVuPeak = peak; }
+ };
+ 
+ } // namespace reSIDfp
+@@ -220,6 +251,17 @@
+     const float wav2 = voice2.output();
+     const float wav3 = voice3.output();
+ 
++    // SoniqBoom: the voices' levels while the tap is on (sb_vu_tap)
++    if (unlikely(sb_vu_tap) && sbVuPeak != nullptr)
++    {
++        const float a1 = std::fabs(wav1);
++        const float a2 = std::fabs(wav2);
++        const float a3 = std::fabs(wav3);
++        if (a1 > sbVuPeak[0]) sbVuPeak[0] = a1;
++        if (a2 > sbVuPeak[1]) sbVuPeak[1] = a2;
++        if (a3 > sbVuPeak[2]) sbVuPeak[2] = a3;
++    }
++
+     // Envelope outputs
+     const uint8_t env1 = voice1.envelope()->output();
+     const uint8_t env2 = voice2.envelope()->output();
+--- a/src/SID.h
++++ b/src/SID.h
 @@ -1,4 +1,7 @@
  /*
-+ * Modified by S.F. Cyris for SoniqBoom, 2026-10-07: definitions of sb_vu_tap and sb_vu_peak.
++ * Modified by S.F. Cyris for SoniqBoom, 2026-11-27: each SID chip's per-voice level tap slot (sb_vu_peak).
 + */
 +/*
   * This file is part of libsidplayfp, a SID player engine.
   *
-  * Copyright 2011-2025 Leandro Nini <drfiemost@users.sourceforge.net>
-@@ -36,6 +39,9 @@
- #include "resample/TwoPassSincResampler.h"
+  * Copyright 2011-2026 Leandro Nini <drfiemost@users.sourceforge.net>
+@@ -140,6 +143,9 @@
+     /// Parameters for save state
+     Params* p;
+ 
++    /// SoniqBoom: this chip's slot in sb_vu_peak (0..2), -1 for none (Filter.h)
++    int sbVuSlot;
++
+ private:
+     /**
+      * Age the bus value and zero it if it's TTL has expired.
+--- a/src/SID.cpp
++++ b/src/SID.cpp
+@@ -1,4 +1,7 @@
+ /*
++ * Modified by S.F. Cyris for SoniqBoom, 2026-11-27: definitions of sb_vu_tap and sb_vu_peak; each SID takes a tap slot.
++ */
++/*
+  * This file is part of libsidplayfp, a SID player engine.
+  *
+  * Copyright 2011-2026 Leandro Nini <drfiemost@users.sourceforge.net>
+@@ -36,9 +39,15 @@
  #include "resample/ZeroOrderResampler.h"
+ #include "resample/PassThrough.h"
  
 +bool sb_vu_tap = false;
-+float sb_vu_peak[3] = { 0.f, 0.f, 0.f };
++float sb_vu_peak[9] = { 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f };
 +
  namespace reSIDfp
  {
  
++// SoniqBoom: the live SID holding each sb_vu_peak slot (Filter.h)
++static const SID* sbVuOwner[3] = { nullptr, nullptr, nullptr };
++
+ constexpr unsigned int ENV_DAC_BITS = 8;
+ constexpr unsigned int OSC_DAC_BITS = 12;
+ 
+@@ -162,12 +171,29 @@
+     voice[1].setOtherVoices(voice[0], voice[2]);
+     voice[2].setOtherVoices(voice[1], voice[0]);
+ 
++    // SoniqBoom: the lowest free tap slot, for both filter models
++    sbVuSlot = -1;
++    for (int i = 0; i < 3; i++)
++    {
++        if (sbVuOwner[i] == nullptr)
++        {
++            sbVuOwner[i] = this;
++            sbVuSlot = i;
++            break;
++        }
++    }
++    float* const tap = (sbVuSlot >= 0) ? sb_vu_peak + 3 * sbVuSlot : nullptr;
++    filter6581->setVuTap(tap);
++    filter8580->setVuTap(tap);
++
+     setChipModel(CSG8580);
+     reset();
+ }
+ 
+ SID::~SID()
+ {
++    if (sbVuSlot >= 0)
++        sbVuOwner[sbVuSlot] = nullptr;
+     delete filter6581;
+     delete filter8580;
+     delete p;

@@ -84,6 +84,25 @@ _CAST_CAPABILITIES: frozenset[str] = frozenset(
 # rather fail fast than hang the request handler.
 _COMMAND_TIMEOUT_S: float = 10.0
 
+# ``connect``: how long the device has to answer (inside the command
+# timeout), how many times pychromecast opens the socket before it gives
+# up (None would retry for ever on its worker thread) and its socket's
+# timeout.
+_CONNECT_WAIT_S: float = _COMMAND_TIMEOUT_S - 2.0
+_CONNECT_TRIES: int = 3
+_CONNECT_SOCKET_S: float = 5.0      # (its socket's timeout: a device that accepts and stays silent)
+
+
+def _cast_uuid(value: str | None):
+    """The device's UUID for pychromecast's ``CastInfo``: the discovered id
+    (``str(cc.uuid)``), else a fixed stand-in — pychromecast only logs and
+    reports it for a device reached by host."""
+    import uuid as _uuid
+    try:
+        return _uuid.UUID(str(value))
+    except (TypeError, ValueError, AttributeError):
+        return _uuid.UUID(int=0)
+
 # Cast queue-message type strings — these are NOT exposed as named
 # constants by pychromecast.  Spec source:
 # https://developers.google.com/cast/docs/reference/web_receiver/cast.framework.messages.QueueLoadRequestData
@@ -231,25 +250,36 @@ class ChromecastController:
         Default Media Receiver app is ready to accept commands.
 
         Idempotent — repeated calls on an already-connected instance
-        return immediately.  Uses ``pychromecast.Chromecast(host, port)``
-        directly so we skip mDNS discovery (the caller already knows
-        the host:port from cast_targets discovery).
+        return immediately.  Uses ``pychromecast.get_chromecast_from_host``
+        so we skip mDNS discovery (the caller already knows the host:port
+        from cast_targets discovery).
         """
         self._require_dep()
         if self._connected and self._cast is not None:
             return
 
         def _open() -> tuple[Any, Any]:
-            # Construct directly from host:port — no mDNS round-trip.
-            # ``cast_info`` kwarg form changed across pychromecast
-            # versions; the (host, port) positional form is stable
-            # back to 9.x.
-            cast = pychromecast.Chromecast(self._host, port=self._port)
-            # wait_for_connection blocks until the worker thread has a
-            # ready socket and the receiver has reported app status.
-            # Without this, the first play_media call would race the
-            # handshake and silently no-op on some firmware revisions.
-            cast.wait()
+            # Built from host:port — no mDNS round-trip.  ``Chromecast``
+            # itself takes a ``CastInfo`` (pychromecast 14:
+            # ``Chromecast(cast_info, *, …)`` — a ``(host, port=…)`` call is
+            # a TypeError); ``get_chromecast_from_host`` builds one.
+            cast = pychromecast.get_chromecast_from_host(
+                (self._host, int(self._port or 8009), _cast_uuid(self._uuid), None, None),
+                tries=_CONNECT_TRIES, timeout=_CONNECT_SOCKET_S)
+            # ``wait`` blocks until the worker thread has a ready socket and
+            # the receiver has reported app status.  Without this, the first
+            # play_media call would race the handshake and silently no-op on
+            # some firmware revisions.  Bounded (``RequestTimeout``) inside
+            # the command timeout, and the worker thread is stopped when the
+            # device doesn't answer.
+            try:
+                cast.wait(timeout=_CONNECT_WAIT_S)
+            except BaseException:
+                try:
+                    cast.disconnect(timeout=1.0)
+                except Exception:  # noqa: BLE001 — cleanup only
+                    pass
+                raise
             return cast, cast.media_controller
 
         cast, media = await self._run(_open)
@@ -279,7 +309,9 @@ class ChromecastController:
 
         def _close() -> None:
             try:
-                cast.disconnect(blocking=True)
+                # (pychromecast 14: ``disconnect(timeout=None)`` waits for
+                # the worker thread; there is no ``blocking`` argument)
+                cast.disconnect(timeout=_COMMAND_TIMEOUT_S - 1.0)
             except Exception:  # noqa: BLE001 — cleanup, log only
                 log.warning("chromecast disconnect raised", exc_info=True)
 

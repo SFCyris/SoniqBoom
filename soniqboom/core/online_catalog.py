@@ -2803,6 +2803,68 @@ def owner_of(path) -> OnlineCatalogue | None:
     return None
 
 
+async def store_sid_chips(track_id: str, local_path) -> None:
+    """Store the chip count of a catalogue C64 SID tune not yet read on a
+    play, from the header of its local copy (``metadata.psid_chip_count``).
+    The play paths await this once the file is local, before anything about
+    its render is decided.  The row has no ``channels`` until the first-play
+    merge (``merge_after_play``) reads the file, and that read can finish
+    after the render has started — yet the render (stereo or mono, its cache
+    key), the per-voice meter and the Voices tab all take the stored count.
+    Only a 2SID / 3SID count is written (a row without ``channels`` is one
+    chip), and open pages are told (``track_updated``); the merge later
+    writes the same value from the same header.  Reads 124 bytes, off the
+    event loop.  Never raises (a cancel propagates — ``note_local_copy``)."""
+    try:
+        t = _store().get_track(track_id)
+        if (not t or is_merged(t) or not local_path
+                or not catalogue.is_catalogue_path(t.get("path"))):
+            return
+        from soniqboom.core.metadata import SID_EXTS, psid_chip_count
+        if os.path.splitext(str(t.get("path") or ""))[1].lower() not in SID_EXTS:
+            return
+
+        def _header() -> bytes:
+            with open(local_path, "rb") as f:
+                return f.read(0x7C)
+        chips = psid_chip_count(await asyncio.to_thread(_header))
+        if chips < 2:
+            return
+        cur = _store().get_track(track_id)
+        if not cur or is_merged(cur) or cur.get("path") != t.get("path"):
+            return
+        if (cur.get("channels") or 1) == chips:
+            return
+        _store().update_track_fields(track_id, {"channels": chips})
+        # Open pages re-read the row now (``track_updated``): the desktop meter
+        # leaves the browser's one-chip render for the server's 6 / 9 voices.
+        from soniqboom.api import library
+        b_ = asyncio.get_running_loop().create_task(
+            library.broadcast_track_updated(track_id),
+            name=f"online-catalog.sid-chips[{track_id}]")
+        _CHIP_TASKS.add(b_)
+        b_.add_done_callback(_CHIP_TASKS.discard)
+    except Exception:                                   # noqa: BLE001
+        log.debug("SID chip count of %s not read", track_id, exc_info=True)
+
+
+_CHIP_TASKS: "set[asyncio.Task]" = set()     # (``store_sid_chips``' broadcasts, kept alive)
+
+
+async def note_local_copy(track_id: str, local_path) -> None:
+    """A play path's catalogue file is local: its SID chip count stored at
+    once (``store_sid_chips``), then its first-play merge scheduled
+    (``merge_after_play``) — scheduled even when the wait for the first is
+    cancelled (the play gone), as it was before that wait existed."""
+    try:
+        await store_sid_chips(track_id, local_path)
+    finally:
+        try:
+            merge_after_play(track_id, local_path)
+        except Exception:                               # noqa: BLE001
+            log.debug("catalogue merge scheduling failed", exc_info=True)
+
+
 def merge_after_play(track_id: str, local_path) -> None:
     """The first-play merge of any catalogue tune: Modland's own, or the
     online collection's that owns the track."""

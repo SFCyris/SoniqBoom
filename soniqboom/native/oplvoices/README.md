@@ -8,6 +8,7 @@ SoniqBoom's AdLib renderer.
 
 ```
 oplvoices [-s N] [-r RATE] [-m MASK] [-t MAXSECS] [-w OUT.wav] [-v OUT.vu] [-c OUT.raw] FILE
+oplvoices --serve [-s N] [-r RATE] -t SECS [--every=S] [--align=N] [--nice=N] FILE
 oplvoices --version
 ```
 
@@ -27,6 +28,45 @@ The results (`channels=` with `-v`, `frames=`, `seconds=`) are printed to
 standard output, or to standard error when the audio goes there.  Exit status
 0 on success, 1 when AdPlug can't read FILE or an output can't be written, 2
 on usage.
+
+## Mixes from any point: `--serve`
+
+The voice mixer's Mute / Solo mix of an AdLib tune, from where the tune
+plays, at once — as `soniqboom/native/sidmix` makes a SID tune's, with its
+protocol (`soniqboom/native/sidmix/README.md`).  The tune plays once with
+every channel heard, writing nothing, and keeps a **checkpoint** — a forked
+copy of the process, waiting on a pipe — at the first 512-sample block of
+every `--every` seconds (default 1).  A **branch** is a fork of a checkpoint
+that leaves channels out from there on, as `-m` does (their output enables
+cleared before every sample: the chip emulates on unchanged), and writes the
+mix — raw 16-bit little-endian stereo at RATE — to its file until the song
+ends, `-t` is reached, or the file is removed.  A FIFO is waited for, at most
+10 s (a resampler reads it).
+
+- `-t SECS` — the length (needed).
+- `--align=N` — a branch's file starts at the last multiple of N at or before
+  its checkpoint, with the run's own samples (every channel heard; at most
+  1,536) before the checkpoint, so a resampler fed from there puts out the
+  frames a resampler fed from the start does: from the chip's 49,716 Hz to
+  44.1 kHz, N = 1,381 (1,225 output frames).
+- `--nice=N` — lower the scheduling priority by N (0–19).
+
+Commands on standard input: `branch <id> <mask> <frame> <path>` (from the
+checkpoint at or before `<frame>`; `<mask>`: the channels heard, bit c =
+channel c).  Events on standard output: `ready <rate> 2 18 <every>`,
+`snap <frame>`, `end <frame>`, `branch <id> <first frame of its file> <pid>`,
+`done <id> <frame>`, `error <id> <message>`.  The end of input ends the run
+and its checkpoints; branches go on to their end.  Each checkpoint ignores
+SIGCHLD again itself: on macOS a forked process no longer has its exited
+children reaped for it although the signal stays ignored, and finished
+branches stayed zombies.
+
+Checked (CLASS05.A2M, `tests/test_oplmix.py`): a branch with every channel
+heard is the `-w` render from the checkpoint on, sample for sample; one with
+a channel left out is the `-m` render's but for the first 3 samples after
+the checkpoint (Nuked OPL3's output delay); resampled from its file's first
+frame (ffmpeg's resampler, or soxr) it is the resampled `-m` render from the
+start within the dither (RMS 0.7) from 10 ms on, to the same last frame.
 
 ## How it plays
 
@@ -69,7 +109,9 @@ sh soniqboom/native/oplvoices/build.sh DEST_DIR
 One C++11 file linked against libadplug and libbinio, found with
 `pkg-config adplug` (or `ADPLUG_CFLAGS` / `ADPLUG_LIBS`): Homebrew `adplug`,
 Debian / Ubuntu `libadplug-dev`.  Nothing is downloaded.  `install.sh` and
-the Docker build run it.
+the Docker build run it.  (libadplug's Nuked OPL3 functions are C; AdPlug
+2.4's `nukedopl.h` says so, Debian's 2.3.3 doesn't — `oplvoices.cpp` includes
+it inside `extern "C"`, without which the Debian build fails to link.)
 
 ## Licence
 

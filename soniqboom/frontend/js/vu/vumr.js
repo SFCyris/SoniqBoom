@@ -22,6 +22,7 @@
  *   vumrLevelsAt(vumr, t, out, n)  → out[0…n) = the voices' levels at t seconds (0…1)
  *   fftColumnLevels(bins, n, out)  → out[0…n) = byte-spectrum bins averaged into n columns
  *   vuFallbackText(format, reason, isAdmin) → the spectrum's caption when no voices come
+ *   psidChipCount(bytes)           → 1–3: the SID chips a PSID / RSID file's header names
  */
 import { TRACKER_FORMAT_NAMES, CHIP_FORMAT_NAMES, ATARI_FORMAT_NAMES,
          PSF_FORMAT_NAMES, ADLIB_FORMAT_NAMES, isUadeAmigaTrack } from '../utils.js';
@@ -38,9 +39,10 @@ export const FFT_FALLBACK_BARS = 32;
 // server, so a few queued tunes can push it minutes out).  See app.js.
 export const SID_VU_RETRY_MS = [3000, 5000, 8000, 12000, 16000, 22000, 30000, 45000, 60000, 60000];
 // A tune for two or three SID chips: the server's pass (3 isolation renders per
-// chip, 6 or 9, started at once on the play — the browser's WASM core renders
-// one chip) lands some 30–60 s in on a desktop, minutes on a small box: every
-// 3 s for half a minute, then every 5, 10 and 15 s (~4.5 min in all).
+// chip, 6 or 9, started at once on the play; the desktop browser paints its
+// own render of those voices meanwhile, not uploaded) lands some 30–60 s in on
+// a desktop, minutes on a small box: every 3 s for half a minute, then every
+// 5, 10 and 15 s (~4.5 min in all).
 export const MULTI_SID_VU_RETRY_MS = [
   ...Array(10).fill(3000), ...Array(12).fill(5000), ...Array(12).fill(10000), ...Array(4).fill(15000)];
 
@@ -52,8 +54,25 @@ export function sidChips(track) {
   return Math.max(1, Math.min(3, Math.floor(Number(track.channels) || 1)));
 }
 
-/** A 2SID / 3SID tune: its per-voice meter (6 / 9 voices) comes from the
- *  server's pass alone — the browser's WASM core renders the first chip only. */
+/** The SID chips a PSID / RSID file plays (1–3), from its header — the server's
+ *  ``metadata.psid_chip_count``: a valid second SID address (0x7A, version 3 or
+ *  later) adds a chip, a valid third one (0x7B, version 4 or later, another
+ *  address) the third; 1 for anything else.  For a row that doesn't carry its
+ *  chips yet (an online collection's tune before its first play is read). */
+export function psidChipCount(bytes) {
+  const b = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes || 0);
+  if (b.length < 0x7C) return 1;
+  const magic = String.fromCharCode(b[0], b[1], b[2], b[3]);
+  if (magic !== 'PSID' && magic !== 'RSID') return 1;
+  const version = (b[4] << 8) | b[5];
+  const ok = (x) => x % 2 === 0 && ((x >= 0x42 && x <= 0x7F) || (x >= 0xE0 && x <= 0xFE));
+  if (version < 3 || !ok(b[0x7A])) return 1;
+  return version >= 4 && ok(b[0x7B]) && b[0x7B] !== b[0x7A] ? 3 : 2;
+}
+
+/** A 2SID / 3SID tune: its per-voice meter has 6 / 9 voices — the desktop
+ *  browser's WASM engine renders them for the play (never uploaded), the
+ *  server's pass makes the cached one and is the fallback. */
 export function multiSidTrack(track) { return sidChips(track) >= 2; }
 
 /** The voices a track's per-voice meter has, when known before it is read: a
@@ -69,9 +88,10 @@ export function vuRetryLadder(track, serverPass) {
 
 /** The wait before ask ``attempt`` on ``ladder``, or null when it is done.  A
  *  2SID / 3SID tune keeps asking at the last rung (15 s) for as long as it
- *  plays: its meter comes from the server's pass alone, which on a small box
- *  (one background render slot, 9 renders one after another) can take longer
- *  than any ladder — the server answers "unavailable" when none is coming. */
+ *  plays (or until the browser's own render of its voices is whole): its
+ *  cached meter comes from the server's pass alone, which on a small box (one
+ *  background render slot, 9 renders one after another) can take longer than
+ *  any ladder — the server answers "unavailable" when none is coming. */
 export function vuRetryDelay(track, ladder, attempt) {
   if (attempt < ladder.length) return ladder[attempt];
   return multiSidTrack(track) ? ladder[ladder.length - 1] : null;

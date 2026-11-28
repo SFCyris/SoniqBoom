@@ -1,17 +1,17 @@
-SoniqBoom modification to libsidplayfp 2.16.1 (reSIDfp), 2026-10-07:
+SoniqBoom modification to libresidfp 1.3.0, 2026-11-27:
 filter lookup tables built sequentially instead of in std::thread workers.
 
---- a/src/builders/residfp-builder/residfp/FilterModelConfig6581.cpp	2026-10-07 21:18:50.831154308 -0700
-+++ b/src/builders/residfp-builder/residfp/FilterModelConfig6581.cpp	2026-10-07 21:18:50.908324110 -0700
+--- a/src/FilterModelConfig6581.cpp
++++ b/src/FilterModelConfig6581.cpp
 @@ -1,4 +1,7 @@
  /*
-+ * Modified by S.F. Cyris for SoniqBoom, 2026-10-07: lookup tables built sequentially instead of in threads.
++ * Modified by S.F. Cyris for SoniqBoom, 2026-11-27: lookup tables built sequentially instead of in threads.
 + */
 +/*
   * This file is part of libsidplayfp, a SID player engine.
   *
-  * Copyright 2011-2024 Leandro Nini <drfiemost@users.sourceforge.net>
-@@ -29,7 +32,6 @@
+  * Copyright 2011-2026 Leandro Nini <drfiemost@users.sourceforge.net>
+@@ -27,14 +30,9 @@
  
  #include <algorithm>
  #include <mutex>
@@ -19,7 +19,14 @@ filter lookup tables built sequentially instead of in std::thread workers.
  #include <cmath>
  #include <cstdint>
  
-@@ -147,7 +149,7 @@
+-#if defined(HAVE_CXX20) && defined(__cpp_lib_jthread)
+-#  define HAVE_JTHREADS
+-#endif
+-
+ namespace reSIDfp
+ {
+ 
+@@ -186,7 +184,7 @@
      // Create lookup tables for gains / summers.
  
      //
@@ -28,11 +35,11 @@ filter lookup tables built sequentially instead of in std::thread workers.
      //
      auto filterSummer = [this]
      {
-@@ -249,27 +251,13 @@
+@@ -288,27 +286,13 @@
          }
      };
  
--#if defined(HAVE_CXX20) && defined(__cpp_lib_jthread)
+-#ifdef HAVE_JTHREADS
 -    using sidThread = std::jthread;
 -#else
 -    using sidThread = std::thread;
@@ -45,7 +52,7 @@ filter lookup tables built sequentially instead of in std::thread workers.
 -    sidThread thdVcrVg(filterVcrVg);
 -    sidThread thdVcrIds(filterVcrIds);
 -
--#if !defined(HAVE_CXX20) || !defined(__cpp_lib_jthread)
+-#ifndef HAVE_JTHREADS
 -    thdSummer.join();
 -    thdMixer.join();
 -    thdGain.join();
@@ -62,26 +69,30 @@ filter lookup tables built sequentially instead of in std::thread workers.
 +    filterVcrIds();
  }
  
- unsigned short* FilterModelConfig6581::getDAC(double adjustment) const
---- a/src/builders/residfp-builder/residfp/FilterModelConfig8580.cpp	2026-10-07 21:18:50.833050930 -0700
-+++ b/src/builders/residfp-builder/residfp/FilterModelConfig8580.cpp	2026-10-07 21:18:50.920088009 -0700
+ uint16_t* FilterModelConfig6581::getDAC(double adjustment) const
+--- a/src/FilterModelConfig8580.cpp
++++ b/src/FilterModelConfig8580.cpp
 @@ -1,4 +1,7 @@
  /*
-+ * Modified by S.F. Cyris for SoniqBoom, 2026-10-07: lookup tables built sequentially instead of in threads.
++ * Modified by S.F. Cyris for SoniqBoom, 2026-11-27: lookup tables built sequentially instead of in threads.
 + */
 +/*
   * This file is part of libsidplayfp, a SID player engine.
   *
   * Copyright 2011-2023 Leandro Nini <drfiemost@users.sourceforge.net>
-@@ -28,7 +31,6 @@
- #include "sidcxx11.h"
+@@ -26,11 +29,6 @@
+ #include "OpAmp.h"
  
  #include <mutex>
 -#include <thread>
+-
+-#if defined(HAVE_CXX20) && defined(__cpp_lib_jthread)
+-#  define HAVE_JTHREADS
+-#endif
  
  namespace reSIDfp
  {
-@@ -142,7 +144,7 @@
+@@ -139,7 +137,7 @@
      // Create lookup tables for gains / summers.
  
      //
@@ -90,11 +101,11 @@ filter lookup tables built sequentially instead of in std::thread workers.
      //
      auto filterSummer = [this]
      {
-@@ -196,23 +198,11 @@
+@@ -193,23 +191,11 @@
          buildResonanceTable(opampModel, resGain);
      };
  
--#if defined(HAVE_CXX20) && defined(__cpp_lib_jthread)
+-#ifdef HAVE_JTHREADS
 -    using sidThread = std::jthread;
 -#else
 -    using sidThread = std::thread;
@@ -105,7 +116,7 @@ filter lookup tables built sequentially instead of in std::thread workers.
 -    sidThread thdGain(filterGain);
 -    sidThread thdResonance(filterResonance);
 -
--#if !defined(HAVE_CXX20) || !defined(__cpp_lib_jthread)
+-#ifndef HAVE_JTHREADS
 -    thdSummer.join();
 -    thdMixer.join();
 -    thdGain.join();

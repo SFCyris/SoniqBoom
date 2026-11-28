@@ -1765,7 +1765,7 @@ def _stop(source: str, ctl: _Ctl, by: str) -> bool:
     job = _jobs.get(source)
     if _ctls.get(source) is ctl and job is not None and job.get("state") not in _TERMINAL:
         _jobs[source] = {"state": "interrupted", "message": _stopped_message(source, by),
-                         "started": job.get("started")}
+                         "started": job.get("started"), "by": by}
     return True
 
 

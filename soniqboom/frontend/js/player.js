@@ -2343,8 +2343,8 @@ export const Player = (() => {
     // app.js 'sidwarm' handler.  (VU for warm-hits / incapable browsers comes
     // from the server .vu sidecar via _handleVU's poll — see app.js.)
     const _sidWasmActive = false;   // SID always plays the server stream below
-    // (not a 2SID / 3SID tune: the WASM core renders one SID chip — its meter
-    // would show 3 of 6 / 9 voices, and its warm is refused)
+    // (not a 2SID / 3SID tune: this render's meter has 3 voices — app.js
+    // renders their 6 / 9 — and its warm is refused)
     if (sidWasmPlaybackEnabled() && isC64SidTrack(track) && !multiSidTrack(track) && sidWasmSupported()) {
       _dropNextPreload();
       const _bgId = track.id, _bgSub = _curSub;
@@ -2361,11 +2361,15 @@ export const Player = (() => {
         const _status = await sidRenderStatus(_bgId, _bgSub);
         if (trackId !== _bgId) return;
         if (_status && _status.ready) return;              // already warm → nothing to render/warm
+        // (its chips learned meanwhile — an online collection's 2SID / 3SID tune,
+        // its row read once its file was fetched: one chip is no meter for it)
+        if (multiSidTrack(track)) return;
         // Render to the SERVER's target length so a warmed WAV lands in the exact
         // slot /stream requests.
         const _target = (_status && _status.target_seconds > 0) ? _status.target_seconds : _bgFallbackDur;
         if (_target > 600) return;                         // client can't render the full length
-        const r = await renderSidForPlayback(_bgId, _bgSub, _target);
+        const r = await renderSidForPlayback(_bgId, _bgSub, _target,
+                                             { chipsUnknown: !(Number(track.channels) > 0) });
         if (!r || r.superseded) return;
         if (r.url) { try { URL.revokeObjectURL(r.url); } catch (_) {} }   // VU/warm only — audio is the server stream
         if (r.vumr && trackId === _bgId) {
@@ -2374,7 +2378,10 @@ export const Player = (() => {
         // Warm only when the server can key it (default fidelity + matched
         // target) AND it hasn't self-cached during the listen (F2: re-probe →
         // skip the redundant ~50 MB upload the server would 204-drop anyway).
-        if (_status && _status.warm_eligible && _status.target_seconds === _target && r.wav) {
+        // Never the mix of a file that plays two or three SID chips (a row
+        // that stores one chip for it): multi-chip audio stays the server's.
+        if (_status && _status.warm_eligible && _status.target_seconds === _target && r.wav
+            && r.chips === 1) {
           const fresh = await sidRenderStatus(_bgId, _bgSub);
           if (!(fresh && fresh.ready)) {
             emit('sidwarm', { id: _bgId, subsong: _bgSub, dur: _target, wav: r.wav, vumr: r.vumr, tune: r.tune });

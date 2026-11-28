@@ -12,7 +12,8 @@
  * AudioContext into the EQ's input (Player.voiceOverlay()), with the
  * reference's own path closed at the same instant.  With every voice on,
  * the reference plays as always.  Pause, seek, a new track or a drift of more
- * than ``DRIFT_S`` re-anchor or stop it.
+ * than ``DRIFT_S`` re-anchor or stop it; another set of voices heard while a
+ * mix plays crosses over from it when the new mix starts (no gap).
  *
  *   createVoiceMixer({ player })  → mixer
  *     mixer.attach(track, info)   the voices of the playing tune (GET …/voices)
@@ -20,18 +21,25 @@
  *   audibleMask(n, muted, soloed) → the voices heard for these Mute / Solo keys
  *     mixer.state                 'off' | 'preparing' | 'on' | 'error'
  *     mixer.scopeWindow(v, n, out) → out[0…n) = voice v's last n scope samples (−1…1), or false
+ *     mixer.scopeReady(n)         'none' | 'partial' | 'full': those samples of every voice in?
  *     mixer.wantScopes(on)        fetch scope data while a scope view shows
  *     mixer.onChange(fn)          state / mask changes
  *     mixer.detach()
  */
 
 export const CHUNK_S = 2;            // seconds of mix per request
+// The first request of a (re)start is shorter, and asked for this little
+// ahead: a render that can start at the playhead (a SID mix — sidmix
+// branches from the checkpoint before it, ~0.1–0.25 s) is heard as soon as
+// it comes; one that comes later than the lead is joined where the tune is
+// by then (``late``).
+export const FIRST_S = 1;
 const AHEAD_S = 6;                   // keep this much scheduled ahead
-const LEAD_S = 0.35;                 // first chunk starts this far ahead of now
+export const LEAD_S = 0.12;          // first chunk starts this far ahead of now
 const DRIFT_S = 0.06;                // re-anchor beyond this drift from the element
 const SCOPE_CHUNK_S = 1;
 const RETRY_MS = 300;
-const RAMP_S = 0.005;                // gate / render swaps ramp over this
+export const RAMP_S = 0.005;         // gate / render swaps ramp over this
 const SCOPE_BACKOFF_MS = 4000;       // after a failed scope fetch
 const SCOPE_PARTIAL_MS = 500;        // a chunk not every voice had reached: asked again
 
@@ -62,7 +70,7 @@ export function createVoiceMixer({ player, fetchImpl = (...a) => fetch(...a) }) 
   let audible = 0, state = 'off', gen = 0;
   let engaged = false;               // a muted render has played since the mask left "all"
 
-  let sources = [], anchorCtx = 0, anchorFrame = 0, nextFrame = 0, ended = false;
+  let sources = [], anchorCtx = 0, anchorFrame = 0, nextFrame = 0, ended = false, swapAt = 0;
   let out = null, overlay = null, tickTimer = null, inflight = false;
   const listeners = new Set();
   // scopes: chunk start (scope frames) → Float32Array per voice
@@ -93,10 +101,36 @@ export function createVoiceMixer({ player, fetchImpl = (...a) => fetch(...a) }) 
       const t = overlay.ctx.currentTime;
       stopSources(t + RAMP_S);
       if (out) ramp(out.gain, 0, t);
+      stopHeld(t);
       if (!keepGate) ramp(overlay.gate.gain, 1, t);
     }
     if (tickTimer) { clearInterval(tickTimer); tickTimer = null; }
     inflight = false;
+  }
+
+  // Another set of voices while a mix plays (Mute → Solo, another key): the
+  // mix playing goes on — its buffers are scheduled seconds ahead — until
+  // the new one starts, and the two cross over there (RAMP_S): no silence
+  // between them.  ``held``: such mixes, each its own output.
+  let held = [];
+  function holdMix() {
+    held.push({ sources, out });
+    sources = []; out = null;           // (the new mix gets an output of its own)
+    gen++;
+    if (tickTimer) { clearInterval(tickTimer); tickTimer = null; }
+    inflight = false;
+  }
+  function stopHeld(at) {
+    for (const h of held) {
+      for (const s of h.sources) { try { s.stop(at + RAMP_S); } catch (_) {} }
+      if (h.out) {
+        const o = h.out;
+        ramp(o.gain, 0, at);
+        const ms = overlay ? Math.max(0, (at - overlay.ctx.currentTime) * 1000) : 0;
+        setTimeout(() => { try { o.disconnect(); } catch (_) {} }, ms + 200);
+      }
+    }
+    held = [];
   }
 
   function ramp(param, value, at) {
@@ -112,13 +146,24 @@ export function createVoiceMixer({ player, fetchImpl = (...a) => fetch(...a) }) 
     return a ? (a.muted ? 0 : a.volume) : 1;
   }
 
-  // Start (or restart) the muted render at the playing position.
-  async function anchor() {
-    closeOverlay(engaged && !!track && audible !== allMask(n));
+  // Start (or restart) the muted render at the playing position.  ``cross``:
+  // the voices heard changed — a mix that plays now goes on until the new one
+  // starts (``holdMix``); a seek, a resume or a drift stop it at once.
+  async function anchor(cross = false) {
+    const crossing = cross && engaged && !!overlay && !!track && audible !== allMask(n) && player.playing;
+    if (crossing && out && sources.length) holdMix();
+    else if (crossing && held.length) {
+      // (another key before the next mix came: the one heard plays on, and
+      // the set asked for now takes the place of the one still on its way)
+      gen++;
+      if (tickTimer) { clearInterval(tickTimer); tickTimer = null; }
+      inflight = false;
+    } else closeOverlay(engaged && !!track && audible !== allMask(n));
     if (!track || audible === allMask(n)) { engaged = false; setState('off'); return; }
     if (!player.playing) { setState('preparing'); return; }     // starts on play
-    overlay = player.voiceOverlay ? player.voiceOverlay() : null;
-    if (!overlay) { setState('error'); return; }
+    const ov = player.voiceOverlay ? player.voiceOverlay() : null;
+    if (!ov) { if (overlay) stopHeld(overlay.ctx.currentTime); setState('error'); return; }
+    overlay = ov;
     const my = ++gen;
     if (!out) {
       out = overlay.ctx.createGain();
@@ -133,7 +178,7 @@ export function createVoiceMixer({ player, fetchImpl = (...a) => fetch(...a) }) 
       const ctx = overlay.ctx;
       const startCtx = ctx.currentTime + LEAD_S;
       const startFrame = Math.max(0, Math.round((tuneTime() + LEAD_S) * rate));
-      const got = await fetchChunk(my, startFrame);
+      const got = await fetchChunk(my, startFrame, FIRST_S);
       if (my !== gen) return;
       if (got === 'retry') { await new Promise(r => setTimeout(r, RETRY_MS)); continue; }
       if (!got) return;
@@ -145,9 +190,14 @@ export function createVoiceMixer({ player, fetchImpl = (...a) => fetch(...a) }) 
       anchorFrame = startFrame;
       if (late * rate >= got.frames) continue;           // whole chunk already past: ask again
       play(got, startCtx + late, late);
-      // The swap: the reference ramps out as the render ramps in.
-      ramp(overlay.gate.gain, 0, startCtx + late - RAMP_S);
-      ramp(out.gain, volume(), startCtx + late - RAMP_S);
+      const at = startCtx + late;
+      swapAt = at;
+      // The swap: from where the render starts, the reference (or the mix
+      // before) and the render cross over, both sounding, for RAMP_S — they
+      // line up (sidplayfp and sidmix start the C64 alike, stream.sid_delay_ok).
+      ramp(overlay.gate.gain, 0, at);
+      ramp(out.gain, volume(), at);
+      stopHeld(at);
       nextFrame = startFrame + got.frames;
       ended = got.end;
       engaged = true;
@@ -158,12 +208,12 @@ export function createVoiceMixer({ player, fetchImpl = (...a) => fetch(...a) }) 
     }
   }
 
-  async function fetchChunk(my, frame) {
+  async function fetchChunk(my, frame, seconds = CHUNK_S) {
     const rate = info.rate || 44100;
     let res;
     try {
       res = await fetchImpl(url('mix', { mask: String(audible >>> 0), start: String(frame),
-                                         count: String(CHUNK_S * rate) }),
+                                         count: String(Math.round(seconds * rate)) }),
                             { credentials: 'include' });
     } catch (_) { return 'retry'; }
     if (my !== gen) return null;
@@ -226,7 +276,7 @@ export function createVoiceMixer({ player, fetchImpl = (...a) => fetch(...a) }) 
   }
 
   // ── scopes ────────────────────────────────────────────────────────────────
-  let scopeWait = 0, lastScopeUse = 0;
+  let scopeWait = 0, lastScopeUse = 0, scopeSpan = 2048;      // (scopeSpan: the samples a view reads)
   async function scopeFetch() {
     if (!scopeOn || scopeInflight || !track || !info || !info.scope) return;
     if (typeof document !== 'undefined' && document.hidden) return;
@@ -234,11 +284,16 @@ export function createVoiceMixer({ player, fetchImpl = (...a) => fetch(...a) }) 
     if (performance.now() - lastScopeUse > 1500) return;        // nothing draws them
     const sr = info.scope_rate || 22050;
     const size = SCOPE_CHUNK_S * sr;
-    const cur = Math.floor(tuneTime() * sr / size) * size;
-    // (a chunk some voice's render hadn't reached — X-Voices-Partial — is
-    // asked again, at most every SCOPE_PARTIAL_MS, until every voice is in it)
+    const head = Math.floor(tuneTime() * sr);
+    const cur = Math.floor(head / size) * size;
+    // (the chunk before the playhead too while a view's samples reach into
+    // it — the first ~50 ms of a chunk: a tune paused there drew silence)
+    const lo = Math.floor(Math.max(0, head - scopeSpan) / size) * size;
+    // (a chunk some voice's render hadn't reached — X-Voices-Partial, short
+    // of what was asked, or fewer voices than the tune has — is asked again,
+    // at most every SCOPE_PARTIAL_MS, until every voice is in it)
     const now = performance.now();
-    const want = [cur, cur + size].filter((k) => {
+    const want = [...new Set([lo, cur, cur + size])].filter((k) => {
       const c = scopeChunks.get(k);
       return !c || (c.partial && now - c.at >= SCOPE_PARTIAL_MS);
     });
@@ -264,8 +319,15 @@ export function createVoiceMixer({ player, fetchImpl = (...a) => fetch(...a) }) 
           for (let i = 0, o = v * frames * 2; i < frames; i++, o += 2) a[i] = dv.getInt16(o, true) / 32768;
           voices.push(a);
         }
-        scopeChunks.set(k, { frames, voices, partial: res.headers.get('X-Voices-Partial') === '1',
-                             at: performance.now() });
+        // Partial: some voice's render hadn't reached it (X-Voices-Partial),
+        // or the render hadn't — fewer frames than asked, the render not done
+        // (the server's wait ran out): its end would read silent for good —
+        // or it has fewer voices than the tune (renders begun for one chip
+        // before a catalogue SID's chip count was stored).
+        const partial = res.headers.get('X-Voices-Partial') === '1'
+          || (frames < size && res.headers.get('X-Voices-Done') !== '1')
+          || ch < n;                     // (a render set for fewer chips: the server replaces it)
+        scopeChunks.set(k, { frames, voices, partial, at: performance.now() });
       } else if (res.status !== 202) {
         scopeWait = performance.now() + SCOPE_BACKOFF_MS;
       }
@@ -277,6 +339,7 @@ export function createVoiceMixer({ player, fetchImpl = (...a) => fetch(...a) }) 
    *  ``outArr`` (−1…1); false while the data isn't there. */
   function scopeWindow(v, count, outArr) {
     lastScopeUse = performance.now();
+    scopeSpan = count;
     if (!info || !scopeChunks.size) return false;
     const sr = info.scope_rate || 22050;
     const size = SCOPE_CHUNK_S * sr;
@@ -291,6 +354,27 @@ export function createVoiceMixer({ player, fetchImpl = (...a) => fetch(...a) }) 
       outArr[i] = x;
     }
     return ok;
+  }
+
+  /** Are the ``count`` scope samples ending at the playhead in for every
+   *  voice?  'none' (no chunk of them yet), 'partial' (a chunk not fetched
+   *  yet, or one some voice's render hadn't reached — a 3SID tune's nine
+   *  renders wait for background slots one after another) or 'full'. */
+  function scopeReady(count) {
+    lastScopeUse = performance.now();
+    scopeSpan = count;
+    if (!info || !scopeChunks.size) return 'none';
+    const sr = info.scope_rate || 22050;
+    const size = SCOPE_CHUNK_S * sr;
+    const end = Math.floor(tuneTime() * sr);
+    let any = false, all = true;
+    for (let k = Math.floor(Math.max(0, end - count) / size) * size; k < end; k += size) {
+      const c = scopeChunks.get(k);
+      if (!c) { all = false; continue; }
+      any = true;
+      if (c.partial || c.voices.length < n) all = false;
+    }
+    return !any ? 'none' : all ? 'full' : 'partial';
   }
 
   let scopeTimer = null;
@@ -318,19 +402,27 @@ export function createVoiceMixer({ player, fetchImpl = (...a) => fetch(...a) }) 
     });
   }
 
+  // One change for an attach: never the "no track" between the old tune and
+  // the new (a listener taking that for a new track — the Voices tab's
+  // reload — attached again, and again, without end).
   function attach(t, inf) {
-    detach();
+    reset();
     track = t; info = inf; n = (inf && inf.voices) ? inf.voices.length : 0;
     audible = allMask(n);
     emitChange();
   }
 
-  function detach() {
+  function reset() {
     engaged = false;
     closeOverlay();
     track = null; info = null; n = 0; audible = 0;
     scopeChunks.clear(); scopeGen++; scopeInflight = false;
-    setState('off');
+    scopeWait = 0;                   // (a back-off of the last tune's fetches is not this one's)
+    state = 'off';
+  }
+
+  function detach() {
+    reset();
     emitChange();
   }
 
@@ -340,11 +432,11 @@ export function createVoiceMixer({ player, fetchImpl = (...a) => fetch(...a) }) 
     if (m === audible) return;
     audible = m;
     emitChange();
-    anchor();
+    anchor(true);
   }
 
   return {
-    attach, detach, setAudible, wantScopes, scopeWindow,
+    attach, detach, setAudible, wantScopes, scopeWindow, scopeReady,
     onChange(fn) { listeners.add(fn); return () => listeners.delete(fn); },
     get state() { return state; },
     get audible() { return audible; },
@@ -352,6 +444,6 @@ export function createVoiceMixer({ player, fetchImpl = (...a) => fetch(...a) }) 
     get info() { return info; },
     get voices() { return n; },
     // (tests / verification)
-    get _debug() { return { sources: sources.length, anchorCtx, anchorFrame, nextFrame, scopeChunks: scopeChunks.size }; },
+    get _debug() { return { sources: sources.length, anchorCtx, anchorFrame, nextFrame, swapAt, held: held.length, scopeChunks: scopeChunks.size }; },
   };
 }

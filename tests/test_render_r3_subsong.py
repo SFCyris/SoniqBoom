@@ -460,13 +460,20 @@ async def test_client_sid_audio_upload_for_a_subsong_needs_the_tune(monkeypatch)
     async def get_track(tid):
         return None
     monkeypatch.setattr(tracks_api, "get_track", get_track)
-    kw = dict(duration=30, wav_sha256="0" * 64, user=None)
+    from soniqboom.core.conversion_cache import SID_BROWSER_ENGINE
+    kw = dict(duration=30, wav_sha256="0" * 64, user=None, engine=SID_BROWSER_ENGINE)
     with pytest.raises(HTTPException) as e:
         await tracks_api.upload_sid_audio("t", _Req(), subsong=2, tune=2, **kw)
     assert e.value.status_code == 409
     with pytest.raises(HTTPException) as e:
         await tracks_api.upload_sid_audio("t", _Req(), subsong=2, tune=3, **kw)
     assert e.value.status_code == 404                  # past the gate: no such track
+    # a page still running the older browser engine (or none named): refused
+    for old in (None, "lsp-2.16.1"):
+        with pytest.raises(HTTPException) as e:
+            await tracks_api.upload_sid_audio("t", _Req(), subsong=2, tune=3,
+                                              **dict(kw, engine=old))
+        assert e.value.status_code == 409 and "out of date" in e.value.detail
 
 
 # ── the mono SID render: every render not asked for stereo ──────────────────

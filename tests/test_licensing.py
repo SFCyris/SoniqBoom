@@ -26,7 +26,8 @@ def test_collector_reads_every_pin_from_the_dockerfile():
                     "MGSDRV_H_SHA256", "GOATTRACKER_VERSION", "GOATTRACKER_SHA256",
                     "SUNVOX_LIB_VERSION", "SUNVOX_LIB_SHA256", "FURNACE_COMMIT",
                     "LIBXMP_VERSION", "LIBXMP_SHA256", "ADLMIDI_VERSION", "ADLMIDI_SHA256",
-                    "OPNMIDI_VERSION", "OPNMIDI_SHA256", "MUNT_VERSION", "MUNT_SHA256"}
+                    "OPNMIDI_VERSION", "OPNMIDI_SHA256", "MUNT_VERSION", "MUNT_SHA256",
+                    "ZEROCONF_VERSION", "ZEROCONF_SHA256"}
     # (the SID chain's pins are read in a loop: ``arg "${key}_VERSION"``)
     assert 'for c in libresidfp:RESIDFP libsidplayfp:LIBSIDPLAYFP sidplayfp:SIDPLAYFP' in COLLECTOR
     used |= {f"{k}_{f}" for k in ("RESIDFP", "LIBSIDPLAYFP", "SIDPLAYFP") for f in ("VERSION", "SHA256")}
@@ -38,6 +39,7 @@ def test_collector_reads_every_pin_from_the_dockerfile():
 def test_dockerfile_uses_the_pins_it_declares():
     # Each pinned version must actually drive the build, so the source bundle
     # corresponds to the binaries in the image.
+    assert '"zeroconf==${ZEROCONF_VERSION}"' in DOCKERFILE      # (the LGPL one: installed at the pin)
     assert 'checkout "$PSGPLAY_COMMIT"' in DOCKERFILE
     assert "${ZXTUNE_REV}/linux/${ZXARCH}/zxtune_${ZXTUNE_REV}_linux_" in DOCKERFILE
     assert '"$SC68_URL"' in DOCKERFILE
@@ -169,19 +171,37 @@ def test_sid_wasm_corresponds_to_its_committed_source():
     import hashlib
     src = ROOT / "soniqboom" / "native" / "sidwasm"
     build = (src / "build.sh").read_text()
-    assert re.search(r'^LIBSIDPLAYFP_URL="https://\S+libsidplayfp-[\d.]+\.tar\.gz"$', build, re.M)
-    assert re.search(r'^LIBSIDPLAYFP_SHA256="[0-9a-f]{64}"$', build, re.M)
-    assert "sha256sum -c" in build
+    # libresidfp (reSIDfp, patched) and libsidplayfp: version, URL of that
+    # version's release tarball and SHA-256, each checked in the container.
+    for key, name in (("RESIDFP", "libresidfp"), ("LIBSIDPLAYFP", "libsidplayfp")):
+        ver = re.search(rf'^{key}_VERSION="([\d.]+)"$', build, re.M)
+        assert ver, key
+        v = ver.group(1)
+        assert f'{key}_URL="https://github.com/libsidplayfp/{name}/releases/download/v{v}/{name}-{v}.tar.gz"' \
+            in build, key
+        assert re.search(rf'^{key}_SHA256="[0-9a-f]{{64}}"$', build, re.M), key
+        assert f'echo "${key}_SHA256  {name}.tar.gz" | sha256sum -c -' in build, key
+    # libsidplayfp is built against that libresidfp, and both are linked in.
+    assert 'RESIDFP_CFLAGS="$RESIDFP_CFLAGS" RESIDFP_LIBS="$RESIDFP_LIBS"' in build
+    assert "#define HAVE_RESIDFP 1" in build
+    assert "/work/prefix/lib/libsidplayfp.a \\\n    /work/prefix/lib/libresidfp.a" in build
     for f in ("COPYING", "sidwasm.cpp", "README.md"):
         assert (src / f).is_file()
+    # libsidplayfp's hashlib MD5 code (MIT) is compiled in: its notice ships too.
+    assert "Copyright (c) 2025 Cra3z" in (src / "hashlib-LICENSE").read_text()
     assert sorted(p.name for p in (src / "patches").glob("*.patch"))
-    # The vendored binaries must be the ones the README records for this source.
     # Every file the patches touch carries a dated modification notice.
     for patch in (src / "patches").glob("*.patch"):
         text = patch.read_text()
         files = re.findall(r"^\+\+\+ b/(\S+)", text, re.M)
         assert files
-        assert text.count("+ * Modified by S.F. Cyris for SoniqBoom, 2026-10-07:") == len(files), patch.name
+        notices = re.findall(r"^\+ \* Modified by S\.F\. Cyris for SoniqBoom, \d{4}-\d{2}-\d{2}:", text, re.M)
+        assert len(notices) == len(files), patch.name
+    # The source collector bundles both releases the build pins.
+    assert "for c in libresidfp:RESIDFP libsidplayfp:LIBSIDPLAYFP; do" in COLLECTOR
+    for field in ("VERSION", "URL", "SHA256"):
+        assert f'"$(pin "${{key}}_{field}")"' in COLLECTOR, field
+    # The vendored binaries must be the ones the README records for this source.
     assert (vendor := ROOT / "soniqboom" / "frontend" / "js" / "vendor")
     assert (vendor / "sidwasm.js").read_text().startswith((src / "banner.js").read_text())
     readme = (src / "README.md").read_text()

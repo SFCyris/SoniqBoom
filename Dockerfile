@@ -34,8 +34,8 @@
 # compiled in (soundlib/TinyFFT.cpp, Ryuhei Mori, BSD-2-Clause).
 FROM python:3.12-slim-trixie AS openmpt
 ENV DEBIAN_FRONTEND=noninteractive
-ARG LIBOPENMPT_VERSION=0.8.9
-ARG LIBOPENMPT_SHA256=d7ce84fd05d686c4bcf66af40eae857afa371442db60eeda3f874bd6cf6fc318
+ARG LIBOPENMPT_VERSION=0.8.10
+ARG LIBOPENMPT_SHA256=976d259288c40cd285771f77d09eff3d02514511d5677ecfcfb53be5013317e2
 RUN set -eux; \
     apt-get update && apt-get install -y --no-install-recommends \
         build-essential ca-certificates curl pkg-config \
@@ -463,12 +463,12 @@ RUN set -eux; \
 # binaries under MIT, their notices shipped too: libsidplayfp's hashlib (MD5),
 # sidplayfp's ghc::filesystem.  (Last of the builds here: a pin bump rebuilds
 # nothing else.)
-ARG RESIDFP_VERSION=1.2.2
-ARG RESIDFP_SHA256=2eb0204b76d52fe825c0e1f98826f62a179033a60543032d0e8b90060ecaa50e
-ARG LIBSIDPLAYFP_VERSION=3.1.0
-ARG LIBSIDPLAYFP_SHA256=12a7ba238a6f61a811134a31d494e251eba0dd8f1c03b627d2422d8133a3584b
-ARG SIDPLAYFP_VERSION=3.1.0
-ARG SIDPLAYFP_SHA256=287cc5fe859e242f885f8f2c6da37add62b89b232c8a55d23b74e2c59281f4e7
+ARG RESIDFP_VERSION=1.3.0
+ARG RESIDFP_SHA256=6de8880dcfc11b993107f71b538262f08ae07fd0e595297ce776f641b5435b38
+ARG LIBSIDPLAYFP_VERSION=3.1.2
+ARG LIBSIDPLAYFP_SHA256=6d16c20e523ac4d3e385531dafe247a830b59bcb4eb73a557f15cf4e7ae6da84
+ARG SIDPLAYFP_VERSION=3.2.3
+ARG SIDPLAYFP_SHA256=083a21a80e5da57a0cef15451f326ea3dbb4c28e0b453daefad0814070a1a440
 # (sid_src <name> <version> <sha256>: fetch, verify and unpack into /tmp/<name>.)
 RUN set -eux; \
     sid_src() { \
@@ -500,6 +500,19 @@ RUN set -eux; \
             > /out/share/doc/third-party/sidplayfp/ghc-filesystem-LICENSE ) \
       || echo "NOTE: sidplayfp chain build failed — C64 SID (.sid) disabled." ; \
     rm -rf /tmp/libresidfp* /tmp/libsidplayfp* /tmp/sidplayfp*
+
+# sidmix — a C64 SID tune's Mute / Solo mix from where the tune plays, at once
+# (soniqboom/native/sidmix, GPL-2.0-or-later): its own static libresidfp +
+# libsidplayfp at the pins above (SHA-256 checked; libsidplayfp with the
+# patch in patches/), so it needs no SID library at run time.  Their licence
+# texts are the ones above.  Best-effort: without it a mix renders from the
+# tune's start.
+RUN set -eux; \
+    RESIDFP_VERSION="$RESIDFP_VERSION" RESIDFP_SHA256="$RESIDFP_SHA256" \
+      LIBSIDPLAYFP_VERSION="$LIBSIDPLAYFP_VERSION" LIBSIDPLAYFP_SHA256="$LIBSIDPLAYFP_SHA256" \
+      sh /src/native/sidmix/build.sh /out/bin \
+      || echo "NOTE: sidmix build failed — SID Mute / Solo render from the tune's start." ; \
+    strip --strip-unneeded /out/bin/sidmix 2>/dev/null || true
 
 # libopenmpt / openmpt123 from its own stage (Stage 1a above): openmpt123 → bin,
 # libopenmpt.so* → lib/<multiarch>, licence texts → share/doc/third-party.
@@ -689,9 +702,17 @@ COPY . /app
 # for Amiga LHA archives) build a C extension with no prebuilt wheel, so add a
 # compiler JUST for pip and purge it in the SAME layer — the final image keeps
 # no toolchain (YM/HVL are already pre-built in the builder stage).
+# ``[cast]``: the casting packages (pyproject's ``cast`` extra — pychromecast,
+# pyatv, async-upnp-client; MIT / Apache-2.0, with zeroconf, LGPL-2.1-or-later,
+# whose Python source is what the image holds), so Cast / AirPlay / DLNA
+# (Beta) work in a container without a ``pip install`` of its own.  zeroconf
+# is pinned: the release's third-party sources hold that version's source
+# (scripts/collect_third_party_sources.sh).
+ARG ZEROCONF_VERSION=0.154.0
+ARG ZEROCONF_SHA256=830315497af9bbd75924c2218cd3b64f0bde0e808ee316aabb5d9288836c0c43
 RUN apt-get update \
     && apt-get install -y --no-install-recommends build-essential \
-    && pip install --no-cache-dir -e . \
+    && pip install --no-cache-dir -e '.[cast]' "zeroconf==${ZEROCONF_VERSION}" \
     && apt-get purge -y --auto-remove build-essential \
     && rm -rf /var/lib/apt/lists/*
 
@@ -719,6 +740,14 @@ RUN python -B /app/scripts/archive_selftest.py
 #   /data/credential.key     the key saved share passwords and scrobbling tokens
 #                            are encrypted with (a container's host name changes
 #                            on every recreate)
+# A new deployment's first start (an empty /data) also downloads what can't be
+# bundled: every SoundFont of Settings → Renderers → Soundfonts and the TOSEC /
+# Redump game-title lists (core/setup_requests; `no` or a list of names in
+# docker-compose.yml / `-e` instead — the online collections and the scene
+# information, the UADE song database among them, are SONIQBOOM_COLLECTIONS /
+# SONIQBOOM_SCENE_INFO, yes when unset).
+ENV SONIQBOOM_SOUNDFONTS=yes \
+    SONIQBOOM_GAME_TITLES=yes
 ENV SONIQBOOM_DATA_DIR=/data \
     XDG_DATA_HOME=/data \
     SONIQBOOM_SOUNDFONTS_DIR=/data/soniqboom/soundfonts \

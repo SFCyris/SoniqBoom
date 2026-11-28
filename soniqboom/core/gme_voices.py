@@ -230,6 +230,16 @@ class VoiceRender:
             self.close()
             raise
 
+    def set_audible(self, audible: int) -> None:
+        """Hear only the voices in ``audible`` from the next block libgme
+        renders on (what ``read`` has in hand, at most one 4096-frame block,
+        stays as it was rendered).  Output-stage, like the constructor's: the
+        chip runs on unchanged, so the frames after the switch are a render
+        made with ``audible`` from the start (``core/gmemix``)."""
+        if self._emu is not None:
+            n = self.voices
+            _lib.gme_mute_voices(self._emu, ~int(audible) & ((1 << n) - 1) if n else 0)
+
     def read(self, frames: int) -> bytes:
         want = max(0, int(frames)) * 4
         out = bytearray(self._pending[:want])
@@ -248,6 +258,32 @@ class VoiceRender:
             self._pending = chunk[take:]
         self.pos += max(0, int(frames))
         return bytes(out)
+
+    def advance(self, frames: int) -> None:
+        """``read(frames)`` with the PCM left unmade: the emulator moves on
+        exactly as a read moves it (the same 4096-frame calls), whole blocks
+        rendered into the one reused buffer — no new bytes per block
+        (``core/gmemix``: the run's memory stays as its checkpoints saw it)."""
+        want = max(0, int(frames)) * 4
+        self.pos += max(0, int(frames))
+        have = len(self._pending)
+        if want <= have:
+            self._pending = self._pending[want:]
+            return
+        want -= have
+        self._pending = b""
+        block = _REF_BLOCK_FRAMES * 4
+        while want >= block and not self._ended and self._emu is not None:
+            if _lib.gme_play(self._emu, _REF_BLOCK_FRAMES * 2, self._buf):
+                self._ended = True
+                return
+            want -= block
+        if want > 0 and not self._ended and self._emu is not None:
+            chunk = _play(self._emu, _REF_BLOCK_FRAMES, self._buf)
+            if chunk is None:
+                self._ended = True
+            else:
+                self._pending = chunk[want:]
 
     def close(self) -> None:
         if self._emu is not None:

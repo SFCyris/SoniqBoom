@@ -2827,9 +2827,18 @@ def sidlite_ok(binary: str) -> bool:
     package) answers False, and those passes stay on reSIDfp.  Blocking."""
     if binary in _SIDLITE_OK:
         return _SIDLITE_OK[binary]
+    ok = _sid_probe_render(binary, "--sidlite", prefix="sidlite-")
+    _SIDLITE_OK[binary] = ok
+    log.info("sidplayfp %s: the per-voice passes use %s", binary,
+             "sidlite" if ok else "reSIDfp (no sidlite)")
+    return ok
+
+
+def _sid_probe_render(binary: str, *flags: str, prefix: str) -> bool:
+    """Does ``binary`` (sidplayfp) render a made one-voice tune for a second
+    with ``flags``?  Blocking."""
     import struct
-    ok = False
-    work = Path(tempfile.mkdtemp(prefix="sidlite-", dir=_rtmp()))
+    work = Path(tempfile.mkdtemp(prefix=prefix, dir=_rtmp()))
     try:
         code = bytes([0xA9, 0x0F, 0x8D, 0x18, 0xD4, 0xA9, 0x1D, 0x8D, 0x01, 0xD4,
                       0xA9, 0xF0, 0x8D, 0x06, 0xD4, 0xA9, 0x11, 0x8D, 0x04, 0xD4, 0x60, 0x60])
@@ -2839,17 +2848,108 @@ def sidlite_ok(binary: str) -> bool:
         sid = work / "probe.sid"
         sid.write_bytes(bytes(h) + struct.pack("<H", 0x1000) + code)
         out = work / "probe.wav"
-        r = forksafe.run([binary, "--sidlite", "-t1", f"-f{_SID_WAV_RATE}", "-m",
+        r = forksafe.run([binary, *flags, "-t1", f"-f{_SID_WAV_RATE}", "-m",
                           f"-w{out}", str(sid)], capture_output=True, timeout=15)
-        ok = r.returncode == 0 and _render_has_audio(out) and out.stat().st_size > 44 + 4410
+        return r.returncode == 0 and _render_has_audio(out) and out.stat().st_size > 44 + 4410
     except Exception:                                   # noqa: BLE001
-        ok = False
+        return False
     finally:
         shutil.rmtree(work, ignore_errors=True)
-    _SIDLITE_OK[binary] = ok
-    log.info("sidplayfp %s: the per-voice passes use %s", binary,
-             "sidlite" if ok else "reSIDfp (no sidlite)")
-    return ok
+
+
+_SID_DELAY_OK: "dict[str, bool]" = {}
+_SID_DELAY_FAILED: "dict[str, float]" = {}  # binary → when its probe couldn't render (monotonic)
+_SID_DELAY_RETRY_S = 600.0                  # … asked again after this long
+_SID_DELAY_WAIT_S = 2.0                     # renders wait this long at most for a probe, from its start
+_SID_DELAY_PROBES: "dict[str, tuple[threading.Event, float]]" = {}   # probes running: (set when
+                                            # they end, started — monotonic)
+_SID_DELAY_LOCK = threading.Lock()
+
+
+def _sid_delay_known(binary: str) -> bool:
+    """Is there an answer for ``binary`` now: a probe's, or a failed probe
+    not yet ``_SID_DELAY_RETRY_S`` old?"""
+    if binary in _SID_DELAY_OK:
+        return True
+    failed = _SID_DELAY_FAILED.get(binary)
+    return failed is not None and time.monotonic() - failed < _SID_DELAY_RETRY_S
+
+
+def _sid_delay_probe_event(binary: str) -> "tuple[threading.Event, float, bool]":
+    """The Event and start time of ``binary``'s probe in progress, or a new
+    one (True: the caller runs the probe, ``_sid_delay_probe``)."""
+    with _SID_DELAY_LOCK:
+        got = _SID_DELAY_PROBES.get(binary)
+        if got is not None:
+            return got[0], got[1], False
+        ev, started = threading.Event(), time.monotonic()
+        _SID_DELAY_PROBES[binary] = (ev, started)
+        return ev, started, True
+
+
+def _sid_delay_probe(binary: str, ev: "threading.Event") -> bool:
+    try:
+        ok = _sid_probe_render(binary, "--delay=0", prefix="siddelay-")
+        if not ok and not _sid_probe_render(binary, prefix="siddelay-"):
+            _SID_DELAY_FAILED[binary] = time.monotonic()
+            log.info("sidplayfp %s: the power-on delay probe could not render — asked again "
+                     "in %d minutes", binary, int(_SID_DELAY_RETRY_S // 60))
+            return False
+        _SID_DELAY_FAILED.pop(binary, None)
+        _SID_DELAY_OK[binary] = ok
+        log.info("sidplayfp %s: renders %s", binary,
+                 "with a fixed power-on delay" if ok else "with sidplayfp's random power-on delay")
+        return ok
+    finally:
+        with _SID_DELAY_LOCK:
+            got = _SID_DELAY_PROBES.get(binary)
+            if got is not None and got[0] is ev:
+                _SID_DELAY_PROBES.pop(binary, None)
+        ev.set()
+
+
+def sid_delay_ok(binary: str) -> bool:
+    """Does ``binary`` (sidplayfp) take ``--delay=<cycles>``, a fixed C64
+    power-on delay?  Without it sidplayfp waits a RANDOM number of cycles
+    (0–8191) before the tune: each render of a tune then sits up to ~8 ms
+    from the last, and a Mute / Solo mix (sidmix, ``api/voices.py``, always
+    ``--delay=0``) from the saved render it replaces.  Probed once per
+    binary (the server's start, ``main``; ``_sid_render_cmd`` starts one for
+    a binary it hasn't seen — a path set in Settings — ``_sid_delay_soon``);
+    ``_sid_render_cmd`` passes ``--delay=0`` only once the probe said yes.
+    A "no" is kept only when the binary renders without the flag; a probe
+    that couldn't render at all answers "no" for ``_SID_DELAY_RETRY_S``,
+    then the binary is probed again.  One probe per binary at a time (a
+    second caller waits for it).  Blocking (a 1 s render, ~0.2 s)."""
+    if binary in _SID_DELAY_OK:
+        return _SID_DELAY_OK[binary]
+    if _sid_delay_known(binary):
+        return False
+    ev, _started, mine = _sid_delay_probe_event(binary)
+    if not mine:
+        ev.wait(40.0)                   # (the probe's two renders: 15 s each at most)
+        return _SID_DELAY_OK.get(binary, False)
+    return _sid_delay_probe(binary, ev)
+
+
+def _sid_delay_soon(binary: str) -> None:
+    """``_sid_render_cmd``'s probe of a binary without an answer (it runs on
+    the event loop): in a thread, waited for until ``_SID_DELAY_WAIT_S``
+    after the probe STARTED — a sidplayfp that answers (~0.2 s) has its
+    first render with the fixed delay; one that hangs or fails holds the
+    loop that long in all, once per ``_SID_DELAY_RETRY_S`` (a render asked
+    while the probe runs on past that — the 3–9 per-voice passes of one
+    tune — doesn't wait again).  A render made before the answer has
+    sidplayfp's random power-on delay (DEVELOPER-REFERENCE)."""
+    if _sid_delay_known(binary):
+        return
+    ev, started, mine = _sid_delay_probe_event(binary)
+    if mine:
+        threading.Thread(target=_sid_delay_probe, args=(binary, ev), daemon=True,
+                         name="sid-delay-probe").start()
+    left = started + _SID_DELAY_WAIT_S - time.monotonic()
+    if left > 0:
+        ev.wait(left)
 
 
 def _sid_render_cmd(binary: str, path: Path, subsong: int, dur: int, out_wav: str,
@@ -2886,6 +2986,12 @@ def _sid_render_cmd(binary: str, path: Path, subsong: int, dur: int, out_wav: st
     if isolate is None:
         isolate = bool(mute)
     cmd = [binary]
+    if binary not in _SID_DELAY_OK and "sidmix" not in Path(binary).name:
+        _sid_delay_soon(binary)         # (once per binary; sidmix: always --delay=0 itself)
+    if _SID_DELAY_OK.get(binary):
+        # (the same start every render: a render of a tune, its per-voice
+        # passes and a Mute / Solo mix line up sample for sample — sid_delay_ok)
+        cmd.append("--delay=0")
     if light and isolate:
         cmd.append("--sidlite")
     if subsong > 0:
@@ -9433,7 +9539,11 @@ async def _render_sidplayer(path: Path, *, live_key: "str | None" = None) -> Pat
         await asyncio.to_thread(shutil.rmtree, work, True)
 
 
-_SILENCE_PEAK = 8                    # a block swinging this little (16-bit, per channel) is silence
+# A block swinging this little (16-bit, per channel) is silence: above
+# libresidfp 1.3's background noise (it replaced the dither: a silent SID
+# swings 35–40 per block, measured on 1 and 2 chips, 6581 / 8580, mono /
+# stereo; 1.2's dither swung ≤ ~4), far below any music (−54 dBFS).
+_SILENCE_PEAK = 64
 _SILENCE_BLOCK = 1024                # frames judged together
 
 
@@ -15338,10 +15448,17 @@ async def _resolve_play_source(track_id: str, track, *,
 
     if _is_catalogue:
         # First play of a catalogue tune: read its own metadata (length,
-        # checksum, tags) from the local copy into the library row.
+        # checksum, tags) from the local copy into the library row — a 2SID /
+        # 3SID tune's chip count at once, before its render is decided.
         try:
             from soniqboom.core import online_catalog
-            online_catalog.merge_after_play(track_id, path)    # (Modland's too)
+            try:
+                await online_catalog.note_local_copy(track_id, path)   # (Modland's too)
+            except asyncio.CancelledError:
+                if _zip_track_id_for_unpin is not None:   # (its pin never reaches the caller)
+                    with contextlib.suppress(Exception):
+                        _zip_unpin(_zip_track_id_for_unpin)
+                raise
         except Exception:                               # noqa: BLE001
             log.debug("catalogue merge scheduling failed", exc_info=True)
     return path, ext, _uade_named, _zip_track_id_for_unpin
@@ -15716,9 +15833,17 @@ async def _catalogue_sid_read(track_id: str, track, ext: str):
     """``track`` as stored once a catalogue SID's first-play read finished
     (waited for, up to 4 s): its length (HVSC) comes from that read of the
     file just fetched — as a local file's is known before it plays — not
-    the default.  ``track`` itself for anything else."""
+    the default.  Its chip count is the one ``_resolve_play_source`` just
+    stored from the file's header (``online_catalog.store_sid_chips``),
+    whether or not the merge lands in time; a row read meanwhile (a merge
+    another path started — a prewarm, Track Info) is taken as stored.
+    ``track`` itself for anything else."""
     if ext not in _SID_EXTS or not _catalogue_unmerged(track):
         return track
+    stored = await get_track(track_id)
+    if stored is not None and (sid_chips(stored) != sid_chips(track)
+                               or not _catalogue_unmerged(stored)):
+        track = stored          # (a 2SID / 3SID tune: stereo; read already — its length)
     try:
         from soniqboom.core.hvsc import get_hvsc
         if not get_hvsc().is_configured():

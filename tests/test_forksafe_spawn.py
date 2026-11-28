@@ -588,7 +588,10 @@ def test_the_guard_catches_every_way_past_forksafe():
 
 def test_the_server_and_the_app_start_every_process_through_forksafe():
     pkg = pathlib.Path(forksafe.__file__).resolve().parents[1]
-    files = [p for p in pkg.rglob("*.py") if p.name != "forksafe.py"]
+    # (``core/gmemix.py`` runs only as a process of its own — ``python -m
+    # soniqboom.core.gmemix``, never imported by the server: its os.fork()
+    # checkpoints are its design, as native/sidmix's are)
+    files = [p for p in pkg.rglob("*.py") if p.name not in ("forksafe.py", "gmemix.py")]
     app = pkg.parent / "soniqboom_app.py"               # local-only packaging file, when present
     if app.exists():
         files.append(app)

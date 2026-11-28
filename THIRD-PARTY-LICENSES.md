@@ -41,13 +41,16 @@ macOS only (menu-bar app, installed by `install.sh` on macOS):
 | [rumps](https://github.com/jaredks/rumps) | BSD-3-Clause | macOS menu-bar icon |
 | [PyObjC](https://github.com/ronaldoussoren/pyobjc) (Cocoa, WebKit) | MIT | macOS menu-bar window |
 
-Optional, installed separately by the user to enable casting (Beta):
+For casting (Beta) — pyproject's `cast` extra: installed in the Docker image; with `install.sh`, optional (`.venv/bin/pip install -e '.[cast]'` in the SoniqBoom folder):
 
 | Package | License | Usage |
 |---------|---------|-------|
-| [PyChromecast](https://github.com/home-assistant-libs/pychromecast) | MIT | Chromecast targets (`pip install pychromecast`) |
-| [pyatv](https://github.com/postlund/pyatv) | MIT | AirPlay targets (`pip install pyatv`) |
-| [async-upnp-client](https://github.com/StevenLooman/async_upnp_client) | Apache-2.0 | DLNA / UPnP renderer targets (`pip install async-upnp-client`) |
+| [PyChromecast](https://github.com/home-assistant-libs/pychromecast) | MIT | Chromecast targets |
+| [pyatv](https://github.com/postlund/pyatv) | MIT | AirPlay targets |
+| [async-upnp-client](https://github.com/StevenLooman/async_upnp_client) | Apache-2.0 | DLNA / UPnP renderer targets |
+| [python-zeroconf](https://github.com/python-zeroconf/python-zeroconf) | LGPL-2.1-or-later | mDNS discovery for PyChromecast and pyatv. The Docker image installs version 0.154.0 (its modules compiled with Cython from its `.py` sources, which the image holds too); that release's source is in each release's third-party sources archive. |
+
+Their other dependencies (aiohttp, protobuf, miniaudio, srptools, chacha20poly1305-reuseable, casttube, tinytag, python-didl-lite, voluptuous, ifaddr, tabulate and others) are under MIT, Apache-2.0, BSD-3-Clause or similar permissive licences — and certifi, already a dependency of SoniqBoom, under MPL-2.0; each package's licence file is in its `*.dist-info` folder in the image's `site-packages`.
 
 
 ## External Tools (invoked via subprocess)
@@ -61,13 +64,13 @@ renderers are built from the upstream sources and versions named in the
 | Tool | License | Usage |
 |------|---------|-------|
 | [FFmpeg](https://ffmpeg.org/) | LGPL-2.1-or-later / GPL (depending on build configuration) | Transcoding, DSD and modern-codec playback. The Docker image uses Debian's `ffmpeg` package; `install.sh` also downloads a static GPL build (macOS: [Martin Riedl's builds](https://ffmpeg.martin-riedl.de/); Linux: [BtbN/FFmpeg-Builds](https://github.com/BtbN/FFmpeg-Builds)) into the data directory, which `soniqboom fetch-ffmpeg` refreshes. |
-| [sidplayfp / libsidplayfp / libresidfp](https://github.com/libsidplayfp/sidplayfp) | GPL-2.0-or-later | Commodore 64 SID playback (reSIDfp engine). `install.sh` and the Docker image build libresidfp 1.2.2, libsidplayfp 3.1.0 and the sidplayfp 3.1.0 CLI from upstream source (on Linux, unless a sidplayfp with libsidplayfp 3.1 or newer is already installed; the distribution package is used when that build fails). On macOS, when Homebrew's [libusb](https://libusb.info) (LGPL-2.1-or-later) is installed, that libsidplayfp build links it and `install.sh` copies it next to the binary. libsidplayfp includes the hashlib MD5 code (MIT, © 2025 Cra3z) and sidplayfp includes [ghc::filesystem](https://github.com/gulrak/filesystem) (MIT, © 2018 Steffen Schümann); in the Docker image these notices are under `/usr/local/share/doc/third-party/libsidplayfp/` and `…/sidplayfp/` with the GPL texts. |
+| [sidplayfp / libsidplayfp / libresidfp](https://github.com/libsidplayfp/sidplayfp) | GPL-2.0-or-later | Commodore 64 SID playback (reSIDfp engine). `install.sh` and the Docker image build libresidfp 1.3.0, libsidplayfp 3.1.2 and the sidplayfp 3.2.3 CLI from upstream source (on Linux, unless a sidplayfp with libsidplayfp 3.1 or newer is already installed; the distribution package is used when that build fails). On macOS, when Homebrew's [libusb](https://libusb.info) (LGPL-2.1-or-later) is installed, that libsidplayfp build links it and `install.sh` copies it next to the binary. libsidplayfp includes the hashlib MD5 code (MIT, © 2025 Cra3z) and sidplayfp includes [ghc::filesystem](https://github.com/gulrak/filesystem) (MIT, © 2018 Steffen Schümann); in the Docker image these notices are under `/usr/local/share/doc/third-party/libsidplayfp/` and `…/sidplayfp/` with the GPL texts. The `sidmix` tool (`soniqboom/native/sidmix`, GPL-2.0-or-later), which makes a SID tune's Mute / Solo mixes, links its own static copy of the same libresidfp and libsidplayfp releases (libsidplayfp with the patch in `soniqboom/native/sidmix/patches/`) and contains the mixer of the sidplayfp 3.2.3 CLI (`mixer.h`, `mixer.cpp`); `install.sh` and the Docker image build it from that source. |
 | [FluidSynth](https://github.com/FluidSynth/fluidsynth) | LGPL-2.1-or-later | MIDI rendering with SoundFonts. Debian package in the Docker image; Homebrew or distribution package with `install.sh`. |
-| [libopenmpt / openmpt123](https://lib.openmpt.org/libopenmpt/) | BSD-3-Clause | Tracker module playback (MOD, XM, S3M, IT, …) via `openmpt123`; libopenmpt is also loaded as a shared library (ctypes) for module lengths, the per-channel VU meters and the pattern view. The Docker image builds libopenmpt and openmpt123 0.8.9 from the upstream release; its licence texts (BSD-3-Clause; the `mpt` library it includes is BSL-1.0 or BSD-3-Clause, and its FFT code is adapted from Ryuhei Mori's [TinyFFT](https://github.com/ryuhei-mori/tinyfft), BSD-2-Clause) are under `/usr/local/share/doc/third-party/libopenmpt/`. Homebrew or distribution package with `install.sh`. |
+| [libopenmpt / openmpt123](https://lib.openmpt.org/libopenmpt/) | BSD-3-Clause | Tracker module playback (MOD, XM, S3M, IT, …) via `openmpt123`; libopenmpt is also loaded as a shared library (ctypes) for module lengths, the per-channel VU meters and the pattern view. The Docker image builds libopenmpt and openmpt123 0.8.10 from the upstream release; its licence texts (BSD-3-Clause; the `mpt` library it includes is BSL-1.0 or BSD-3-Clause, and its FFT code is adapted from Ryuhei Mori's [TinyFFT](https://github.com/ryuhei-mori/tinyfft), BSD-2-Clause) are under `/usr/local/share/doc/third-party/libopenmpt/`. Homebrew or distribution package with `install.sh`. |
 | [UADE / uade123](https://gitlab.com/uade-music-player/uade) | GPL-2.0 (Amiga player files under `players/` carry their own licences; the `score` sound core is LGPL) | AHX and ~175 Amiga "exotica" formats via the original Amiga player code. Homebrew package on macOS; on Linux the distribution package where there is one, otherwise UADE 3.05 built from source, as in the Docker image. |
 | [bencodetools](https://gitlab.com/heikkiorsila/bencodetools) and [libzakalwe](https://gitlab.com/hors/libzakalwe) | BSD-2-Clause | Libraries a source-built UADE uses (Linux source build and the Docker image). |
 | [libao](https://xiph.org/ao/) | GPL-2.0-or-later | Audio output library a source-built UADE links (Linux source build and the Docker image, Debian `libao4`). |
-| [AdPlay](https://github.com/adplug/adplay-unix) with the [AdPlug](https://github.com/adplug/adplug) library | AdPlay: GPL-2.0-or-later; AdPlug: LGPL-2.1-or-later | AdLib / OPL FM formats (IMF, ROL, CMF, D00, RAD, and the rest of AdPlug's formats), rendered with AdPlug's Nuked OPL3 emulator. Debian package in the Docker image; Homebrew or distribution package with `install.sh`. |
+| [AdPlay](https://github.com/adplug/adplay-unix) with the [AdPlug](https://github.com/adplug/adplug) library | AdPlay: GPL-2.0-or-later; AdPlug: LGPL-2.1-or-later | AdLib / OPL FM formats (IMF, ROL, CMF, D00, RAD, and the rest of AdPlug's formats), rendered with AdPlug's Nuked OPL3 emulator. Debian package in the Docker image; Homebrew or distribution package with `install.sh`. The `oplvoices` tool (`soniqboom/native/oplvoices`, AGPL-3.0-or-later) — the per-channel meters and the voice mixer of AdLib tunes — links libadplug and [libbinio](https://github.com/adplug/libbinio) (LGPL-2.1-or-later) dynamically; `install.sh` and the Docker image build it against the libadplug of the platform (Homebrew `adplug`, Debian `libadplug-dev`). |
 | [psgplay](https://github.com/frno7/psgplay) | GPL-2.0 (some files LGPL-2.1 / MIT; see its `licence/` folder) | Atari ST SNDH playback. Built by `install.sh` and the Docker build from a pinned source revision. |
 | [libkss](https://github.com/digital-sound-antiques/libkss) (in `kssrender`) | ISC (libkss); MIT (its emu2149, emu2212, emu2413, emu8950 and emu76489 sound-chip cores); public domain (its kmz80 Z80 core). Of its kss-drivers only MGSDRV is included (below). Each licence text is in the image under `/usr/local/share/doc/third-party/libkss/`. | MSX and Sega Master System KSS playback through `kssrender` (`soniqboom/native/kssrender`, AGPL-3.0-or-later). Built by `install.sh` and the Docker build from a pinned libkss revision. |
 | [MGSDRV](https://www.gigamix.jp/mgsdrv/) (in `kssrender`) | MGSDRV (C) Ain./Gigamix. Free software; its embedding licence allows building the driver, unmodified, into other software, paid or free, with that credit, and counts libkss's driver header used unmodified as unmodified. The notice is in the image under `/usr/local/share/doc/third-party/libkss/MGSDRV-NOTICE.txt`. | MSX MGSDRV songs (`.mgs`) through `kssrender`. Built in from libkss's `kss-drivers` header `mgsdrv.h` at a pinned revision, checked by its SHA-256. |
@@ -104,7 +107,7 @@ renderers are built from the upstream sources and versions named in the
 |------|---------|-------|
 | [HivelyTracker replayer](https://github.com/pete-gordon/hivelytracker), (c) 2006-2018 Pete Gordon | BSD-3-Clause | Vendored under `soniqboom/native/hvl/` with its `LICENSE` (`hvl2wav.c` modified for SoniqBoom; see `NOTICE.md` there); built into the `hvl2wav` helper for `.hvl` playback and for finding where AHX tunes end (pre-built in the Docker image, compiled on first use otherwise). |
 | [ST-Sound (StSound) by Arnaud Carré](https://github.com/arnaud-carre/StSound) | MIT (repository licence) / BSD-2-Clause (per-file headers, (c) 1995-1999 Arnaud Carré) | Vendored under `soniqboom/native/stsound/` with its `LICENSE`; includes the LZH depacking code by Haruhiko Okumura and Kerwin F. Medina. Built into the `ym2wav` helper for Atari ST `.ym` playback (pre-built in the Docker image, compiled on first use otherwise). |
-| [libsidplayfp](https://github.com/libsidplayfp/libsidplayfp) 2.16.1 with the reSIDfp engine, compiled to WebAssembly | GPL-2.0-or-later | `soniqboom/frontend/js/vendor/sidwasm.js` + `sidwasm.wasm`; renders C64 SID tunes in the browser for the per-voice VU meter and for the optional *Play SID in browser* setting. Built from the source, patches and build script in `soniqboom/native/sidwasm/`. libsidplayfp includes code derived from [VICE](https://vice-emu.sourceforge.io/) (GPL-2.0-or-later) and an MD5 implementation by Michael Schwendt; see `AUTHORS` in its source. |
+| [libsidplayfp](https://github.com/libsidplayfp/libsidplayfp) 3.1.2 with [libresidfp](https://github.com/libsidplayfp/libresidfp) 1.3.0 (the reSIDfp engine), compiled to WebAssembly | GPL-2.0-or-later; libsidplayfp's hashlib MD5 code: MIT (© 2025 Cra3z) | `soniqboom/frontend/js/vendor/sidwasm.js` + `sidwasm.wasm`; renders C64 SID tunes in the browser for the per-voice VU meter and for the optional *Play SID in browser* setting. Built from the source, patches (to libresidfp) and build script in `soniqboom/native/sidwasm/`, which also holds the hashlib licence text (`hashlib-LICENSE`). libsidplayfp and libresidfp include code derived from [VICE](https://vice-emu.sourceforge.io/) (GPL-2.0-or-later); see `AUTHORS.md` in libsidplayfp's source and `AUTHORS` in libresidfp's. |
 | [Emscripten](https://emscripten.org) runtime, with [musl](https://musl.libc.org) libc and LLVM libc++ / libc++abi / compiler-rt | Emscripten: MIT / University of Illinois-NCSA; musl: MIT; LLVM runtimes: Apache-2.0 WITH LLVM-exception | Compiled into `sidwasm.js` + `sidwasm.wasm`. |
 | [libxmp XPK-SQSH depacker](https://github.com/libxmp/libxmp/blob/master/src/depackers/unsqsh.c) by Claudio Matsuoka (algorithm by Bert Jahn; checksum by Sipos Attila) | MIT | Ported to Python in `soniqboom/core/xpk.py` (licence notice in the module); unpacks XPK-SQSH packed Amiga modules. The same module's PowerPacker decoder follows the PowerPacker 2.0 data format as Stuart Caie's public-domain decruncher reads it. |
 | [NostalgicPlayer DeltaMusic20 player](https://github.com/neumatho/NostalgicPlayer) by Thomas Neumann | MIT | Its sequencer and song-end logic ported to Python in `soniqboom/core/dm2_length.py` (licence notice in the module); works out how long a Delta Music 2 song plays. |
@@ -132,8 +135,8 @@ Downloaded by the user (not included with SoniqBoom):
 | [audacious-uade-tools](https://github.com/mvtiaine/audacious-uade-tools) song database by Matti Tiainen | [CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/) | Module artists, publishers, albums, years and song lengths, matched by checksum. Downloaded under gear → Metadata from a pinned commit of the repository (raw.githubusercontent.com), or, when that commit is no longer available, from its `master` branch, shown as "latest files from GitHub (not validated)"; the download also asks api.github.com whether newer data exists. |
 | [Modland](https://ftp.modland.com/) | — | Checksum list (`allmods_md5.zip`) for Scene origin; the index (`allmods.zip`), daily changelogs and tune files for the Modland catalogue. Downloaded under gear → Metadata → Scene origin (Modland) and gear → Library → External sources. |
 | [Demozoo](https://demozoo.org) database export | — | Composers' scene groups, release years, game soundtracks, productions and party competitions; the composer profiles (notes, location, links), productions and releases of Track Info's Scene tab. Downloaded under gear → Metadata. |
-| [TOSEC](https://www.tosecdev.org) and [Redump](http://redump.org) DAT game titles | — | Game titles per retro platform. Downloaded under gear → Metadata (Redump over plain HTTP). |
-| SoundFonts (GeneralUser GS, FluidR3_GM, MuseScore_General, Timbres of Heaven, TimGM6mb, SC-55, Salamander Grand Piano) | Each SoundFont's own licence, shown next to it in the list | Optional SoundFonts for MIDI, downloaded from the list under gear → Renderers → Soundfonts (the server fetches them from dropbox.com, sourceforge.net, ftp.osuosl.org, archive.org and musical-artifacts.com, following their redirects to those sites' download servers, e.g. SourceForge mirrors). |
+| [TOSEC](https://www.tosecdev.org) and [Redump](http://redump.org) DAT game titles | — | Game titles per retro platform. Downloaded under gear → Metadata (Redump over plain HTTP), and by a new Docker deployment at its first start (`SONIQBOOM_GAME_TITLES`); never bundled. |
+| SoundFonts (GeneralUser GS, FluidR3_GM, MuseScore_General, Timbres of Heaven, TimGM6mb, SC-55, Salamander Grand Piano) | Each SoundFont's own licence, shown next to it in the list | Optional SoundFonts for MIDI, downloaded from the list under gear → Renderers → Soundfonts, and by a new Docker deployment at its first start (`SONIQBOOM_SOUNDFONTS`); never bundled but FluidR3_GM (Debian's package, in the image). The server fetches GeneralUser GS, FluidR3_GM, MuseScore_General and TimGM6mb (from dropbox.com, sourceforge.net, ftp.osuosl.org and raw.githubusercontent.com — the copy the pretty-midi project ships —, following their redirects to those sites' download servers, e.g. SourceForge mirrors); for Timbres of Heaven, SC-55 and Salamander Grand Piano the list links to their pages (midkar.com, musical-artifacts.com), whose files only a browser can download, to add with Upload. |
 
 Online services contacted at runtime:
 
@@ -154,7 +157,7 @@ Online services contacted at runtime:
 
 The tools in *External Tools* run as separate processes (bencodetools,
 libzakalwe and libao are libraries linked into uade; libresidfp and
-libsidplayfp into sidplayfp; on macOS, Boost into zxtune123 and, when
+libsidplayfp into sidplayfp and sidmix; on macOS, Boost into zxtune123 and, when
 installed, libusb into libsidplayfp). libgme and libopenmpt are loaded at
 runtime as shared libraries. The vendored components listed above are
 included under their own licences.
@@ -175,8 +178,10 @@ carries, next to the SoniqBoom source zip:
   zxtune, libgme, sc68, UADE,
   bencodetools, libzakalwe, libresidfp, libsidplayfp, sidplayfp and libopenmpt)
   at the exact versions pinned
-  in the [Dockerfile](Dockerfile), and of the libsidplayfp the browser uses at
-  the version pinned in `soniqboom/native/sidwasm/build.sh`, collected by
+  in the [Dockerfile](Dockerfile), and of the libresidfp and libsidplayfp the
+  browser SID engine is built from at the versions pinned in
+  `soniqboom/native/sidwasm/build.sh` (one copy of each archive when the two
+  pin the same release), collected by
   [`scripts/collect_third_party_sources.sh`](scripts/collect_third_party_sources.sh).
   The build steps, including the changes applied to sc68's build files, are in
   the Dockerfile.
@@ -195,7 +200,7 @@ Debian packages' in `/usr/share/doc/`, the Python packages' in their
 `*.dist-info` folders under `/usr/local/lib/python3.12/site-packages/`, the
 licences of the HivelyTracker replayer, ST-Sound and the browser SID engine
 next to their sources under `/app/soniqboom/native/` (`hvl/LICENSE`,
-`stsound/LICENSE`, `sidwasm/COPYING`), the XPK-SQSH depacker's notice in
+`stsound/LICENSE`, `sidwasm/COPYING` with `sidwasm/hashlib-LICENSE`, `sidmix/COPYING`), the XPK-SQSH depacker's notice in
 `/app/soniqboom/core/xpk.py`, NostalgicPlayer's notice in
 `/app/soniqboom/core/dm2_length.py` and `/app/soniqboom/core/prowizard.py`, and SoniqBoom's `LICENSE` and this file in
 `/app`. UADE's Amiga player files and sc68's replay routines ship as binaries
@@ -203,8 +208,15 @@ for the emulated Amiga and Atari ST, as their upstream releases distribute
 them; the licences that apply to them are in those upstream `COPYING` files.
 
 **Browser SID engine.** `soniqboom/native/sidwasm/` holds the wrapper source,
-the patches to libsidplayfp, the pinned upstream tarball (URL and SHA-256) and
-the build script that produces `sidwasm.js` and `sidwasm.wasm`.
+the patches to libresidfp, the pinned upstream tarballs of libresidfp and
+libsidplayfp (URL and SHA-256) and the build script that produces `sidwasm.js`
+and `sidwasm.wasm`; the libresidfp and libsidplayfp releases it builds are in
+the third-party sources archive above.
+
+**SID voice mixer.** `soniqboom/native/sidmix/` holds the `sidmix` source, the
+sidplayfp mixer it contains, the patch to libsidplayfp and the build script;
+the libresidfp and libsidplayfp it links are the releases in the third-party
+sources archive above.
 
 **`install.sh`.** Programs installed by `install.sh` are downloaded from their
 upstream projects or package managers, or built from upstream source, on the

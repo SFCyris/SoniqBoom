@@ -938,7 +938,8 @@ async def test_a_silent_client_sid_render_is_refused(monkeypatch, conv):
     with pytest.raises(HTTPException) as ei:
         await tracks_api.upload_sid_audio("su1", _Up(), subsong=0, duration=5,
                                           wav_sha256=hashlib.sha256(body).hexdigest(),
-                                          tune=None, user=None)
+                                          tune=None, user=None,
+                                          engine=conversion_cache.SID_BROWSER_ENGINE)
     assert ei.value.status_code == 422
     assert await conversion_cache.get_cached(key) is None
     conversion_cache._silent_keys.pop(key, None)

@@ -18,29 +18,23 @@
  */
 import { Player } from '../player.js';
 import { registerViz, vizGroupEnabled, prefersReducedMotion } from '../viz/engine.js';
-import { TRACKER_FORMAT_NAMES, CHIP_FORMAT_NAMES, ADLIB_FORMAT_NAMES } from '../utils.js';
 import { createVoiceMixer, allMask, audibleMask } from './mixer.js';
+import { voicesKind, readVoices, warmVoices, setWarmGuard, tuneKey, sameTune } from './warm.js';
 
 const POLL_MS = 3000;
 const POLL_MAX = 60;                 // ~3 minutes of "Reading the voices…" at most
 const SCOPE_MS = 26;                 // the time a scope shows
+const STILL_STEP_MS = 400;           // reduced motion: how often the still frame looks for its data
+const STILL_MAX_MS = 900000;         // … and for how long, the page visible (then what is in stays)
 
 export const mixer = createVoiceMixer({ player: Player });
 
-/** What the Voices tab offers for ``track``: 'mixer' (mute / solo / scopes)
- *  or '' (no tab). */
-export function voicesKind(track) {
-  if (!track || track.station) return '';
-  const p = String(track.format || '').split('/')[0].trim();
-  if (p === 'SID' || ADLIB_FORMAT_NAMES.has(p)) return 'mixer';
-  if (CHIP_FORMAT_NAMES.has(p) && !TRACKER_FORMAT_NAMES.has(p)) return 'mixer';
-  return '';
-}
+export { voicesKind };
 
 const _FAMILY_NOTE = {
   gme: 'Console chip (libgme): Mute and Solo play the tune again with those voices switched off inside the emulation.',
   adlib: 'AdLib / OPL (AdPlug, Nuked OPL3): Mute and Solo play the tune again without those FM channels in the mix.',
-  sid: 'C64 SID (sidplayfp): Mute and Solo play the tune again with those voices switched off; the SID’s filter and mixer act on the voices left. sidplayfp starts each render after a random power-on delay, so the muted render can sit a fraction of a millisecond or more from the saved one. A tune for two or three SID chips has three voices per chip.',
+  sid: 'C64 SID (sidplayfp): Mute and Solo play the tune again with those voices switched off; the SID’s filter and mixer act on the voices left. The muted render picks up where the tune plays and lines up with the saved one, unless the server’s sidplayfp can’t fix the C64’s power-on delay: then it can sit a few milliseconds from it. A tune for two or three SID chips has three voices per chip.',
 };
 
 export function mountVoicesTab({ overlay, tabBtn, pane, tabInfo }) {
@@ -64,15 +58,17 @@ export function mountVoicesTab({ overlay, tabBtn, pane, tabInfo }) {
 
   let shownTrack = null;          // the track the panel displays
   let active = false;             // the Voices tab is the current one
-  let infoKey = '', info = null, pollTimer = null, rows = [], polls = 0;
+  let infoKey = '', info = null, pollTimer = null, rows = [], polls = 0, pollKey = '';
+  // The latest read of the voices wins: one started before it (a panel
+  // redraw, a track change and a tab click can land together) is dropped
+  // when its answer comes — never a second attach of the mixer.
+  let loadGen = 0;
   let muted = 0, soloed = 0;
   const peaks = [];
   let buf = null;
 
   const playing = () => Player.currentTrack;
-  const keyOf = (t) => t ? `${t.id}:${Number.isInteger(t.subsong) ? t.subsong : ''}` : '';
-  const sameTune = (a, b) => !!a && !!b && a.id === b.id
-    && (Number.isInteger(a.subsong) ? a.subsong : null) === (Number.isInteger(b.subsong) ? b.subsong : null);
+  const keyOf = tuneKey;
 
   function setStatus(t) { statusEl.textContent = t || ''; }
 
@@ -84,6 +80,7 @@ export function mountVoicesTab({ overlay, tabBtn, pane, tabInfo }) {
 
   async function loadInfo() {
     clearTimeout(pollTimer); pollTimer = null;
+    const my = ++loadGen;
     const t = shownTrack;
     if (!active || !t) return;
     if (!sameTune(t, playing())) {
@@ -91,18 +88,29 @@ export function mountVoicesTab({ overlay, tabBtn, pane, tabInfo }) {
       return;
     }
     const key = keyOf(t);
+    if (key !== pollKey) { pollKey = key; polls = 0; }      // (the "not ready" count is per tune)
     if (mixer.track && keyOf(mixer.track) === key && mixer.info && infoKey === key) {
-      render(mixer.info, '');
+      // (a redraw of the panel: rows already up for this tune stay — the
+      // scopes keep drawing, Mute / Solo keep their state)
+      if (info === mixer.info && rows.length) { paintButtons(); paintState(); showScopes(); }
+      else render(mixer.info, '');
+      // …and the voices are read again, quietly: they can have changed — a
+      // catalogue SID's chip count is stored once its first play's read of
+      // the file lands, after a read of the voices made as it started (3
+      // voices for a 3SID tune).  Other voices: rows for them.
+      const res = await readVoices(t);
+      if (my !== loadGen || shownTrack !== t || !active) return;
+      if (!res || res.pending || !res.mute || !res.voices || !res.voices.length) return;
+      if (!mixer.info || keyOf(mixer.track) !== key || !sameTune(t, playing())) return;
+      if (sameNames(res.voices, mixer.info.voices)) return;
+      muted = 0; soloed = 0;
+      mixer.attach(playing(), res);
+      render(res, '');
       return;
     }
     setStatus('Reading the voices…');
-    let res = null;
-    try {
-      const q = Number.isInteger(t.subsong) ? `?subsong=${t.subsong}` : '';
-      const r = await fetch(`/api/tracks/${encodeURIComponent(t.id)}/voices${q}`, { credentials: 'include' });
-      res = r.ok ? await r.json() : null;
-    } catch (_) { res = null; }
-    if (shownTrack !== t || !active) return;
+    const res = await readVoices(t);
+    if (my !== loadGen || shownTrack !== t || !active) return;
     if (!res) { render(null, 'The voices could not be read.'); return; }
     if (res.pending) {
       if (++polls > POLL_MAX) { render(null, 'The voices are not ready yet — open this tab again later.'); return; }
@@ -123,6 +131,8 @@ export function mountVoicesTab({ overlay, tabBtn, pane, tabInfo }) {
     mixer.attach(playing(), res);
     render(res, '');
   }
+
+  const sameNames = (a, b) => !!a && !!b && a.length === b.length && a.every((x, i) => x === b[i]);
 
   function render(inf, message) {
     info = inf;
@@ -164,6 +174,12 @@ export function mountVoicesTab({ overlay, tabBtn, pane, tabInfo }) {
     paintButtons();
   }
 
+  // ── a tune's mixer, warmed (voices/warm.js): the panel showing the playing
+  // tune on another tab reads its voices ahead too; not while this tab
+  // shows (it reads them itself).
+  setWarmGuard(() => active);
+  const warm = (t) => warmVoices(t);
+
   function paintButtons() {
     const heard = audibleMask(rows.length, muted, soloed);
     rows.forEach(({ row, m, s }, v) => {
@@ -186,20 +202,30 @@ export function mountVoicesTab({ overlay, tabBtn, pane, tabInfo }) {
 
   resetBtn.addEventListener('click', () => { muted = 0; soloed = 0; apply(); });
   mixer.onChange(() => {
+    // A new track (the mixer detached): the rows were for the old tune — off
+    // they come (their Mute / Solo would do nothing).  The read of the new
+    // tune is the player's track change's (below); never one from here — a
+    // read started by a change of the mixer, whose read attaches the mixer,
+    // is a loop.
+    if (!mixer.track && info) {
+      info = null; infoKey = '';
+      if (active) render(null, 'Reading the voices…');
+      return;
+    }
     paintState();
-    // A new track (the mixer detached): the rows were for the old tune.
-    if (!mixer.track && info && active) { info = null; infoKey = ''; loadInfo(); }
   });
 
   // ── scopes ───────────────────────────────────────────────────────────────
   const scopesOn = () => vizGroupEnabled('nowPlaying');
   function syncScopeVisibility() { listEl.classList.toggle('ti-voices-noscope', !scopesOn()); }
 
+  // The samples a scope frame reads: two windows (the trigger looks in the first).
+  const scopeWin = () => Math.max(64, Math.round((info.scope_rate || 22050) * SCOPE_MS / 1000));
+
   // One frame of every voice's scope; true when there was data to draw.
   function drawScopes() {
     if (!info || !rows.length) return false;
-    const sr = info.scope_rate || 22050;
-    const win = Math.max(64, Math.round(sr * SCOPE_MS / 1000));
+    const win = scopeWin();
     const need = win * 2;
     if (!buf || buf.length !== need) buf = new Float32Array(need);
     const style = getComputedStyle(listEl);
@@ -238,19 +264,69 @@ export function mountVoicesTab({ overlay, tabBtn, pane, tabInfo }) {
     return any;
   }
 
-  // Reduced motion: one still frame (its data asked once), then nothing.
-  let stillTimer = null;
+  // Reduced motion: one still frame of these rows, filled in as the voices'
+  // data comes — drawn at once (the centre lines, and the voices whose data
+  // is in), again each time more voices are in (a 3SID tune's nine renders
+  // wait for background slots one after another: on a small server that can
+  // take minutes), the last time once every voice is in; then nothing.  A
+  // panel redraw that keeps the rows keeps the frame; the tab shown again,
+  // the window resized or the look changed draw a new one.  Gives up after
+  // STILL_MAX_MS of waiting on a visible page, with a last frame of what is in.
+  let stillTimer = null, stillRows = null, stillDone = false;
   function stillFrame() {
+    if (!active || !scopesOn() || !info) {
+      clearTimeout(stillTimer); stillTimer = null;
+      mixer.wantScopes(false);
+      return;
+    }
+    if (stillRows === rows && (stillDone || stillTimer)) return;     // (drawn, or on its way)
     clearTimeout(stillTimer);
-    if (!active || !scopesOn() || !info) return;
+    stillRows = rows; stillDone = false;
     mixer.wantScopes(true);
-    let tries = 0;
+    let drawnOnce = false, best = 0, waited = 0;
     const step = () => {
+      stillTimer = null;
+      if (stillRows !== rows) return;                               // (new rows: their own frame)
+      if (!info) { mixer.wantScopes(false); return; }
       if (!active || !prefersReducedMotion()) { mixer.wantScopes(active && scopesOn()); return; }
-      if (drawScopes() || ++tries > 15) { mixer.wantScopes(false); return; }
-      stillTimer = setTimeout(step, 300);
+      mixer.wantScopes(true);                                       // (a freeze meanwhile turned them off)
+      const st = mixer.scopeReady(scopeWin() * 2);
+      const have = st === 'none' ? 0 : voicesIn();
+      if (!drawnOnce || st === 'full' || have > best) {
+        drawScopes(); drawnOnce = true; best = Math.max(best, have);
+      }
+      if (typeof document === 'undefined' || !document.hidden) waited += STILL_STEP_MS;
+      if (st === 'full' || waited > STILL_MAX_MS) {
+        if (st !== 'full') drawScopes();                            // (the last of what is in)
+        stillDone = true; mixer.wantScopes(false); return;
+      }
+      stillTimer = setTimeout(step, STILL_STEP_MS);
     };
     step();
+  }
+  // How many voices have a sound in the samples a frame draws now (a voice
+  // whose render hasn't reached them reads silent).
+  function voicesIn() {
+    const need = scopeWin() * 2;
+    if (!buf || buf.length !== need) buf = new Float32Array(need);
+    let k = 0;
+    for (let v = 0; v < rows.length; v++) {
+      if (!mixer.scopeWindow(v, need, buf)) continue;
+      for (let i = 0; i < need; i++) if (buf[i] > 1e-4 || buf[i] < -1e-4) { k++; break; }
+    }
+    return k;
+  }
+  // A new still frame: the tab shown again, the window resized, the look changed.
+  function freshStill() {
+    if (!active || !prefersReducedMotion() || !info) return;
+    stillRows = null;
+    stillFrame();
+  }
+  let resizeTimer = null;
+  window.addEventListener('resize', () => { clearTimeout(resizeTimer); resizeTimer = setTimeout(freshStill, 300); });
+  if (typeof MutationObserver === 'function' && typeof document !== 'undefined' && document.documentElement) {
+    new MutationObserver(freshStill).observe(document.documentElement,
+      { attributes: true, attributeFilter: ['data-theme', 'data-ui-style'] });
   }
 
   const scopes = registerViz({
@@ -280,11 +356,12 @@ export function mountVoicesTab({ overlay, tabBtn, pane, tabInfo }) {
     shownTrack = t;
     syncTab();
     if (active) loadInfo();
+    else warm(t);
   });
   overlay.addEventListener('trackinfo:tab', (e) => {
     active = e?.detail?.tab === 'voices';
     if (!active) { mixer.wantScopes(false); clearTimeout(pollTimer); }
-    else { polls = 0; loadInfo(); }
+    else { polls = 0; stillRows = null; loadInfo(); }               // (shown again: a new still frame)
     showScopes();
   });
   overlay.addEventListener('trackinfo:close', () => {
@@ -293,7 +370,10 @@ export function mountVoicesTab({ overlay, tabBtn, pane, tabInfo }) {
     clearTimeout(pollTimer);
     showScopes();
   });
-  Player.on('trackchange', () => { if (active) setTimeout(loadInfo, 0); });
+  Player.on('trackchange', () => {
+    // (the read-ahead of a tune that starts: voices/warm.js)
+    if (active) setTimeout(loadInfo, 0);
+  });
   Player.on('statechange', () => paintState());
 
   return { mixer, refresh: loadInfo };

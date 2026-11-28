@@ -3235,8 +3235,6 @@ async def delete_soundfont(name: str, _tok: str = Depends(_require_token)):
 @router.post("/soundfonts/download")
 async def download_known_soundfont(body: dict, _tok: str = Depends(_require_token)):
     """Download a well-known soundfont by name or URL."""
-    from soniqboom.config import get_soundfonts_dir
-
     url = body.get("url", "")
     name = body.get("name", "")
     if not url:
@@ -3244,41 +3242,111 @@ async def download_known_soundfont(body: dict, _tok: str = Depends(_require_toke
     from soniqboom.core import netpolicy
     if netpolicy.blocked(url):
         raise HTTPException(503, "Offline mode is on — the SoundFont can't be downloaded")
+    return await fetch_soundfont(url, name)
+
+
+def _soundfont_deadline(length: "int | None") -> float:
+    """How long a whole SoundFont download may take: at least an hour, and
+    as long as ``length`` bytes take at 16 KB/s (+ 10 min) — MuseScore
+    General's 216 MB ~3.9 h; 4 h when the host names no length.  (A transfer
+    that stalls ends sooner: httpx's 300 s read timeout.)"""
+    if not length:
+        return 4 * 3600.0
+    return max(3600.0, 600.0 + length / 16384)
+
+
+def _soundfont_ready(tmp: Path) -> None:
+    """Make the downloaded ``tmp`` the SoundFont itself, or raise ValueError
+    (what is wrong): a ZIP gives its largest ``.sf2`` — its largest ``.sf3``
+    when it has none (GeneralUser GS ships as one — a ZIP saved as ``.sf2``
+    fails every MIDI render with "renderer exited with status 255"); then
+    the file must be a SoundFont (``RIFF`` … ``sfbk``: SF2, or SF3, whose
+    samples are Vorbis inside the same form) — a host's HTML page (a bot
+    check, a moved file) or an SF2Pack (``sfpk``, which FluidSynth refuses)
+    is never kept."""
+    import shutil
+    import zipfile
+    if zipfile.is_zipfile(tmp):
+        try:
+            with zipfile.ZipFile(tmp) as zf:
+                names = zf.namelist()
+                members = ([m for m in names if m.lower().endswith(".sf2")]
+                           or [m for m in names if m.lower().endswith(".sf3")])
+                if not members:
+                    raise ValueError("The downloaded archive contains no .sf2 / .sf3 SoundFont.")
+                member = max(members, key=lambda m: zf.getinfo(m).file_size)
+                out_tmp = tmp.with_name(tmp.name + ".x")
+                try:
+                    with zf.open(member) as src, open(out_tmp, "wb") as out:
+                        shutil.copyfileobj(src, out)
+                    os.replace(out_tmp, tmp)
+                finally:
+                    out_tmp.unlink(missing_ok=True)
+        except zipfile.BadZipFile:
+            raise ValueError("The downloaded SoundFont archive is corrupt.")
+    with open(tmp, "rb") as fh:
+        head = fh.read(12)
+    if head[:4] != b"RIFF" or head[8:12] != b"sfbk":
+        what = ("an SF2Pack, which FluidSynth can't read (it reads .sf2 and .sf3)"
+                if head[8:12] == b"sfpk" else "not a SoundFont (.sf2 / .sf3)")
+        raise ValueError(f"The downloaded file is {what}.")
+
+
+async def fetch_soundfont(url: str, name: str) -> dict:
+    """Download the SoundFont at ``url`` into the SoundFonts folder as
+    ``name`` (``_safe_soundfont_filename``) — Settings' download, and a
+    setup request's (``core/setup_requests``).  Into a temp file first,
+    renamed onto ``name`` only when complete and a SoundFont 2
+    (``_soundfont_ready``; 422 otherwise): a download cut off part-way, or a
+    page in its place, never leaves a broken SoundFont there (FluidSynth may
+    crash on one).  The whole download within ``_soundfont_deadline`` of its
+    length (504).  A ``name`` that is a link (the Docker image's own General MIDI
+    SoundFont, ``config.seed_default_soundfont``) is never written through:
+    409 while it leads to a file, a dead link is replaced.
+    ``{"name", "size"}``."""
+    from soniqboom.config import get_soundfonts_dir
 
     safe_name = _safe_soundfont_filename(name)
     sf_dir = get_soundfonts_dir()
     dest = sf_dir / safe_name
+    if dest.is_symlink():
+        if dest.exists():
+            raise HTTPException(409, f"{safe_name} is already there (the image's own SoundFont)")
+        dest.unlink(missing_ok=True)
+    tmp = dest.with_name(f".{safe_name}.{os.getpid()}.{secrets.token_hex(4)}.partial")
 
-    async with httpx.AsyncClient(follow_redirects=True, timeout=300) as client:
-        async with client.stream("GET", url) as resp:
-            resp.raise_for_status()
-            async with aiofiles.open(dest, "wb") as f:
-                async for chunk in resp.aiter_bytes(65536):
-                    await f.write(chunk)
+    t0 = time.monotonic()
 
-    # Many well-known soundfonts (e.g. GeneralUser GS) are distributed as a
-    # ZIP.  A ZIP saved verbatim as ``.sf2`` is unreadable by FluidSynth — the
-    # MIDI render fails with "renderer exited with status 255".  Detect the
-    # archive and extract the largest ``.sf2`` member in its place so the
-    # downloaded soundfont is immediately usable.
-    import shutil
-    import zipfile
-    if zipfile.is_zipfile(dest):
+    async def _get() -> None:
+        async with httpx.AsyncClient(follow_redirects=True, timeout=300) as client:
+            async with client.stream("GET", url) as resp:
+                resp.raise_for_status()
+                try:
+                    length = int(resp.headers.get("content-length") or 0)
+                except ValueError:
+                    length = 0
+                limit = _soundfont_deadline(length)
+
+                async def body() -> None:
+                    async with aiofiles.open(tmp, "wb") as f:
+                        async for chunk in resp.aiter_bytes(65536):
+                            await f.write(chunk)
+                try:
+                    await asyncio.wait_for(body(), max(0.0, limit - (time.monotonic() - t0)))
+                except asyncio.TimeoutError:
+                    m = max(1, int(limit // 60))
+                    raise HTTPException(
+                        504, f"The SoundFont download took longer than {m} minute"
+                             f"{'' if m == 1 else 's'} (the link is too slow for it).")
+    try:
+        await _get()
         try:
-            with zipfile.ZipFile(dest) as zf:
-                members = [m for m in zf.namelist() if m.lower().endswith(".sf2")]
-                if not members:
-                    dest.unlink(missing_ok=True)
-                    raise HTTPException(422, "Downloaded archive contains no .sf2 soundfont.")
-                member = max(members, key=lambda m: zf.getinfo(m).file_size)
-                tmp = dest.with_name(dest.name + ".tmp")
-                with zf.open(member) as src, open(tmp, "wb") as out:
-                    shutil.copyfileobj(src, out)
-            os.replace(tmp, dest)
-        except zipfile.BadZipFile:
-            dest.unlink(missing_ok=True)
-            raise HTTPException(422, "Downloaded soundfont archive is corrupt.")
-
+            await asyncio.to_thread(_soundfont_ready, tmp)
+        except ValueError as e:
+            raise HTTPException(422, str(e))
+        await asyncio.to_thread(os.replace, str(tmp), str(dest))
+    finally:
+        tmp.unlink(missing_ok=True)
     return {"name": safe_name, "size": dest.stat().st_size}
 
 

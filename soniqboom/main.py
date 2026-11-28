@@ -1932,6 +1932,16 @@ async def startup():
     # delay keeps the exec probes off the boot-critical path.
     async def _probe_renderer_health():
         try:
+            # (sidplayfp with a fixed power-on delay, once it says it takes one:
+            # at once — a SID render before the answer keeps a random delay in
+            # the cache for good; the probe is a 1 s render, ~0.2 s, in a thread)
+            from soniqboom.api import stream as _st
+            _sid = _st._find_renderer(_st.settings.sidplayfp_path, "sidplayfp")
+            if _sid:
+                await asyncio.to_thread(_st.sid_delay_ok, _sid)
+        except Exception:
+            log.debug("sidplayfp power-on delay probe failed", exc_info=True)
+        try:
             await asyncio.sleep(5)
             from soniqboom.api.admin import validate_renderers
             status = await validate_renderers()
@@ -1988,6 +1998,22 @@ async def startup():
         )
     except Exception as exc:
         log.warning("Folder browse cache warmup failed (will lazy-build on first click): %s", exc)
+
+    # The files auto-play passes by (``core/skip_rules``): every folder list,
+    # search and queue page leaves them out, and the first one to ask built
+    # the set on the event loop (one pass over the library: ~55 ms per 100K
+    # tracks).  Built here in a worker thread instead, while the splash shows.
+    def _warm_skip_rules() -> None:
+        try:
+            from soniqboom.core import skip_rules
+            skip_rules.skip_ids()
+        except Exception:
+            log.debug("skip-rules warmup failed (built on first use)", exc_info=True)
+    try:
+        _t = asyncio.create_task(asyncio.to_thread(_warm_skip_rules), name="skip_rules_warm")
+        _BG_TASKS.add(_t); _t.add_done_callback(_BG_TASKS.discard)
+    except Exception:
+        log.debug("skip-rules warmup scheduling failed", exc_info=True)
 
     # Initialise user store (users.json + sessions.json).  Safe even on fresh
     # installs — ``has_any()`` returns False until the first
@@ -4015,7 +4041,9 @@ def _first_start_setup() -> None:
     """A new install started without the installer's questions (a new Docker
     deployment): request the online collections and the scene information
     that ``SONIQBOOM_COLLECTIONS`` / ``SONIQBOOM_SCENE_INFO`` choose — both
-    when unset (``core/setup_requests.first_start_defaults``)."""
+    when unset — and the SoundFonts and game-title lists that
+    ``SONIQBOOM_SOUNDFONTS`` / ``SONIQBOOM_GAME_TITLES`` choose (the Docker
+    image: yes) (``core/setup_requests.first_start_defaults``)."""
     try:
         from soniqboom.core import setup_requests
         chosen = setup_requests.first_start_defaults()
@@ -4023,10 +4051,13 @@ def _first_start_setup() -> None:
         log.warning("First-start setup not decided", exc_info=True)
         return
     if chosen is not None:
-        print("New install — online collections: %s; scene information: %s "
-              "(SONIQBOOM_COLLECTIONS / SONIQBOOM_SCENE_INFO)"
+        print("New install — online collections: %s; scene information: %s; "
+              "SoundFonts: %s; game-title lists: %s (SONIQBOOM_COLLECTIONS / "
+              "SONIQBOOM_SCENE_INFO / SONIQBOOM_SOUNDFONTS / SONIQBOOM_GAME_TITLES)"
               % (", ".join(chosen["collections"]) or "none",
-                 ", ".join(chosen["scene_info"]) or "none"), flush=True)
+                 ", ".join(chosen["scene_info"]) or "none",
+                 ", ".join(chosen["soundfonts"]) or "none",
+                 ", ".join(chosen["game_titles"]) or "none"), flush=True)
 
 
 def cli():
@@ -4098,6 +4129,28 @@ def cli():
     sci_rm = sci_sub.add_parser(
         "remove", help="Withdraw what it filled in and delete its download (name it, or all)")
     sci_rm.add_argument("names", nargs="+", help="hvsc | modland | songdb | demozoo | all")
+    sf_names = "generaluser | fluidr3 | musescore | timgm6mb | all"
+    sf_p = sub.add_parser(
+        "soundfonts",
+        help="List / download / remove the SoundFonts Settings offers to download "
+             "(GeneralUser GS, FluidR3, MuseScore General, TimGM6mb)",
+    )
+    sf_sub = sf_p.add_subparsers(dest="setup_cmd")
+    sf_sub.add_parser("list", help="Show the SoundFonts and what is requested")
+    sf_add = sf_sub.add_parser("add", help="Download them (all when none is named)")
+    sf_add.add_argument("names", nargs="*", help=sf_names)
+    sf_rm = sf_sub.add_parser("remove", help="Delete their files (name them, or all)")
+    sf_rm.add_argument("names", nargs="+", help=sf_names)
+    gt_p = sub.add_parser(
+        "game-titles",
+        help="List / download / remove the TOSEC and Redump game-title lists",
+    )
+    gt_sub = gt_p.add_subparsers(dest="setup_cmd")
+    gt_sub.add_parser("list", help="Show the lists and what is requested")
+    gt_add = gt_sub.add_parser("add", help="Download them (both when none is named)")
+    gt_add.add_argument("names", nargs="*", help="tosec | redump | all")
+    gt_rm = gt_sub.add_parser("remove", help="Delete them (name them, or all)")
+    gt_rm.add_argument("names", nargs="+", help="tosec | redump | all")
     fr_p = sub.add_parser(
         "first-run-setup",
         help="Ask once whether to add the online collections and the scene "
@@ -4153,9 +4206,10 @@ def cli():
             print("Restart the SoniqBoom server (or use the admin restart) for the change to take effect.")
             return
 
-    if args.cmd in ("collections", "scene-info"):
+    if args.cmd in ("collections", "scene-info", "soundfonts", "game-titles"):
         from soniqboom.cli import setup as _setup
-        kind = "collections" if args.cmd == "collections" else "scene_info"
+        kind = {"collections": "collections", "scene-info": "scene_info",
+                "soundfonts": "soundfonts", "game-titles": "game_titles"}[args.cmd]
         if args.setup_cmd == "add":
             sys.exit(_setup.cmd_add(kind, args.names))
         if args.setup_cmd == "remove":

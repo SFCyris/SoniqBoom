@@ -2697,6 +2697,7 @@ function close() {
   }
   overlay.classList.add('hidden');
   document.body.classList.remove('ti-open');
+  _releaseHold();
   // Dispatch AFTER the ``hidden`` class lands so app.js's
   // _placeVUContainer reads ``modalOpen=false`` and returns the
   // VU meters to the player bar.  If we dispatched first the
@@ -2825,7 +2826,39 @@ document.addEventListener('keydown', (e) => {
 });
 
 // ── Close on backdrop click ───────────────────────────────────────────────────
-overlay.addEventListener('click', (e) => { if (e.target === overlay) close(); });
+// Only a click pressed AND released on the backdrop: a text selection dragged
+// out of the panel, or a press outside let go inside, clicks the overlay (the
+// common ancestor) and leaves the panel open.  (mousedown / mouseup, not
+// pointer events: WebKit sends no pointerdown for the first click after a
+// drag-and-drop — the cover image dragged — and that click must still close.)
+let _downOnBackdrop = false, _upOnBackdrop = false;
+overlay.addEventListener('mousedown', (e) => { _downOnBackdrop = e.target === overlay; });
+overlay.addEventListener('mouseup', (e) => { _upOnBackdrop = e.target === overlay; });
+overlay.addEventListener('click', (e) => {
+  const onBackdrop = _downOnBackdrop && _upOnBackdrop;
+  _downOnBackdrop = _upOnBackdrop = false;
+  if (e.target === overlay && onBackdrop) close();
+});
+
+// ── A steady panel ────────────────────────────────────────────────────────────
+// While open the panel never shrinks (css: min-height from --ti-hold; it
+// hangs from a fixed top): a shorter tab, or a pane emptied for a moment
+// (the Voices rows while the next tune's are read), would leave backdrop
+// where the pointer was — a quick second click there closed the panel.
+// Released on close.  (offsetHeight: the layout height, not the open
+// animation's scaled one.)
+let _hold = 0;
+function _releaseHold() {
+  _hold = 0;
+  if (panel) panel.style.removeProperty('--ti-hold');
+}
+if (panel && typeof ResizeObserver === 'function') {
+  new ResizeObserver(() => {
+    if (overlay.classList.contains('hidden')) return;
+    const h = panel.offsetHeight;
+    if (h > _hold) { _hold = h; panel.style.setProperty('--ti-hold', `${h}px`); }
+  }).observe(panel);
+}
 btnClose.addEventListener('click', close);
 
 export const TrackInfo = { open, openSingle, close, isOpen };

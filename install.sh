@@ -69,12 +69,20 @@ _bundle_selfcontained(){  # <src_binary> <dest_dir>; non-zero on leak/missing de
   return 0
 }
 _install_selfcontained(){  # <stage_dir> <dest_bin_dir>: install binary+dylibs, root-owned-safe
-  local stage="$1" dest="$2" sudo=""
+  local stage="$1" dest="$2" sudo="" f
   [ -w "$dest" ] || sudo="sudo"
   if [ -n "$sudo" ] && ! command -v sudo &>/dev/null; then
     warn "cannot write $dest — copy $stage/* there by hand"; return 1
   fi
+  # (each old file removed first: a render running the old binary keeps its
+  # own copy; overwriting a running binary or dylib in place can kill it)
+  for f in "$stage"/*; do $sudo rm -f "$dest/$(basename "$f")"; done
   $sudo cp "$stage"/* "$dest/" || { warn "could not install to $dest"; return 1; }
+}
+_sid_pinned(){  # <sidplayfp>: is it the sidplayfp / libsidplayfp the pins name (SIDCLI_VER, LIBSID_VER)?
+  local v; v="$("$1" --version 2>/dev/null)" || return 1
+  printf '%s\n' "$v" | grep -q "^sidplayfp ${SIDCLI_VER:-?}\$" \
+    && printf '%s\n' "$v" | grep -q "libsidplayfp ${LIBSID_VER:-?}\$"
 }
 
 # ── Renderer cleanup (--clean / --rebuild) ───────────────────────────────────
@@ -277,13 +285,20 @@ if [ "$PLATFORM" = "macos" ]; then
   # (_bundle_selfcontained).  All three are GPL-2.0-or-later, used at arm's length
   # (subprocess) and built from upstream source, so SoniqBoom's AGPL-3.0 is
   # unaffected.  The --version probe re-heals a present-but-orphaned binary.
-  if command -v sidplayfp &>/dev/null && sidplayfp --version &>/dev/null; then
-    info "sidplayfp already installed: $(command -v sidplayfp)"
+  # An older build of ours (a real file — not Homebrew's symlink) is rebuilt
+  # at the pins: a pin bump reaches an existing install (security fixes).
+  RESIDFP_VER="1.3.0"; RESIDFP_SHA="6de8880dcfc11b993107f71b538262f08ae07fd0e595297ce776f641b5435b38"
+  LIBSID_VER="3.1.2";  LIBSID_SHA="6d16c20e523ac4d3e385531dafe247a830b59bcb4eb73a557f15cf4e7ae6da84"
+  SIDCLI_VER="3.2.3";  SIDCLI_SHA="083a21a80e5da57a0cef15451f326ea3dbb4c28e0b453daefad0814070a1a440"
+  _SID_BIN="$(command -v sidplayfp 2>/dev/null || true)"
+  if [ -n "$_SID_BIN" ] && "$_SID_BIN" --version &>/dev/null \
+      && { _sid_pinned "$_SID_BIN" || [ -L "$_SID_BIN" ]; }; then
+    info "sidplayfp already installed: $_SID_BIN"
   else
+    if [ -n "$_SID_BIN" ] && "$_SID_BIN" --version &>/dev/null; then
+      info "sidplayfp at $_SID_BIN is not the pinned sidplayfp ${SIDCLI_VER} / libsidplayfp ${LIBSID_VER} — rebuilding"
+    fi
     BREW_PREFIX="$(brew --prefix 2>/dev/null || true)"
-    RESIDFP_VER="1.2.2"; RESIDFP_SHA="2eb0204b76d52fe825c0e1f98826f62a179033a60543032d0e8b90060ecaa50e"
-    LIBSID_VER="3.1.0";  LIBSID_SHA="12a7ba238a6f61a811134a31d494e251eba0dd8f1c03b627d2422d8133a3584b"
-    SIDCLI_VER="3.1.0";  SIDCLI_SHA="287cc5fe859e242f885f8f2c6da37add62b89b232c8a55d23b74e2c59281f4e7"
     if [ -z "$BREW_PREFIX" ]; then
       warn "sidplayfp: brew unavailable — skipping (SID disabled)"
     else
@@ -664,16 +679,22 @@ fi
 # installed above stays as the fallback if the build fails.
 if [ "$PLATFORM" = "linux" ]; then
   section "sidplayfp (C64 SID)"
-  RESIDFP_VER="1.2.2"; RESIDFP_SHA="2eb0204b76d52fe825c0e1f98826f62a179033a60543032d0e8b90060ecaa50e"
-  LIBSID_VER="3.1.0";  LIBSID_SHA="12a7ba238a6f61a811134a31d494e251eba0dd8f1c03b627d2422d8133a3584b"
-  SIDCLI_VER="3.1.0";  SIDCLI_SHA="287cc5fe859e242f885f8f2c6da37add62b89b232c8a55d23b74e2c59281f4e7"
+  RESIDFP_VER="1.3.0"; RESIDFP_SHA="6de8880dcfc11b993107f71b538262f08ae07fd0e595297ce776f641b5435b38"
+  LIBSID_VER="3.1.2";  LIBSID_SHA="6d16c20e523ac4d3e385531dafe247a830b59bcb4eb73a557f15cf4e7ae6da84"
+  SIDCLI_VER="3.2.3";  SIDCLI_SHA="083a21a80e5da57a0cef15451f326ea3dbb4c28e0b453daefad0814070a1a440"
   _sid_ok() {   # <binary>: runs, linked against libsidplayfp ≥ 3.1
     [ -n "$1" ] && [ -x "$1" ] \
       && "$1" --version 2>/dev/null | grep -Eq 'libsidplayfp ([4-9]|[1-9][0-9]+)\.|libsidplayfp 3\.([1-9][0-9]*)\.'
   }
-  if _sid_ok "$(command -v sidplayfp 2>/dev/null)"; then
+  # (our own build — /usr/local/bin — older than the pins is rebuilt: a pin
+  # bump reaches an existing install; a distribution sidplayfp ≥ 3.1 stays)
+  if [ -x /usr/local/bin/sidplayfp ] && ! _sid_pinned /usr/local/bin/sidplayfp; then
+    info "sidplayfp at /usr/local/bin is not the pinned sidplayfp ${SIDCLI_VER} / libsidplayfp ${LIBSID_VER} — rebuilding"
+    _SID_REBUILD=1
+  fi
+  if [ -z "${_SID_REBUILD:-}" ] && _sid_ok "$(command -v sidplayfp 2>/dev/null)"; then
     info "sidplayfp already installed: $(command -v sidplayfp) ($(sidplayfp --version 2>/dev/null | grep -o 'libsidplayfp [0-9.]*'))"
-  elif _sid_ok /usr/local/bin/sidplayfp; then
+  elif [ -z "${_SID_REBUILD:-}" ] && _sid_ok /usr/local/bin/sidplayfp; then
     info "sidplayfp already installed: /usr/local/bin/sidplayfp"
     warn "sidplayfp at $(command -v sidplayfp) comes before /usr/local/bin/sidplayfp on PATH — put /usr/local/bin first"
   else
@@ -1188,6 +1209,21 @@ OPLVOICES_STAMP="$(sed -n 's/^#define OPLVOICES_VERSION "\([^"]*\)".*/\1/p' \
 _install_native "AdLib / OPL per-channel meters" oplvoices \
   "oplvoices ${OPLVOICES_STAMP:-1.0} ($(pkg-config --modversion adplug 2>/dev/null))" \
   "$SCRIPT_DIR/soniqboom/native/oplvoices/build.sh"
+
+# sidmix — a C64 SID tune's Mute / Solo mix from where the tune plays, at once
+# (soniqboom/native/sidmix): its own static copy of libresidfp + libsidplayfp at
+# the Docker image's pins (SHA-256 checked; libsidplayfp with the patch in
+# patches/), so it never breaks with a library update.  Without it Mute / Solo
+# render from the tune's start (seconds into a tune, seconds of waiting).
+SIDMIX_STAMP="$(sed -n 's/^#define SIDMIX_VERSION "\([^"]*\)".*/\1/p' \
+  "$SCRIPT_DIR/soniqboom/native/sidmix/sidmix.cpp" | head -1)"
+# (the stamp names the libsidplayfp it links: a pin bump rebuilds it)
+_install_native "instant SID Mute / Solo mixes" sidmix \
+  "sidmix ${SIDMIX_STAMP:-1.2} (libsidplayfp $(_dockerfile_arg LIBSIDPLAYFP_VERSION))" \
+  "$SCRIPT_DIR/soniqboom/native/sidmix/build.sh" \
+  RESIDFP_VERSION="$(_dockerfile_arg RESIDFP_VERSION)" RESIDFP_SHA256="$(_dockerfile_arg RESIDFP_SHA256)" \
+  LIBSIDPLAYFP_VERSION="$(_dockerfile_arg LIBSIDPLAYFP_VERSION)" \
+  LIBSIDPLAYFP_SHA256="$(_dockerfile_arg LIBSIDPLAYFP_SHA256)"
 
 # midirender — MIDI-family songs on an OPL3 or OPN2 FM synth (libADLMIDI /
 # libOPNMIDI) or an MT-32 (libmt32emu, munt — with the user's own ROMs, set

@@ -1,19 +1,24 @@
 # SPDX-FileCopyrightText: 2026 S.F. Cyris
 # SPDX-License-Identifier: AGPL-3.0-or-later
 
-"""``soniqboom collections`` / ``soniqboom scene-info`` (list, add, remove)
-and ``soniqboom first-run-setup`` (the installer's two questions).  They write
-requests to SoniqBoom.conf; the server applies them (``core/setup_requests``)."""
+"""``soniqboom collections`` / ``scene-info`` / ``soundfonts`` / ``game-titles``
+(list, add, remove) and ``soniqboom first-run-setup`` (the installer's two
+questions).  They write requests to SoniqBoom.conf; the server applies them
+(``core/setup_requests``)."""
 from __future__ import annotations
 
 import sys
 
 from soniqboom.core import setup_requests as sr
 
-_WHAT = {"collections": "online collection", "scene_info": "scene information"}
-_CMD = {"collections": "collections", "scene_info": "scene-info"}
+_WHAT = {"collections": "online collection", "scene_info": "scene information",
+         "soundfonts": "SoundFont", "game_titles": "game-title list"}
+_CMD = {"collections": "collections", "scene_info": "scene-info", "soundfonts": "soundfonts",
+        "game_titles": "game-titles"}
 _WHERE = {"collections": "Settings → Collections",
-          "scene_info": "Settings → Metadata, and Settings → Renderers → HVSC SID database"}
+          "scene_info": "Settings → Metadata, and Settings → Renderers → HVSC SID database",
+          "soundfonts": "Settings → Renderers → Soundfonts",
+          "game_titles": "Settings → Metadata → Game names from archive names"}
 _SHORT = sr._SHORT
 _SCENE_SHORT = {"hvsc": "HVSC song lengths and STIL", "modland": "the Modland checksum list",
                 "songdb": "the UADE song database", "demozoo": "Demozoo"}
@@ -45,7 +50,7 @@ def _already(kind: str, state: "dict | None") -> dict:
         return {}
     gone = sr.pending(remove=True)
     return sr.already(kind, dict(state, removing=gone["collections"],
-                                 removing_scene=gone["scene_info"]))
+                                 removing_scene=gone["scene_info"], removing_names=gone[kind]))
 
 
 def _tell_already(already: dict) -> None:
@@ -77,6 +82,10 @@ _REMOVES = {
                    "its song lengths and STIL are no longer used for your own SID files "
                    "(values already stored stay); the download is deleted when the HVSC "
                    "collection is off."),
+    "soundfonts": ("Its file is deleted from the SoundFonts folder (a MIDI tune set to play "
+                   "with it then says so, until another one is chosen)."),
+    "game_titles": ("The downloaded list and the files kept to build it are deleted; the "
+                    "game names it gave are worked out again without it."),
 }
 
 
@@ -84,12 +93,16 @@ def cmd_list(kind: str) -> int:
     names = sr.KINDS[kind]
     adding = sr.pending()[kind]
     removing = sr.pending(remove=True)[kind]
-    print(f"{'Name':<10} Description")
+    gave_up = sr.withdrawn()
+    w = max([8, *(len(n) for n in names)])           # (generaluser: 11)
+    print(f"  {'Name':<{w}}  Description")
     print("─" * 72)
     for n, label in names.items():
+        why = gave_up.get(f"{kind}:{n}")
         mark = ("  (add requested — waiting for the server)" if n in adding else
-                "  (remove requested — waiting for the server)" if n in removing else "")
-        print(f"  {n:<8} {label}{mark}")
+                "  (remove requested — waiting for the server)" if n in removing else
+                f"  (not added: {why} — `add` asks again)" if why else "")
+        print(f"  {n:<{w}}  {label}{mark}")
     print(f"\nAdd with `soniqboom {_CMD[kind]} add [name …]` (all when none is named),")
     print(f"remove with `soniqboom {_CMD[kind]} remove name … | all`.")
     print(f"What is on: {_WHERE[kind]}.")
@@ -175,7 +188,8 @@ def cmd_first_run(collections: "str | None", scene_info: "str | None") -> int:
         print("Checking what is already set up…")
     state = sr.read_state()
     chosen = {}
-    for kind in sr.KINDS:
+    for kind in flags:              # (the installer's two questions; SoundFonts and game-title
+        #                              lists are added with their own commands)
         if flags[kind] is not None:
             names = sr.parse_choice(flags[kind], kind)
             if names is None:

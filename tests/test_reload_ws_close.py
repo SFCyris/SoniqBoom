@@ -62,6 +62,10 @@ def srv(tmp_data_dir, monkeypatch):
                         {**startup_status._status, "reload_token": _TOK})
     monkeypatch.setattr(api_users, "_open_ws_by_user", {})
     monkeypatch.setattr(api_users, "_ws_admitted", {})
+    # The library websocket's on-connect snapshot replays any transcode in
+    # progress: an entry another test left would come before the close.
+    from soniqboom.api import stream
+    monkeypatch.setattr(stream, "_TRANSCODE_PROGRESS", {})
 
     class S:
         data_dir = tmp_data_dir

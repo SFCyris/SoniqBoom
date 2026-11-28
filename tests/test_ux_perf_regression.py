@@ -21,7 +21,13 @@ Each budget is the v2.2.0 time measured at 500K tracks on the dev Mac (in the
 comment, with 2.3.0-dev's) scaled to this module's library size, times a
 margin, and best-of-3 — so a parallel full run (``-n``) passes and a change
 of order (a per-row Pydantic pass back on a hot path, a full rebuild on every
-write, a render that waits for its end) fails.  The startup load is checked
+write, a render that waits for its end) fails.  The in-memory requests
+(``_ms``) are timed as the CPU time the process spends on them
+(``time.process_time``, every thread): the work, not how much of the machine
+other processes have (a parallel run's wall-clock times came out at 100–117
+ms against a 100 ms budget the work stays well under); a wall-clock cap
+(``_WALL_CAP_MS`` 1 s, more for a budget past it) still fails a request that
+waits.  The startup load is checked
 as a RATIO of linear work (per-track cost at 20K vs 100K) plus a generous
 absolute bound, so a slow CI box does not flake.
 
@@ -141,12 +147,23 @@ def _client(app) -> httpx.AsyncClient:
                              base_url="http://t", timeout=120)
 
 
-async def _ms(client, url, **params) -> float:
+_WALL_CAP_MS = 1000
+
+
+async def _ms(client, url, *, cap_ms: float = _WALL_CAP_MS, **params) -> float:
+    """The CPU time (ms, ``time.process_time``) of one request — and the
+    request failed when it took longer than ``cap_ms`` wall clock (a request
+    that waits — a sleep, a lock, a worker thread — is caught by that: its
+    CPU time stays low).  The budgets are 30–250 ms; the cap well above what
+    a loaded machine adds, ``cap_ms`` larger for a budget past it."""
     t = time.perf_counter()
+    c = time.process_time()
     r = await client.get(url, params=params)
-    el = (time.perf_counter() - t) * 1000
+    cpu = (time.process_time() - c) * 1000
+    wall = (time.perf_counter() - t) * 1000
     assert r.status_code == 200, (url, r.status_code, r.text[:200])
-    return el
+    assert wall < cap_ms, (url, params, f"{wall:.0f} ms wall clock ({cpu:.0f} ms CPU)")
+    return cpu
 
 
 async def _best_ms(client, url, tries=3, **params) -> float:
@@ -161,8 +178,10 @@ def big(tmp_path_factory):
     saved = store_mod._store
 
     async def load():
+        from soniqboom.core import skip_rules
         s = _load(rows, scan_dirs)
         fstree.warmup_scan_root_caches(None)
+        skip_rules.skip_ids(s)                   # (the server's startup builds it too)
         if getattr(s, "_sx_task", None) is not None:
             await s._sx_task
         await s.composer_index_async()
@@ -375,7 +394,7 @@ async def test_subsonic_get_artists(app, monkeypatch):
     subsonic._song_memo_clear()
     p = {"f": "json", "v": "1.16.1", "c": "t"}
     async with _client(a) as c:
-        first = await _ms(c, "/rest/getArtists.view", **p)
+        first = await _ms(c, "/rest/getArtists.view", cap_ms=8000, **p)
         warm = await _best_ms(c, "/rest/getArtists.view", **p)
     assert first < 1500 and warm < 50, (first, warm)
 

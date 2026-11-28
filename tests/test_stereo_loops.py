@@ -303,8 +303,8 @@ def test_sid_commands_keys_and_meter_passes():
     # a voice-isolation pass is always mono
     vu = stream._sid_render_cmd("sidplayfp", Path("/x.sid"), 0, 30, "/o.wav", mute=(2, 3), stereo=True)
     assert "-m" in vu
-    assert cc._cache_key("x", "sid", 0, duration=60) == "x__sub0__dur60"       # (as before)
-    assert cc._cache_key("x", "sid", 0, duration=60, variant="st") == "x__sub0__dur60__st"
+    assert cc._cache_key("x", "sid", 0, duration=60) == "x__sub0__dur60__e2"   # (the engine revision)
+    assert cc._cache_key("x", "sid", 0, duration=60, variant="st") == "x__sub0__dur60__e2__st"
     from soniqboom.core import sid_vu
     assert sid_vu.voice_mutes(1) == sid_vu.VOICE_MUTES
     six = sid_vu.voice_mutes(2)
@@ -353,15 +353,16 @@ async def test_a_2sid_play_streams_a_stereo_wav_under_its_own_key(monkeypatch, t
         assert struct.unpack_from("<H", b, 22)[0] == 2
         assert int(r.headers["content-length"]) == 44 + 5 * 44100 * 4 == len(b)
         for _ in range(100):
-            if await cc.get_cached("two__sub0__dur5__st") is not None:
+            if await cc.get_cached("two__sub0__dur5__e2__st") is not None:
                 break
             await asyncio.sleep(0.05)
-        assert await cc.get_cached("two__sub0__dur5__st") is not None
-        assert await cc.get_cached("two__sub0__dur5") is None
+        assert await cc.get_cached("two__sub0__dur5__e2__st") is not None
+        assert await cc.get_cached("two__sub0__dur5__e2") is None
         # the stored mono render of an older release is no "shorter version"
-        shorter = await cc.find_shorter_sid_entry("two", 0, 9, "__st")
+        shorter = await cc.find_shorter_sid_entry("two", 0, 9, "__e2__st")
         assert shorter is not None and shorter[1] == 5
-        assert await cc.find_shorter_sid_entry("two", 0, 9, "") is None
+        assert await cc.find_shorter_sid_entry("two", 0, 9) is None
+        assert await cc.find_shorter_sid_entry("two", 0, 9, "__st") is None   # (an older engine's)
 
 
 async def test_the_browser_never_warms_a_multi_sid_slot(monkeypatch, tmp_path):
@@ -381,7 +382,7 @@ async def test_a_sid_fade_keeps_the_length_and_fades_its_end(monkeypatch, tmp_pa
     plain = await stream._render_sid(p, 0, duration=6)
     monkeypatch.setattr(settings, "sid_fade", 3)
     assert "-fob3" in stream._sid_render_cmd("sidplayfp", p, 0, 6, "/o.wav")
-    assert cc._cache_key("x", "sid", 0, duration=6) == "x__sub0__dur6__fo3"
+    assert cc._cache_key("x", "sid", 0, duration=6) == "x__sub0__dur6__e2__fo3"
     assert cc.sid_warm_eligible() is False                       # the WASM core has no fade
     faded = await stream._render_sid(p, 0, duration=6)
     try:

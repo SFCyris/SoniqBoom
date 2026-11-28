@@ -500,13 +500,18 @@ async def cast_stream(
             if extracted is None:
                 raise HTTPException(410, "Track missing inside the remote archive.")
             path_obj = extracted
-            if _is_cat_member:
-                from soniqboom.core import online_catalog
-                online_catalog.merge_after_play(track_id, path_obj)
             # Pin the extracted member so the LRU sweeper can't unlink it
             # mid-render; unpinned in _counting_gen / the early-raise handler.
             _zip_pin(track_id)
             _zip_track_id_for_unpin = track_id
+            if _is_cat_member:
+                from soniqboom.core import online_catalog
+                try:            # (a 2SID / 3SID tune's chips before the render's, then the merge)
+                    await online_catalog.note_local_copy(track_id, path_obj)
+                except _asyncio.CancelledError:
+                    from soniqboom.api.stream import _zip_unpin
+                    _zip_unpin(track_id)          # (gone before the handler below)
+                    raise
         elif "::" in track.path:
             from soniqboom.api.stream import (
                 _get_or_extract_zip_member,
@@ -568,7 +573,9 @@ async def cast_stream(
                     raise HTTPException(502, "Could not fetch remote source.")
             if catalogue.is_catalogue_path(track.path):
                 from soniqboom.core import online_catalog
-                online_catalog.merge_after_play(track_id, path_obj)   # (Modland's too)
+                # (a 2SID / 3SID tune's chips before the render's, then the merge —
+                # Modland's too)
+                await online_catalog.note_local_copy(track_id, path_obj)
         elif not await _asyncio.to_thread(path_obj.exists):  # (a stat: off the loop)
             raise HTTPException(410, "Source file no longer on disk.")
 

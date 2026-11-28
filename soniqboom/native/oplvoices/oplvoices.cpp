@@ -8,6 +8,8 @@
  *
  *   oplvoices [-s N] [-r RATE] [-m MASK] [-t MAXSECS] [-w OUT.wav]
  *             [-v OUT.vu] [-c OUT.raw] FILE
+ *   oplvoices --serve [-s N] [-r RATE] -t SECS [--every=S] [--align=N]
+ *             [--nice=N] FILE
  *   oplvoices --version
  *
  *   -s N        subsong (as adplay -s; without it the player's own default)
@@ -48,27 +50,65 @@
  * "OPL <n>" (n = 1-18, the channel number), with the percussion a channel
  * played in rhythm mode.
  *
+ * --serve: the tune's mixes with some channels left out, from any point of
+ * the tune, at once (SoniqBoom's voice mixer — api/voices.py — as
+ * native/sidmix makes a SID tune's, with its protocol).  The tune plays once
+ * with every channel heard, writing nothing, and a checkpoint — a forked
+ * copy of this process, waiting on a pipe — is kept at the first 512-sample
+ * block boundary of every --every seconds.  A branch is a fork of a
+ * checkpoint that leaves the channels out from there on (the masks cleared
+ * before every sample, as -m does: the chip emulates on unchanged, so what
+ * follows is the -m render's, sample for sample) and writes the mix, raw
+ * 16-bit little-endian stereo at RATE, to its file until the song ends or
+ * -t is reached, or its file is removed.  --align=N: a branch's file starts
+ * at the last multiple of N at or before its checkpoint, the samples before
+ * the checkpoint (at most 1536) being the run's own (every channel heard) —
+ * so a resampler fed from there lands on the same output grid as the
+ * reference's (49716 Hz to 44.1 kHz: N = 1381).
+ *   stdin:  branch <id> <mask> <frame> <path>   (from the checkpoint at or
+ *           before <frame>; <mask>: the channels heard, bit c = channel c)
+ *   stdout: ready <rate> 2 18 <every> / snap <frame> / end <frame> /
+ *           branch <id> <file's first frame> <pid> / done <id> <frame> /
+ *           error <id> <message>
+ *   End of input ends the run and the checkpoints; branches go on.
+ *
  * Exit status: 0 on success, 1 when AdPlug can't read FILE or an output
  * can't be written, 2 on usage.
  */
 
+#include <inttypes.h>
+#include <stdint.h>
+// The Nuked OPL3 functions libadplug exports are C functions.  AdPlug 2.4's
+// nukedopl.h declares them so (extern "C"); Debian's libadplug-dev 2.3.3
+// (the Docker image's) does not — without this block a C++ build looks
+// for mangled names and fails to link.  First, before any other AdPlug
+// header can include it unwrapped.
+extern "C" {
+#include <adplug/nukedopl.h>
+}
 #include <adplug/adplug.h>
 #include <adplug/database.h>
-#include <adplug/nukedopl.h>
 #include <adplug/opl.h>
 
 #include <algorithm>
 #include <cerrno>
 #include <cmath>
+#include <csignal>
+#include <cstdarg>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <fcntl.h>
+#include <poll.h>
 #include <string>
+#include <sys/resource.h>
 #include <sys/stat.h>
+#include <sys/types.h>
+#include <unistd.h>
 #include <vector>
 
-#define OPLVOICES_VERSION "1.0"
+#define OPLVOICES_VERSION "1.1"
 
 static const int kChannels = 18;
 
@@ -94,6 +134,8 @@ class TapOpl : public Copl {
   }
 
   void init() override { OPL3_Reset(&chip_, rate_); }
+
+  void set_mask(uint32_t mask) { mask_ = mask & 0x3FFFF; }
 
   // ``buf``: n stereo samples.  With taps on, ``tap`` gets n * 18 channel
   // samples (the left + right term each channel added, halved) and
@@ -190,6 +232,8 @@ static void usage() {
   fprintf(stderr,
           "usage: oplvoices [-s N] [-r RATE] [-m MASK] [-t MAXSECS] [-w OUT.wav]\n"
           "                 [-v OUT.vu] [-c OUT.raw] FILE\n"
+          "       oplvoices --serve [-s N] [-r RATE] -t SECS [--every=S] [--align=N]\n"
+          "                 [--nice=N] FILE\n"
           "       oplvoices --version\n");
 }
 
@@ -212,12 +256,350 @@ static void load_databases(CAdPlugDatabase &db) {
   if (any) CAdPlug::set_database(&db);
 }
 
+// ── --serve: mixes from checkpoints ───────────────────────────────────────
+
+namespace serve {
+
+static const size_t kHist = 1536;        // the run's last samples a branch may start with
+
+struct Snap { uint64_t frame; int fd; };
+
+struct Play {
+  TapOpl *opl;
+  CPlayer *p;
+  long rate;
+  long minicnt;
+  bool playing;
+  uint64_t frames;
+  uint64_t max_frames;
+  std::vector<short> block;
+  std::vector<short> hist;               // a ring of the last kHist stereo samples
+  size_t hist_pos;                       // (where the next sample goes)
+};
+
+static std::vector<Snap> g_snaps;
+static std::string g_pending;
+static bool g_open = true;
+static unsigned long g_align = 1;
+static unsigned long g_every = 1;
+
+// One write per line: lines from the processes sharing stdout never mix.
+static void say(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+static void say(const char *fmt, ...) {
+  char line[1024];
+  va_list ap;
+  va_start(ap, fmt);
+  int n = vsnprintf(line, sizeof line - 1, fmt, ap);
+  va_end(ap);
+  if (n < 0) return;
+  if (n > (int)sizeof line - 2) n = (int)sizeof line - 2;
+  line[n++] = '\n';
+  const char *q = line;
+  while (n > 0) {
+    const ssize_t w = write(1, q, (size_t)n);
+    if (w < 0) {
+      if (errno == EINTR) continue;
+      _exit(0);                          // nobody reads us any more
+    }
+    q += w;
+    n -= (int)w;
+  }
+}
+
+static bool write_all(int fd, const void *data, size_t len) {
+  const char *q = (const char *)data;
+  while (len) {
+    const ssize_t w = write(fd, q, len);
+    if (w < 0) {
+      if (errno == EINTR) continue;
+      return false;
+    }
+    q += w;
+    len -= (size_t)w;
+  }
+  return true;
+}
+
+static bool read_line(int fd, std::string &pending, std::string &line) {
+  for (;;) {
+    const size_t nl = pending.find('\n');
+    if (nl != std::string::npos) {
+      line = pending.substr(0, nl);
+      pending.erase(0, nl + 1);
+      return true;
+    }
+    char buf[512];
+    const ssize_t n = read(fd, buf, sizeof buf);
+    if (n < 0 && errno == EINTR) continue;
+    if (n <= 0) return false;
+    pending.append(buf, (size_t)n);
+  }
+}
+
+// One 512-sample block, as main's loop renders it (adplay's disk writer),
+// kept in the history and written to fd (fd < 0: nowhere).  False when it
+// couldn't be written; *more: the song goes on after it.
+static bool block(Play &r, int fd, bool *more) {
+  long towrite = kBlock;
+  short *pos = r.block.data();
+  while (towrite > 0) {
+    while (r.minicnt < 0) {
+      r.minicnt += r.rate;
+      r.playing = r.p->update();
+    }
+    long i = std::min(towrite, (long)(r.minicnt / r.p->getrefresh() + 4) & ~3L);
+    r.opl->update(pos, (int)i);
+    pos += i * 2;
+    towrite -= i;
+    r.minicnt -= (long)(r.p->getrefresh() * i);
+  }
+  for (size_t k = 0; k < (size_t)kBlock; k++) {
+    r.hist[2 * r.hist_pos] = r.block[2 * k];
+    r.hist[2 * r.hist_pos + 1] = r.block[2 * k + 1];
+    r.hist_pos = (r.hist_pos + 1) % kHist;
+  }
+  r.frames += kBlock;
+  *more = r.playing && r.frames < r.max_frames;
+  if (fd >= 0) {
+    std::vector<short> out(r.block);
+    le16(out.data(), out.size());
+    if (!write_all(fd, out.data(), out.size() * sizeof(short))) return false;
+  }
+  return true;
+}
+
+// ── a branch: this checkpoint with channels left out, to the end ──────────
+// The branch's file: a regular file, or a FIFO (a resampler reads it) —
+// waited for, at most 10 s, never for good: a branch the server gave up on
+// whose reader is gone must not hang in open().
+static int open_out(const std::string &path) {
+  struct stat st;
+  if (stat(path.c_str(), &st) != 0 || !S_ISFIFO(st.st_mode))
+    return open(path.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0600);
+  for (int i = 0; i < 1000; i++) {
+    const int fd = open(path.c_str(), O_WRONLY | O_NONBLOCK);
+    if (fd >= 0) {
+      const int fl = fcntl(fd, F_GETFL);
+      if (fl != -1) fcntl(fd, F_SETFL, fl & ~O_NONBLOCK);
+      return fd;
+    }
+    if (errno != ENXIO && errno != EINTR) return -1;
+    usleep(10000);
+  }
+  errno = ETIMEDOUT;
+  return -1;
+}
+
+static void branch(Play &r, const std::string &id, uint32_t mask, const std::string &path,
+                   uint64_t lead) {
+  const int fd = open_out(path);
+  if (fd < 0) {
+    say("error %s cannot write %s: %s", id.c_str(), path.c_str(), strerror(errno));
+    _exit(1);
+  }
+  // (the run's last ``lead`` samples first: the file starts on the --align grid)
+  std::vector<short> pre(2 * lead);
+  for (uint64_t k = 0; k < lead; k++) {
+    const size_t at = (r.hist_pos + kHist - (size_t)lead + (size_t)k) % kHist;
+    pre[2 * k] = r.hist[2 * at];
+    pre[2 * k + 1] = r.hist[2 * at + 1];
+  }
+  le16(pre.data(), pre.size());
+  if (lead && !write_all(fd, pre.data(), pre.size() * sizeof(short))) _exit(0);
+  r.opl->set_mask(mask);
+  bool more = r.frames < r.max_frames;
+  while (more) {
+    if (!block(r, fd, &more)) {
+      say("error %s the mix could not be written", id.c_str());
+      _exit(1);
+    }
+    struct stat st;
+    if (fstat(fd, &st) == 0 && st.st_nlink == 0) _exit(0);   // (its file removed: nobody wants it)
+  }
+  // ("done" before the close: a resampler reading the FIFO exits at its
+  // end, and the server takes a resampler gone before "done" for a failure)
+  say("done %s %llu", id.c_str(), (unsigned long long)r.frames);
+  close(fd);
+  _exit(0);
+}
+
+// ── a checkpoint: waits for branches of itself ────────────────────────────
+static void checkpoint(Play &r, int fd) {
+  std::string pending, line;
+  const uint64_t lead = std::min<uint64_t>(r.frames % g_align, kHist);
+  const uint64_t first = r.frames - lead;
+  while (read_line(fd, pending, line)) {
+    char id[128];
+    unsigned long mask = 0;
+    int at = 0;
+    if (sscanf(line.c_str(), "go %127s %lu %n", id, &mask, &at) != 2 || at <= 0
+        || (size_t)at >= line.size())
+      continue;
+    const std::string path = line.substr((size_t)at);
+    const pid_t pid = fork();
+    if (pid == 0) {
+      close(fd);
+      branch(r, id, (uint32_t)mask, path, lead);
+    }
+    if (pid < 0) say("error %s fork: %s", id, strerror(errno));
+    else say("branch %s %llu %d", id, (unsigned long long)first, (int)pid);
+  }
+  _exit(0);
+}
+
+static void take_checkpoint(Play &r) {
+  int pfd[2];
+  if (pipe(pfd) != 0) {
+    say("error - pipe: %s", strerror(errno));
+    return;
+  }
+  const pid_t pid = fork();
+  if (pid == 0) {
+    // (macOS: a forked child no longer has its exited children reaped for it
+    // though SIGCHLD is still ignored — measured: its branches stayed
+    // zombies; ignoring it again in the checkpoint brings that back)
+    signal(SIGCHLD, SIG_IGN);
+    {
+      // Linux: a checkpoint is the first the out-of-memory killer takes
+      const int oom = open("/proc/self/oom_score_adj", O_WRONLY);
+      if (oom >= 0) {
+        if (write(oom, "1000", 4) < 0) {}
+        close(oom);
+      }
+    }
+    close(pfd[1]);
+    for (const Snap &sn : g_snaps) close(sn.fd);   // (the other checkpoints see the end of input)
+    const int null = open("/dev/null", O_RDONLY);
+    if (null >= 0) {
+      dup2(null, 0);
+      close(null);
+    }
+    checkpoint(r, pfd[0]);
+  }
+  close(pfd[0]);
+  if (pid < 0) {
+    close(pfd[1]);
+    say("error - fork: %s", strerror(errno));
+    return;
+  }
+  g_snaps.push_back({r.frames, pfd[1]});
+  say("snap %llu", (unsigned long long)r.frames);
+}
+
+static void command(const std::string &line) {
+  char id[128];
+  unsigned long mask = 0;
+  unsigned long long frame = 0;
+  int at = 0;
+  if (sscanf(line.c_str(), "branch %127s %lu %llu %n", id, &mask, &frame, &at) != 3 || at <= 0
+      || (size_t)at >= line.size()) {
+    say("error - bad command");
+    return;
+  }
+  const std::string path = line.substr((size_t)at);
+  const std::string go = "go " + std::string(id) + " " + std::to_string(mask) + " " + path + "\n";
+  // The last checkpoint at or before the frame; one whose process is gone
+  // (its pipe refuses the write) is dropped and the one before it tried.
+  for (;;) {
+    size_t best = g_snaps.size();
+    for (size_t i = 0; i < g_snaps.size(); i++)
+      if (g_snaps[i].frame <= frame) best = i;
+    if (best == g_snaps.size()) {
+      say("error %s no checkpoint", id);
+      return;
+    }
+    if (write_all(g_snaps[best].fd, go.data(), go.size())) return;
+    close(g_snaps[best].fd);
+    g_snaps.erase(g_snaps.begin() + (long)best);
+  }
+}
+
+// The commands in on stdin (waiting up to timeout ms); false at its end.
+static bool commands(int timeout) {
+  struct pollfd pfd = {0, POLLIN, 0};
+  for (;;) {
+    const int n = poll(&pfd, 1, timeout);
+    if (n < 0 && errno == EINTR) continue;
+    if (n <= 0) return true;
+    char buf[4096];
+    const ssize_t k = read(0, buf, sizeof buf);
+    if (k < 0 && errno == EINTR) continue;
+    if (k <= 0) return false;
+    g_pending.append(buf, (size_t)k);
+    size_t nl;
+    while ((nl = g_pending.find('\n')) != std::string::npos) {
+      const std::string line = g_pending.substr(0, nl);
+      g_pending.erase(0, nl + 1);
+      if (!line.empty()) command(line);
+    }
+    timeout = 0;
+  }
+}
+
+static int run(const char *file, int subsong, long rate, double max_secs, int nice_by) {
+  signal(SIGPIPE, SIG_IGN);
+  signal(SIGCHLD, SIG_IGN);              // (checkpoints and branches reap themselves)
+  {
+    // (a pipe to each checkpoint: up to the hard limit of open files)
+    struct rlimit rl;
+    if (getrlimit(RLIMIT_NOFILE, &rl) == 0 && rl.rlim_cur < rl.rlim_max) {
+      rlim_t want = rl.rlim_max;
+#ifdef OPEN_MAX
+      if (want > OPEN_MAX) want = OPEN_MAX;
+#endif
+      if (want > rl.rlim_cur) {
+        rl.rlim_cur = want;
+        setrlimit(RLIMIT_NOFILE, &rl);
+      }
+    }
+  }
+  if (nice_by > 0) {
+    errno = 0;
+    if (::nice(nice_by) == -1 && errno != 0) {}
+  }
+  CAdPlugDatabase db;
+  load_databases(db);
+  TapOpl opl((int)rate, 0x3FFFF, false);
+  CPlayer *p = CAdPlug::factory(file, &opl);
+  if (!p) {
+    say("error - AdPlug can't read the tune");
+    return 1;
+  }
+  if (subsong != -1) p->rewind(subsong);
+  Play r = {&opl, p, rate, 0, true, 0, (uint64_t)(max_secs * rate),
+            std::vector<short>(kBlock * 2), std::vector<short>(kHist * 2, 0), 0};
+  say("ready %ld 2 18 %lu", rate, g_every);
+  const uint64_t span = (uint64_t)g_every * (uint64_t)rate;
+  uint64_t next = 0;
+  bool more = true;
+  while (g_open && more) {
+    if (r.frames >= next) {
+      take_checkpoint(r);
+      while (next <= r.frames) next += span;
+    }
+    g_open = commands(0);
+    if (!g_open) break;
+    if (!block(r, -1, &more)) break;
+  }
+  if (g_open) {
+    say("end %llu", (unsigned long long)r.frames);
+    while (commands(-1)) {}
+  }
+  for (const Snap &sn : g_snaps) close(sn.fd);
+  delete p;
+  return 0;
+}
+
+}  // namespace serve
+
 int main(int argc, char **argv) {
   int subsong = -1;
   long rate = 49716;
   uint32_t mask = 0x3FFFF;
   double max_secs = 3600;
   const char *wav_out = nullptr, *vu_out = nullptr, *raw_out = nullptr, *file = nullptr;
+  bool serve_mode = false, have_t = false;
+  int nice_by = 0;
 
   for (int i = 1; i < argc; i++) {
     std::string a = argv[i];
@@ -229,13 +611,27 @@ int main(int argc, char **argv) {
     else if (a == "-s") subsong = atoi(need("-s"));
     else if (a == "-r") rate = atol(need("-r"));
     else if (a == "-m") mask = (uint32_t)strtoul(need("-m"), nullptr, 0) & 0x3FFFF;
-    else if (a == "-t") max_secs = atof(need("-t"));
+    else if (a == "-t") { max_secs = atof(need("-t")); have_t = true; }
+    else if (a == "--serve") serve_mode = true;
+    else if (a.compare(0, 8, "--every=") == 0) serve::g_every = strtoul(a.c_str() + 8, nullptr, 10);
+    else if (a.compare(0, 8, "--align=") == 0) serve::g_align = strtoul(a.c_str() + 8, nullptr, 10);
+    else if (a.compare(0, 7, "--nice=") == 0) nice_by = atoi(a.c_str() + 7);
     else if (a == "-w") wav_out = need("-w");
     else if (a == "-v") vu_out = need("-v");
     else if (a == "-c") raw_out = need("-c");
     else if (!a.empty() && a[0] == '-' && a != "-") { fprintf(stderr, "oplvoices: unknown option %s\n", a.c_str()); usage(); return 2; }
     else if (!file) file = argv[i];
     else { usage(); return 2; }
+  }
+  if (serve_mode) {
+    if (!file || rate < 8000 || rate > 192000 || !have_t || !(max_secs > 0) || max_secs > 86400
+        || serve::g_every < 1 || serve::g_every > 3600 || serve::g_align < 1
+        || serve::g_align > serve::kHist || nice_by < 0 || nice_by > 19
+        || wav_out || vu_out || raw_out || mask != 0x3FFFF) {
+      usage();
+      return 2;
+    }
+    return serve::run(file, subsong, rate, max_secs, nice_by);
   }
   if (!file || rate < 8000 || rate > 192000 || !(max_secs > 0) || (!wav_out && !vu_out && !raw_out)) {
     usage();

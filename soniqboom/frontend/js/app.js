@@ -31,6 +31,9 @@ import { Player }     from './player.js';
 // Experimental in-browser SID playback flag — see sid-wasm-player.js.  Removing
 // the feature: delete this import + the two references to it below.
 import { sidWasmPlaybackEnabled } from './sid-wasm-player.js';
+// The voice mixer's read-ahead of a tune that starts playing (its Mute / Solo
+// run on the server): with the page, not with Track Info, which loads lazily.
+import './voices/warm.js';
 // Expose Player on the global so the cast picker (a plain non-module
 // script — see index.html) can read currentTrackId without becoming
 // an ES module itself.  Module-isolation purists may wince; this is
@@ -75,6 +78,7 @@ import { artPlaceholderEmoji,
 import { parseVUMR, createVumrFetcher, vuEligible, vuKeyOf, vuLabelStep,
          vumrLevelsAt, fftColumnLevels, vuFallbackText, FFT_FALLBACK_BARS,
          serverPassTrack, vuVoiceLabel, multiSidTrack, vuExpectedVoices, MULTI_SID_VU_RETRY_MS,
+         psidChipCount,
          vuRetryDelay,
          SID_VU_RETRY_MS, AMIGA_VU_RETRY_MS, AMIGA_VU_SETTLE_S,
          AMIGA_VU_SETTLE_POLL_MS, AMIGA_VU_SETTLE_MAX_WAITS } from './vu/vumr.js';
@@ -1402,8 +1406,9 @@ const _AMIGA_VU_SETTLE_MAX_WAITS = AMIGA_VU_SETTLE_MAX_WAITS;   // an hour pause
 
 function _vuKeyOf(track) { return vuKeyOf(track); }
 
-// Set to the _vuKey the in-browser render has already painted + uploaded, so
-// the server-poll fallback stops (no redundant re-fetch / meter re-init flicker).
+// Set to the _vuKey the in-browser render has already painted in full (and,
+// for one chip, uploaded), so the server-poll fallback stops (no redundant
+// re-fetch / meter re-init flicker).
 let _sidClientDone = '';
 
 // The key with a live retry ladder, so a same-track replay (which re-fires
@@ -1416,7 +1421,7 @@ function _scheduleSidVURetry(track, key, attempt = 0, settleWaits = 0) {
   // the track has played a few seconds — vu/vumr.js serverPassTrack.)
   const amiga = serverPassTrack(track);
   const ladder = amiga ? _AMIGA_VU_RETRY_MS
-    : multiSidTrack(track) ? MULTI_SID_VU_RETRY_MS     // (2SID / 3SID: the server's pass, sooner)
+    : multiSidTrack(track) ? MULTI_SID_VU_RETRY_MS     // (2SID / 3SID: the server's pass starts at once)
     : _SID_VU_RETRY_MS;
   if (attempt === 0 && settleWaits === 0) _sidPollActive = key;
   // ``final``: polling ended without meters for the track still playing — the
@@ -1430,7 +1435,7 @@ function _scheduleSidVURetry(track, key, attempt = 0, settleWaits = 0) {
   if (wait === null) { _end(true); return; }   // ladder exhausted
   setTimeout(async () => {
     if (key !== _vuKey) return _end();          // a different track/subsong took over
-    if (key === _sidClientDone) return _end();  // client render COMPLETED — sidecar exists
+    if (key === _sidClientDone) return _end();  // client render COMPLETED — the meter is whole
     // Amiga: this first ask starts the server's per-voice pass — wait until the
     // track has actually played a few seconds (paused, or still rendering,
     // counts as not yet).
@@ -1482,21 +1487,23 @@ function _cancelSidVURender() {
 }
 
 // ── Client-side WASM SID VU offload ──────────────────────────────────
-// Instead of only waiting for the server's 3 background sidplayfp renders,
-// render the SID's per-voice VU IN THE BROWSER (libsidplayfp+reSIDfp WASM in
-// a Web Worker), show it immediately, and upload the sidecar so the server
-// caches it for every later play (any client).  The server keeps its own
-// renderer as the fallback for cast streamers / WASM-incapable browsers.
+// Instead of only waiting for the server's background sidplayfp renders,
+// render the SID's per-voice VU IN THE BROWSER (libsidplayfp + libresidfp WASM
+// in a Web Worker), show it immediately, and upload a one-chip sidecar so the
+// server caches it for every later play (any client).  A 2SID / 3SID tune's
+// 6 / 9 voices paint here too; its cached meter is the server's own pass.  The
+// server keeps its renderer as the fallback for cast streamers /
+// WASM-incapable browsers.
 let _sidVuWorker = null;
 let _sidVuReqId = 0;
-let _sidVuPending = null;                         // {id, resolve, reject}
+let _sidVuPending = null;                         // {id, resolve, reject, onPartial, key}
 let _sidVuUnavailable = false;                    // worker/WASM failed to load → stop trying
 
 function _getSidVuWorker() {
   if (_sidVuWorker || _sidVuUnavailable) return _sidVuWorker;
   if (typeof Worker !== 'function') { _sidVuUnavailable = true; return null; }
   try {
-    const w = new Worker('/assets/js/vu-sid-worker.js?v=6');
+    const w = new Worker('/assets/js/vu-sid-worker.js?v=7');
     w.onmessage = (e) => {
       const m = e.data || {};
       const pend = _sidVuPending;
@@ -1516,15 +1523,19 @@ function _getSidVuWorker() {
   return _sidVuWorker;
 }
 
-function _renderSidVUInWorker(sidBytes, subsong, dur, onPartial) {
+function _renderSidVUInWorker(sidBytes, subsong, dur, chips, onPartial, key) {
+  // The worker renders one tune at a time and can't be interrupted: a render
+  // still running for another tune (one skipped past) is stopped, so this
+  // one starts at once instead of after it (a 3SID tune's takes minutes).
+  if (_sidVuPending && _sidVuPending.key !== key) _cancelSidVURender();
   return new Promise((resolve, reject) => {
     const w = _getSidVuWorker();
     if (!w) { reject(new Error('worker unavailable')); return; }
-    // A newer track supersedes any in-flight render (worker handles one at a time).
+    // A newer request supersedes any in-flight one (worker handles one at a time).
     if (_sidVuPending) { const p = _sidVuPending; _sidVuPending = null; p.reject(new Error('superseded')); }
     const id = ++_sidVuReqId;
-    _sidVuPending = { id, resolve, reject, onPartial };
-    w.postMessage({ id, sidBytes, subsong, dur }, [sidBytes]);   // transfer the .sid buffer
+    _sidVuPending = { id, resolve, reject, onPartial, key };
+    w.postMessage({ id, sidBytes, subsong, dur, chips }, [sidBytes]);   // transfer the .sid buffer
   });
 }
 
@@ -1586,9 +1597,11 @@ async function _uploadSidWav(trackId, subsong, dur, wav, tune) {
     const digest = await crypto.subtle.digest('SHA-256', wav);
     const hash = Array.from(new Uint8Array(digest))
       .map((b) => b.toString(16).padStart(2, '0')).join('');
+    // (``engine``: the WASM this page runs — the server takes a render only
+    // from the engine its cache key names, core/conversion_cache.SID_BROWSER_ENGINE)
     const r = await fetch(
       `/api/tracks/${encodeURIComponent(trackId)}/sid-audio`
-        + `?${which}&duration=${Math.round(dur)}&wav_sha256=${hash}`,
+        + `?${which}&duration=${Math.round(dur)}&wav_sha256=${hash}&engine=lsp-3.1.2`,
       { method: 'POST', credentials: 'include',
         headers: { 'Content-Type': 'application/octet-stream' }, body: wav },
     );
@@ -1611,30 +1624,101 @@ function _debouncedSidVU(track, key) {
   }, 400);
 }
 
-// Fetch the raw .sid, render its VU in the worker, show it, and upload it.
+// A tune for two or three SID chips, by the row in hand or the playing one
+// (the same track: a patch may have reached either object first).
+function _sidMulti(track) {
+  const cur = Player.currentTrack;
+  return multiSidTrack(track) || (!!cur && !!track && cur.id === track.id && multiSidTrack(cur));
+}
+
+// The voices a SID tune's meter has — 3 per chip of its stored chip count —
+// by the row in hand or the playing one, whichever has more (``_sidMulti``).
+function _sidVoices(track) {
+  const cur = Player.currentTrack;
+  const mine = vuExpectedVoices(track);
+  return (cur && track && cur.id === track.id) ? Math.max(mine, vuExpectedVoices(cur)) : mine;
+}
+
+// A SID tune's chip count read from its file (``_generateSidVUClient``): the
+// player, the open list and Track Info take it as from a re-read row — the
+// server's own ``track_updated`` then finds nothing new for this page.
+function _noteSidChips(id, chips) {
+  const fields = { channels: chips };
+  Player.patchTrackFields?.(id, fields);
+  try { Library.patchTrack(id, fields); } catch (_) {}
+  document.dispatchEvent(new CustomEvent('soniqboom:track-refreshed', { detail: { id, fields } }));
+}
+
+// The page learned the playing SID tune's chips late — an online collection's
+// tune, its row read on its first play (the bytes the meter fetched, or the
+// server's ``track_updated``): a 3-voice meter the browser painted gives way
+// to a new one of 6 / 9 voices — the browser renders it again for that many
+// chips, and the poll asks on for the server's pass.  Nothing when the meter
+// already shows every voice.
+function _sidChipsLearned(track) {
+  if (!track || _vuKeyOf(track) !== _vuKey || !_sidMulti(track)) return;
+  const cur = Player.currentTrack;
+  const t = cur && cur.id === track.id && multiSidTrack(cur) ? cur : track;
+  if (_vumr && _vumr.channels >= vuExpectedVoices(t)) return;
+  _cancelSidVURender();
+  if (_sidClientDone === _vuKey) _sidClientDone = '';
+  _handleVU(t);
+}
+
+// Fetch the raw .sid, render its VU in the worker, show it, and upload it
+// (one chip's: the server keeps a 2SID / 3SID tune's meter from its own pass).
 // Returns true when the meter was populated locally; false → let the
 // server-poll fallback (_scheduleSidVURetry) handle it.
 async function _generateSidVUClient(track, key) {
-  if (_sidVuUnavailable || multiSidTrack(track)) return false;   // (one SID chip only)
+  if (_sidVuUnavailable) return false;
   try {
     const res = await fetch(`/api/tracks/${encodeURIComponent(track.id)}/sid`,
                             { credentials: 'include' });
     if (!res.ok) return false;                    // not a C64 SID / unreachable
     const sidBytes = await res.arrayBuffer();
     if (key !== _vuKey) return false;             // track changed while fetching
+    const chips = psidChipCount(new Uint8Array(sidBytes));
+    if (chips >= 2 && !(Number(track.channels) > 0)) {
+      // A 2SID / 3SID tune whose row doesn't carry its chips yet (an online
+      // collection's tune before its first play is read — the server stores
+      // them from this same header now): the page takes them, and the meter
+      // starts again for 6 / 9 voices (_sidChipsLearned → _handleVU → this
+      // render for that count).  (A row that stores a count keeps it: the
+      // server renders and meters by the stored count.)
+      _noteSidChips(track.id, chips);
+      if (!multiSidTrack(track)) track.channels = chips;
+      _sidChipsLearned(track);
+      return false;
+    }
+
+    // The meter's voices: 3 per chip of the stored chip count (a stored count
+    // wins over the header — the server renders and meters by it).  The worker
+    // renders that many chips' voices, or fails when the file plays another
+    // count of chips (the server's pass meters it then).
+    const voices = _sidVoices(track);
 
     // Stream the meter live: each partial re-normalises the frames rendered so
-    // far, so the 3-voice meter appears ~1s in and fills toward the playhead
-    // (the render runs ~13x realtime, staying ahead of playback) instead of
-    // showing FFT for the whole render.  We mutate ONE vumr object in place —
-    // _initVU stores it by reference and _drawVU reads .samples/.frames live.
+    // far, so the meter appears ~1s in and fills toward the playhead (the
+    // render runs ~13x realtime for one chip, ~5x for three, staying ahead of
+    // playback) instead of showing FFT for the whole render.  We mutate ONE
+    // vumr object in place — _initVU stores it by reference and _drawVU reads
+    // .samples/.frames live.  It goes up on the spectrum only: never over
+    // another meter (the server's sidecar — it wins, as the poll's does), and
+    // again when a replay of the tune put the spectrum back up meanwhile.
     let streamVumr = null;
     const onPartial = (m) => {
-      if (key !== _vuKey) return;                // a newer track took over
-      if (!streamVumr) {
-        streamVumr = { channels: 3, rateHz: 30, frames: m.done,
-                       pan: new Uint8Array(3), samples: m.samples };
-        _initVU(3, { useVUMR: true, vumr: streamVumr });
+      // (a newer track took over, or its chip count changed: another render's meter)
+      if (key !== _vuKey || _sidVoices(track) !== voices || m.channels !== voices) return;
+      if (_vumr && _vumr !== streamVumr) return;    // (another meter is up)
+      if (streamVumr) {
+        streamVumr.samples = m.samples;          // live update — meter reflects next frame
+        streamVumr.frames = m.done;
+      } else {
+        streamVumr = { channels: voices, rateHz: 30, frames: m.done,
+                       pan: new Uint8Array(voices), samples: m.samples };
+      }
+      if (!_vumr) {
+        _initVU(voices, { useVUMR: true, vumr: streamVumr });
         _removeFallbackLabel();
         // NB: _sidClientDone is deliberately NOT set here.  The first partial
         // means "a meter is painting", not "a sidecar exists" — latching on it
@@ -1642,28 +1726,29 @@ async function _generateSidVUClient(track, key) {
         // finishes (Gecko: ~1.4x realtime vs Blink's ~13x) the safety net was
         // gone for the rest of the tune.  It is set only on a COMPLETE render
         // below, where a real sidecar has actually been produced.
-      } else {
-        streamVumr.samples = m.samples;          // live update — meter reflects next frame
-        streamVumr.frames = m.done;
       }
     };
 
     const result = await _renderSidVUInWorker(
-      sidBytes, track.subsong || 0, _sidDurFor(track), onPartial);
-    if (key !== _vuKey || !result || !result.vumr) return false;
+      sidBytes, track.subsong || 0, _sidDurFor(track), voices / 3, onPartial, key);
+    if (key !== _vuKey || _sidVoices(track) !== voices || !result || !result.vumr) return false;
+    if (_vumr && _vumr !== streamVumr) return false;   // (another meter is up: the server's)
     // The final partial (done === frames) already painted the complete,
-    // final-normalised meter, so only init here if streaming never fired
-    // (e.g. a very short tune finishing before the first emit).
-    if (!streamVumr) {
+    // final-normalised meter, so only init here if it is not up (streaming
+    // never fired — a very short tune finishing before the first emit — or a
+    // replay put the spectrum up after the last one).
+    if (!_vumr) {
       const parsed = _parseVUMR(result.vumr);
-      if (!parsed) return false;
+      if (!parsed || parsed.channels !== voices) return false;
       _initVU(parsed.channels, { useVUMR: true, vumr: parsed });
       _removeFallbackLabel();
     }
-    // The render COMPLETED — a real sidecar exists to upload, so the server poll
-    // is now genuinely redundant for this key.
+    // The render COMPLETED — the meter is whole, so the server poll is now
+    // genuinely redundant for this key.  A one-chip sidecar is uploaded for
+    // every later play; POST /vu takes no 2SID / 3SID meter (the server's
+    // pass, already started, caches that one).
     _sidClientDone = key;
-    _uploadVUMR(track.id, track.subsong || 0, result.vumr, result.tune);   // fire-and-forget cache fill
+    if (voices === 3) _uploadVUMR(track.id, track.subsong || 0, result.vumr, result.tune);   // fire-and-forget cache fill
     return true;
   } catch (_) {
     return false;                                 // superseded / worker error → fallback
@@ -1767,14 +1852,19 @@ async function _handleVU(track) {
       // ``_sidClientDone`` the moment the client paints, so it never double-work
       // when the flag-on background render (player.js → ``sidwasmvu``) succeeds.
       _scheduleSidVURetry(track, key);
-      // (a 2SID / 3SID tune: the WASM core renders the first chip only — its 6 /
-      // 9 voices come from the server's pass, which starts at once for it)
-      if (!sidWasmPlaybackEnabled() && !_sidVuPending && !multiSidTrack(track)) {
-        _debouncedSidVU(track, key);             // flag off → client renders the VU (offload)
-      }
-      // flag on: player.js runs the in-browser render in the background and emits
-      // ``sidwasmvu``; the poll above covers every case where it can't.
     }
+    // Flag off → the client renders the VU (offload).  A 2SID / 3SID tune
+    // (6 / 9 voices) renders here with the flag on too: player.js's
+    // background render makes a 3-voice meter and skips it.  Also while this
+    // key's ladder still runs — the tune's chips learned late
+    // (_sidChipsLearned) or the tune played again — unless a render for it is
+    // under way already.
+    if (primary === 'SID' && (!sidWasmPlaybackEnabled() || multiSidTrack(track))
+        && !(_sidVuPending && _sidVuPending.key === key)) {
+      _debouncedSidVU(track, key);
+    }
+    // flag on: player.js runs the in-browser render in the background and emits
+    // ``sidwasmvu``; the poll above covers every case where it can't.
   }
 }
 
@@ -2459,9 +2549,10 @@ _paintCued();         // a queue restored before this module finished booting
 Player.on('sidwasmvu', ({ id, subsong, vumr }) => {
   const key = `${id}:${Number.isInteger(subsong) ? subsong : 0}`;
   if (key !== _vuKey || !vumr) return;
-  if (multiSidTrack(Player.currentTrack)) return;     // (the WASM core: one SID chip)
+  if (multiSidTrack(Player.currentTrack)) return;     // (the flag-on render's meter has 3 voices: a 2SID / 3SID tune's 6 / 9 are _generateSidVUClient's)
   const parsed = _parseVUMR(vumr);
   if (!parsed) return;
+  if (_vumr && _vumr.channels > parsed.channels) return;   // (never over a meter with more voices)
   _initVU(parsed.channels, { useVUMR: true, vumr: parsed });
   _removeFallbackLabel();
   _sidClientDone = key;
@@ -3292,7 +3383,10 @@ async function _refreshTrack(id) {
     _ric(() => { _buildMetaTags(cur); _buildPathCrumb(cur); });
     const vu = document.getElementById('vu-meters');
     const perVoice = !!vu && vu.dataset.source === 'vumr';
-    if (!perVoice && ('format' in changed || 'genre' in changed)) _handleVU(cur);
+    // (a 2SID / 3SID tune's chips stored once its file is local: a meter of
+    // its 6 / 9 voices, not the browser's 3-voice one)
+    if ('channels' in changed && multiSidTrack(cur)) _sidChipsLearned(cur);
+    else if (!perVoice && ('format' in changed || 'genre' in changed)) _handleVU(cur);
   }
   document.dispatchEvent(new CustomEvent('soniqboom:track-refreshed',
     { detail: { id, fields: changed || fields } }));

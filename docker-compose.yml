@@ -28,6 +28,10 @@ services:
       # - SONIQBOOM_COLLECTIONS=yes     # modland, hvsc, aminet, sceneorg
       #                                 # (the Modland catalogue needs about 1 GB more memory)
       # - SONIQBOOM_SCENE_INFO=yes      # hvsc, modland, songdb, demozoo
+      # It also downloads the SoundFonts and the TOSEC / Redump game-title lists
+      # (the image's default: yes).  Later: soniqboom soundfonts add / game-titles add
+      # - SONIQBOOM_SOUNDFONTS=yes      # generaluser, fluidr3, musescore, timgm6mb
+      # - SONIQBOOM_GAME_TITLES=yes     # tosec, redump (the TOSEC pack: ~100 MB download)
       # - TZ=Europe/Berlin
     restart: unless-stopped
 
