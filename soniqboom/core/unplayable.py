@@ -35,12 +35,23 @@ itself, before it produced any audio:
   run (``_proven``, by renderer: a format can be played by more than one):
   a renderer — or a SoniqBoom build — that fails on everything is broken,
   not the files.
+* *never starts* — a uade render that has produced no audio at all
+  ``stream._UADE_FIRST_SOUND_S`` (20 s) after it started is stopped then (its
+  player hung: uade's Oktalyzer player on a module cut short ran until the
+  render's 8-minute limit — GitHub #49): "never starts playing this file",
+  silent class.  Found only after that wait, it is never re-run at once
+  (``slow``): the track's next play meeting the same marks it — "twice in a
+  row" across plays (a play of it that renders, or that another renderer
+  refusal ends, in between starts over; a restart forgets the first; a
+  prewarm's render counts for neither play).  It measures output, not
+  sound: a player that writes silence is never stopped by it.
 * A renderer that refuses ``_BREAKER`` different files in a row with no
   render of it playing in between is taken for broken: those marks are
   taken off again and it marks nothing more until one of its renders plays
   (``_streaks``).
 
-**Which never mark**: a timeout, a render we stopped or cancelled (a skip, a
+**Which never mark**: a timeout (the render's own limit, its first sound
+aside — above), a render we stopped or cancelled (a skip, a
 listener who left, the render-slot stop — ``CancelledError`` /
 ``RenderStopped``; a renderer killed by SIGKILL / SIGTERM / SIGINT /
 SIGHUP / SIGPIPE / SIGABRT), a missing or unloadable renderer (501, exit
@@ -220,12 +231,18 @@ class RenderRefusal(HTTPException):
     the renderer named the reason (``diagnosed``)."""
 
     def __init__(self, status_code: int, detail: str, *, renderer: str, why: str,
-                 diagnosed: bool, headers: "dict | None" = None, verified: bool = False):
+                 diagnosed: bool, headers: "dict | None" = None, verified: bool = False,
+                 slow: bool = False):
         super().__init__(status_code, detail, headers=headers)
         self.renderer = renderer
         self.why = why
         self.diagnosed = diagnosed
         self.verified = verified
+        # A refusal found only after a long wait (a player that never starts
+        # — stream ``_UADE_FIRST_SOUND_S``): verified by the track's next
+        # play, never by a render at once (``_verify``).
+        self.slow = slow
+        self.from_prewarm = False     # (``slow``, met by a prewarm's render: ``joined``)
 
     @property
     def signature(self) -> tuple:
@@ -435,16 +452,18 @@ class PlayContext:
     path: str
     bare: bool
     remote: bool
+    prewarm: bool = False         # (a render ahead of a play: never one of a ``slow`` refusal's two looks)
 
 
 _play: "contextvars.ContextVar[PlayContext | None]" = contextvars.ContextVar(
     "unplayable_play", default=None)
 
 
-def set_play(track_id: str, path, *, bare: bool, remote: bool) -> None:
+def set_play(track_id: str, path, *, bare: bool, remote: bool, prewarm: bool = False) -> None:
     """Name the play the renders started from here on are for (a context
-    variable: the render tasks ``get_or_render`` starts copy it)."""
-    _play.set(PlayContext(str(track_id), str(path), bool(bare), bool(remote)))
+    variable: the render tasks ``get_or_render`` starts copy it); ``prewarm``:
+    a render ahead of a play (the next track, a hovered row)."""
+    _play.set(PlayContext(str(track_id), str(path), bool(bare), bool(remote), bool(prewarm)))
 
 
 def current_play() -> "PlayContext | None":
@@ -587,13 +606,44 @@ async def render_checked(render_fn, format_type: str):
     t0 = time.monotonic()
     _ran.set(None)                    # (the render names itself — ``renderer_ran``)
     try:
-        return await render_fn()
+        out = await render_fn()
     except RenderRefusal as first:
         took = time.monotonic() - t0
         ctx = _play.get()
         if ctx is None or not ctx.bare:
             raise
         return await _verify(first, render_fn, format_type, ctx, took)
+    ctx = _play.get()
+    if ctx is not None:
+        _slow_seen.pop(ctx.track_id, None)      # (it played: no longer "in a row")
+    return out
+
+
+# Track → (fingerprint, why) of a ``slow`` refusal its last play met: the
+# next play meeting the same marks the track (``_verify``).  Bounded; a
+# restart forgets them (the next two plays then decide).
+_slow_seen: "dict[str, tuple]" = {}
+_SLOW_SEEN_MAX = 2048
+
+
+async def joined(refused: RenderRefusal, format_type: str):
+    """A play waited for a render that ended with ``refused`` (another
+    request's — ``conversion_cache``): raise what it answers.  A verified
+    refusal as the 422 of the mark; a ``slow`` one a prewarm met as this
+    play's own look (``_verify``: the second one marks); any other as it
+    was, unverified."""
+    copy = RenderRefusal(refused.status_code, refused.detail, renderer=refused.renderer,
+                         why=refused.why, diagnosed=refused.diagnosed,
+                         headers=dict(refused.headers or {}), verified=refused.verified,
+                         slow=refused.slow)
+    if copy.verified:
+        raise copy
+    ctx = _play.get()
+    if (refused.slow and refused.from_prewarm and ctx is not None and ctx.bare
+            and not ctx.prewarm):
+        refused.from_prewarm = False        # (one render, one look: the first waiter's)
+        await _verify(copy, None, format_type, ctx, 0.0)   # (``slow``: it raises)
+    raise copy
 
 
 async def _verify(first: RenderRefusal, render_fn, format_type: str, ctx: PlayContext,
@@ -615,6 +665,26 @@ async def _verify(first: RenderRefusal, render_fn, format_type: str, ctx: PlayCo
         log.info("Render of %s failed (%s %s) — not marked: no %s render has played "
                  "in this run yet", ctx.track_id, first.renderer, first.why, first.renderer)
         raise first
+    if first.slow:
+        # Found after its whole wait (a player that never starts): a render
+        # at once would cost that wait again — the track's next play is the
+        # second look.  Its last play met the same refusal: marked.  A
+        # prewarm's render is neither look (a next-track prewarm and one
+        # play must not mark a track).
+        if ctx.prewarm:
+            first.from_prewarm = True           # (a play waiting on it takes it as its look)
+            raise first
+        seen = _slow_seen.pop(ctx.track_id, None)
+        if seen == (fp, first.why):
+            marked = await mark(ctx, first, format_type, fp)
+            raise (marked or first)
+        while len(_slow_seen) >= _SLOW_SEEN_MAX:
+            _slow_seen.pop(next(iter(_slow_seen)))
+        _slow_seen[ctx.track_id] = (fp, first.why)
+        log.info("Render of %s refused after %.0f s (%s %s) — marked if its next play "
+                 "does the same", ctx.track_id, took, first.renderer, first.why)
+        raise first
+    _slow_seen.pop(ctx.track_id, None)       # (another refusal: no longer "in a row")
     if took > VERIFY_MAX_S:
         log.info("Render of %s failed after %.0f s (%s %s) — not re-run, not marked",
                  ctx.track_id, took, first.renderer, first.why)
@@ -851,6 +921,7 @@ def carry(old: dict, new: dict) -> None:
 
 
 def reset_for_tests() -> None:
+    _slow_seen.clear()
     _proven.clear()
     _labels.clear()
     _streaks.clear()

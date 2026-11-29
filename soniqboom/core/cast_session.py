@@ -715,6 +715,19 @@ class CastSession:
                     path = await _local_src()
                     if path is None:
                         continue
+                    # (an Oktalyzer module cut short: libopenmpt's, under the
+                    # key the cast play renders — never a uade render that
+                    # doesn't start; with no sample data, nothing to prepare)
+                    from soniqboom.api.stream import _render_tracker, okt_cut_route
+                    _okt = await asyncio.to_thread(okt_cut_route, src_ext, True, path)
+                    if _okt is not None:
+                        ck = _ck(track_id=item.track_id, format_type="tracker", subsong=_ss)
+                        if not _okt.silent and not await is_cache_ready(ck):
+                            await _start_gated_render(
+                                prio, ck, "tracker",
+                                lambda p=path, ss=_ss: _render_tracker(p, subsong=ss),
+                            )
+                        continue
                     _base = await _uade_resolve_base(item.track_id, track, path, _ss)
                     ck = uade_cache_key(item.track_id, _ss, _base)
                     if await is_cache_ready(ck):

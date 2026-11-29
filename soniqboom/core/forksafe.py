@@ -47,7 +47,25 @@ close-on-exec — the sweep marks them first, but one another thread creates
 in between (CPython sets close-on-exec just after creating a pipe or socket
 on macOS) can still pass.
 
-On non-darwin platforms both are plain passthroughs.
+On non-darwin platforms both are plain passthroughs, but for the session
+below.
+
+A child's own children die with it.  Every process ``spawn`` starts, and
+every ``run()`` with a ``timeout``, runs in a session (and process group) of
+its own, and its ``kill()`` / ``terminate()`` / ``send_signal()`` — the
+timeout's kill included — signal that whole group: a program that starts a
+helper of its own (``uade123`` its ``uadecore``, a shell its pipeline) can't
+leave that helper running when it is cut short.  ``uade123 -g`` on a tune
+that never ends left ``uadecore`` spinning a core for good (GitHub #49).
+These kills signal the group only while the child isn't reaped: once the
+group is empty its id (the child's pid) may come back as another process's
+group (``stream._kill_render_proc`` signals a group whose leader ended on
+purpose: sidmix's branches outlive it).  Not on the standard asyncio loop on
+macOS (tests, ``--loop asyncio``): a session there needs a fork (see above).
+Such a child has left its caller's group, so what kills a whole group
+reaches it otherwise: a scan worker is killed with ``kill_tree``, and the
+server's stop ends the runs still going in its threads (``kill_runs``) —
+Ctrl-C at a terminal no longer reaches them itself.
 
 ``spawn_pipe_stdout()`` — ``spawn()`` with stdout on a real pipe, for a
 program that reopens ``/dev/stdout`` (uvloop's ``PIPE`` is a socketpair).
@@ -170,17 +188,21 @@ def _resolve(program: str, env=None) -> str:
 # posix_spawn flags (macOS <spawn.h>)
 _POSIX_SPAWN_SETSIGDEF = 0x0004
 _POSIX_SPAWN_SETSIGMASK = 0x0008
+_POSIX_SPAWN_SETSID = 0x0400
 _POSIX_SPAWN_CLOEXEC_DEFAULT = 0x4000
 _libc = None
 
 
-def _spawn_tight(executable: str, args, env, restore_signals: bool, stdio) -> int:
+def _spawn_tight(executable: str, args, env, restore_signals: bool, stdio,
+                 new_session: bool = False) -> int:
     """``posix_spawn`` of ``executable`` (macOS, via ctypes — ``os.posix_spawn``
     can't set ``POSIX_SPAWN_CLOEXEC_DEFAULT``): the child gets descriptors
     0-2 — ``stdio`` = ((fd or -1, 0), (…, 1), (…, 2)): each given one dup2'd
     there, an unset one inherited — and nothing else.  Signal mask emptied;
     SIGPIPE / SIGXFSZ to their defaults with ``restore_signals`` (as
-    CPython's posix_spawn path).  Returns the pid; OSError as the start's."""
+    CPython's posix_spawn path).  ``new_session``: the child leads a session
+    (and process group) of its own (``POSIX_SPAWN_SETSID``).  Returns the
+    pid; OSError as the start's."""
     global _libc
     import ctypes
     if _libc is None:
@@ -209,8 +231,10 @@ def _spawn_tight(executable: str, args, env, restore_signals: bool, stdio) -> in
                         default.value |= 1 << (int(n) - 1)
             c.posix_spawnattr_setsigmask(ctypes.byref(attr), ctypes.byref(none))
             c.posix_spawnattr_setsigdefault(ctypes.byref(attr), ctypes.byref(default))
-            c.posix_spawnattr_setflags(ctypes.byref(attr), ctypes.c_short(
-                _POSIX_SPAWN_CLOEXEC_DEFAULT | _POSIX_SPAWN_SETSIGMASK | _POSIX_SPAWN_SETSIGDEF))
+            flags = _POSIX_SPAWN_CLOEXEC_DEFAULT | _POSIX_SPAWN_SETSIGMASK | _POSIX_SPAWN_SETSIGDEF
+            if new_session:
+                flags |= _POSIX_SPAWN_SETSID
+            c.posix_spawnattr_setflags(ctypes.byref(attr), ctypes.c_short(flags))
             argv = [os.fsencode(a) for a in args]
             envp = [os.fsencode(k) + b"=" + os.fsencode(v) for k, v in env.items()]
             c_argv = (ctypes.c_char_p * (len(argv) + 1))(*argv, None)
@@ -227,11 +251,49 @@ def _spawn_tight(executable: str, args, env, restore_signals: bool, stdio) -> in
         c.posix_spawn_file_actions_destroy(ctypes.byref(fa))
 
 
-class _TightPopen(subprocess.Popen):
+def _signal_group(pid, returncode, sig) -> bool:
+    """Signal ``sig`` to the process group child ``pid`` leads — only while
+    the child isn't reaped (``returncode`` None: the pid, and the group's id,
+    are still its).  False when it couldn't (the caller signals the child
+    itself, as before)."""
+    if returncode is not None or not isinstance(pid, int) or pid <= 0 or not hasattr(os, "killpg"):
+        return False
+    try:
+        os.killpg(pid, sig)
+        return True
+    except (ProcessLookupError, PermissionError):
+        return False
+
+
+class _GroupPopen(subprocess.Popen):
+    """``subprocess.Popen`` whose child leads a session of its own
+    (``start_new_session``): ``kill`` / ``terminate`` / ``send_signal``
+    signal its whole process group (see "A child's own children die with
+    it" in the module docstring)."""
+
+    def send_signal(self, sig):
+        if not _signal_group(self.pid, self.returncode, sig):
+            super().send_signal(sig)
+
+
+class _TightPopen(_GroupPopen):
     """``subprocess.Popen`` whose child is started by ``_spawn_tight`` — its
-    pipes, ``communicate``, ``wait``, ``kill`` are Popen's own.  Only what
-    ``run()`` lets through reaches it (no working folder, session, groups,
-    ``preexec_fn``, ``pass_fds``)."""
+    pipes, ``communicate``, ``wait`` are Popen's own; ``kill`` signals its
+    group when it leads one (``_sb_session``).  Only what ``run()`` lets
+    through reaches it (no working folder, groups, ``preexec_fn``,
+    ``pass_fds``)."""
+
+    _sb_session = False
+
+    def __init__(self, *args, sb_session: bool = False, **kwargs):
+        self._sb_session = sb_session
+        super().__init__(*args, **kwargs)
+
+    def send_signal(self, sig):
+        if self._sb_session:
+            super().send_signal(sig)
+        else:
+            subprocess.Popen.send_signal(self, sig)
 
     def _execute_child(self, args, executable, preexec_fn, close_fds, pass_fds, cwd, env,
                        startupinfo, creationflags, shell, p2cread, p2cwrite, c2pread, c2pwrite,
@@ -241,27 +303,58 @@ class _TightPopen(subprocess.Popen):
         program = _resolve(os.fsdecode(executable if executable is not None else args[0]), env)
         sys.audit("subprocess.Popen", program, args, cwd, env)
         self.pid = _spawn_tight(program, args, os.environ if env is None else env, restore_signals,
-                                ((p2cread, 0), (c2pwrite, 1), (errwrite, 2)))
+                                ((p2cread, 0), (c2pwrite, 1), (errwrite, 2)),
+                                new_session=self._sb_session)
         self._child_created = True
         self._close_pipe_fds(p2cread, p2cwrite, c2pread, c2pwrite, errread, errwrite)
 
 
-def run(cmd: list[str], *, input=None, capture_output=False, timeout=None, check=False, **kwargs):
+def run(cmd: list[str], *, input=None, capture_output=False, timeout=None, check=False,
+        new_session: "bool | None" = None, **kwargs):
     """Drop-in ``subprocess.run`` that never forks on macOS (see the module
     docstring): the child started by ``_TightPopen`` (posix_spawn, its
     standard streams only), a bare program resolved on PATH
     (``FileNotFoundError`` without starting anything when it isn't there).
     Only list-form commands (no ``shell=True``); an option that needs a fork
-    is refused (``ValueError``)."""
+    is refused (``ValueError``).
+
+    With a ``timeout`` the child leads a session of its own and the
+    timeout's kill (or an exception's) ends its whole process group — what
+    it started too (GitHub #49: ``uade123 -g`` left ``uadecore`` running).
+    ``new_session`` True / False (or ``start_new_session=False``) asks for
+    that, or not, whatever the timeout.  The server's stop ends such a run
+    still going (``kill_runs``)."""
+    if kwargs.get("start_new_session") is False:        # (asked for none: as new_session=False)
+        kwargs.pop("start_new_session")
+        new_session = False
+    if new_session is None:
+        new_session = timeout is not None
+    new_session = bool(new_session) and os.name == "posix"
     if sys.platform != "darwin":
-        return subprocess.run(cmd, input=input, capture_output=capture_output,
-                              timeout=timeout, check=check, **kwargs)
+        if not new_session or kwargs.get("process_group") not in (None, -1):
+            return subprocess.run(cmd, input=input, capture_output=capture_output,
+                                  timeout=timeout, check=check, **kwargs)
+        kwargs["start_new_session"] = True
+        _std_kwargs(input, capture_output, kwargs)
+        return _run(_GroupPopen, cmd, input, timeout, check, kwargs)
     if kwargs.get("close_fds") is True:
         raise ValueError(
             "forksafe.run() with close_fds=True forces the fork path — "
             "omit it (the helper sets close_fds=False itself)")
     if kwargs.get("shell"):
         raise ValueError("forksafe.run() takes a list command, not shell=True")
+    _std_kwargs(input, capture_output, kwargs)
+    if _needs_fork({k: v for k, v in kwargs.items() if k not in ("stdin", "stdout", "stderr")}):
+        raise ValueError("forksafe.run(): these options need a fork (a working folder, a session, "
+                         "groups, preexec_fn, pass_fds …) — not allowed")
+    kwargs["close_fds"] = False
+    kwargs["sb_session"] = new_session
+    return _run(_TightPopen, list(cmd), input, timeout, check, kwargs)
+
+
+def _std_kwargs(input, capture_output, kwargs) -> None:
+    """``input`` / ``capture_output`` as Popen's standard streams (as
+    ``subprocess.run`` sets them)."""
     if input is not None:
         if kwargs.get("stdin") is not None:
             raise ValueError("stdin and input arguments may not both be used.")
@@ -271,11 +364,17 @@ def run(cmd: list[str], *, input=None, capture_output=False, timeout=None, check
             raise ValueError("stdout and stderr arguments may not be used with capture_output.")
         kwargs["stdout"] = subprocess.PIPE
         kwargs["stderr"] = subprocess.PIPE
-    if _needs_fork({k: v for k, v in kwargs.items() if k not in ("stdin", "stdout", "stderr")}):
-        raise ValueError("forksafe.run(): these options need a fork (a working folder, a session, "
-                         "groups, preexec_fn, pass_fds …) — not allowed")
-    kwargs["close_fds"] = False
-    process = _TightPopen(list(cmd), **kwargs)
+
+
+def _run(popen, cmd, input, timeout, check, kwargs):
+    """``subprocess.run`` (3.12) with ``popen`` as its Popen class — whose
+    ``kill`` ends the child's process group when it leads one."""
+    process = popen(cmd, **kwargs)
+    tracked = isinstance(process, _GroupPopen) and (
+        not isinstance(process, _TightPopen) or process._sb_session)
+    if tracked:
+        with _runs_lock:
+            _RUNS.add(process)
     with process:                           # as subprocess.run (3.12) does
         try:
             stdout, stderr = process.communicate(input, timeout=timeout)
@@ -286,10 +385,88 @@ def run(cmd: list[str], *, input=None, capture_output=False, timeout=None, check
         except BaseException:
             process.kill()
             raise
+        finally:
+            if tracked:
+                with _runs_lock:
+                    _RUNS.discard(process)
         retcode = process.poll()
         if check and retcode:
             raise subprocess.CalledProcessError(retcode, process.args, output=stdout, stderr=stderr)
     return subprocess.CompletedProcess(process.args, retcode, stdout, stderr)
+
+
+# The ``run()`` children of this process that lead a session of their own
+# and haven't ended: what ``kill_runs`` ends.
+_RUNS: "set[subprocess.Popen]" = set()
+_runs_lock = threading.Lock()
+
+
+def kill_runs() -> int:
+    """SIGKILL every ``run()`` still going in this process's threads that
+    leads a session of its own, with its group — the server stops (such a
+    child left the server's group: a Ctrl-C or a group kill doesn't reach
+    it).  Returns how many."""
+    with _runs_lock:
+        procs = list(_RUNS)
+    n = 0
+    for pr in procs:
+        try:
+            pr.kill()
+            n += 1
+        except OSError:
+            pass
+    return n
+
+
+def kill_tree(pid: int, *, group: bool = True) -> int:
+    """SIGKILL process ``pid`` (verified to be the caller's, not reaped) and
+    every process below it — each of those that leads a group of its own
+    with that group (a ``run()`` child in a session of its own, and what it
+    started).  ``group``: ``pid`` leads a group of its own, which is stopped
+    first (nothing in it starts another process meanwhile) and then killed
+    whole.  Returns how many processes below it were signalled.  A process
+    below that ended between the listing and the kill (its pid maybe
+    reused) is the one risk — the listing is milliseconds old."""
+    if not isinstance(pid, int) or pid <= 0:
+        return 0
+    if group:
+        try:
+            os.killpg(pid, signal.SIGSTOP)
+        except OSError:
+            group = False
+    n = 0
+    try:
+        from soniqboom.core import procinfo
+        table = procinfo.process_table()
+        kids: "dict[int, list[int]]" = {}
+        for p_, (ppid, _st, _cmd) in table.items():
+            kids.setdefault(ppid, []).append(p_)
+        seen, stack = {pid}, [pid]
+        while stack:
+            for c in kids.get(stack.pop(), ()):
+                if c in seen or str(table[c][1]).startswith("Z"):
+                    continue
+                seen.add(c)
+                stack.append(c)
+                try:
+                    if os.getpgid(c) == c:
+                        os.killpg(c, signal.SIGKILL)
+                except OSError:
+                    pass
+                try:
+                    os.kill(c, signal.SIGKILL)
+                    n += 1
+                except OSError:
+                    pass
+    finally:
+        try:
+            if group:
+                os.killpg(pid, signal.SIGKILL)
+            else:
+                os.kill(pid, signal.SIGKILL)
+        except OSError:
+            pass
+    return n
 
 
 _ME: "str | None" = None
@@ -390,8 +567,8 @@ def _register(proc, program=None) -> None:
 #     it has seen it end; the pipe reaches its end when the server's
 #     descriptors close — it exited, however — and the watchdog then SIGKILLs
 #     each child still listed whose parent is the server or init (it was
-#     re-parented) and whose process name is the one recorded, never any other
-#     process.  An in-place restart (``os.execv``) closes the pipe too
+#     re-parented) and whose process name is the one recorded — with the
+#     process group it leads (what it started) — never any other process.  An in-place restart (``os.execv``) closes the pipe too
 #     (close-on-exec): the previous image's leftover children end with it.
 #
 # ``render_tmp.kill_orphan_renderers`` is the safety net at the next start.
@@ -406,7 +583,7 @@ END {
     line = ""
     if ((cmd | getline line) > 0) {
       n = split(line, f, " ")
-      if (n >= 2 && (f[1] == 1 || f[1] == srv) && f[2] == live[p]) system("kill -9 " p)
+      if (n >= 2 && (f[1] == 1 || f[1] == srv) && f[2] == live[p]) system("kill -9 -" p " " p " 2>/dev/null")
     }
     close(cmd)
   }
@@ -525,10 +702,18 @@ async def spawn(program, *args, **kwargs):
     """``_spawn`` (below), recorded until it ends (``live_processes``) —
     refused with ``SpawnsClosed`` while the server stops.  The process ends
     with the server, however the server ends (see "Children end with the
-    server" above)."""
+    server" above).  It leads a session of its own, and its ``kill()`` /
+    ``terminate()`` / ``send_signal()`` signal its whole process group (see
+    "A child's own children die with it" in the module docstring) — but on
+    the standard asyncio loop on macOS, where a session needs a fork, unless
+    the caller asks for one (``start_new_session=True``)."""
     if _spawns_closed:
         raise SpawnsClosed(f"not starting {os.path.basename(os.fspath(program))}: "
                            "the server is stopping")
+    if (os.name == "posix" and kwargs.get("start_new_session") is None
+            and kwargs.get("process_group") in (None, -1)
+            and (sys.platform != "darwin" or _on_uvloop())):
+        kwargs["start_new_session"] = True
     if sys.platform.startswith("linux") and kwargs.get("preexec_fn") is None:
         pre = _pdeathsig_preexec()
         if pre is not None:
@@ -540,8 +725,31 @@ async def spawn(program, *args, **kwargs):
         proc = await _spawn(program, *args, **kwargs)
     finally:
         _handing.fd = None
+    if kwargs.get("start_new_session") is True and isinstance(getattr(proc, "pid", None), int):
+        _group_signals(proc)
     _register(proc, program)
     return proc
+
+
+def _group_signals(proc) -> None:
+    """``proc`` (an asyncio process leading a session of its own): its
+    ``send_signal`` / ``terminate`` / ``kill`` signal its whole process
+    group while it isn't reaped — else as before (``ProcessLookupError``
+    once it has ended)."""
+    def wrap(name, sig_of):
+        own = getattr(proc, name, None)
+        if own is None:
+            return
+
+        def signal_it(*a):
+            if not _signal_group(proc.pid, getattr(proc, "returncode", 0), sig_of(*a)):
+                own(*a)
+        setattr(proc, name, signal_it)
+
+    wrap("send_signal", lambda sig: sig)
+    wrap("terminate", lambda: signal.SIGTERM)
+    wrap("kill", lambda: signal.SIGKILL)
+    proc._sb_group = True
 
 
 async def _spawn(program, *args, **kwargs):

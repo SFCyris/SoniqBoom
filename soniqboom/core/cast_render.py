@@ -223,6 +223,10 @@ def rendered_cache_key(track_id: str, source_ext: str, subsong: int = 0) -> str 
     if ident in _MIDI_EXTS:
         from soniqboom.api.stream import midi_variant
         return _cache_key(track_id, "midi", soundfont_path=midi_variant(ident))
+    if ident == ".okt" and not uade_named:
+        # (an Oktalyzer module cut short under its uade name: libopenmpt's —
+        # ``prepare_source_for_stream``)
+        return _cache_key(track_id, "tracker", subsong=subsong)
     fam = ("sndh" if ident in _SNDH_EXTS else "ym" if ident in _YM_EXTS
            else "sc68" if ident in _SC68_EXTS
            else "adlib" if (ident == ".imf" or ident in _ADLIB_EXTS)
@@ -373,11 +377,15 @@ async def _render_input(track_id: str, track_path: str,
     # ``stream_track`` tells it: its default tune is probed the same way)
     named = bool(_track is not None and _uade_named(_track))
     if is_rendered_format(src_ext) or named:
-        from soniqboom.api.stream import _bare_play_track, _probe_family, tune_index
+        from soniqboom.api.stream import (
+            _bare_play_track, _probe_family, okt_cut_route, tune_index)
         if _track is None:
             _track = await get_track(track_id)
         if one_tune_route(track_id, track_path, _track if _track is not None else {}):
             return path_obj, src_ext, subsong
+        if (await asyncio.to_thread(path_obj.exists)
+                and await asyncio.to_thread(okt_cut_route, src_ext, True, path_obj)):
+            return path_obj, src_ext, subsong   # (a cut Oktalyzer module: libopenmpt's, no uade probe)
         if not subsong and await asyncio.to_thread(path_obj.exists):
             _track = await _bare_play_track(track_id, _track, path_obj,
                                             _probe_family(src_ext, named, path_obj))
@@ -583,6 +591,24 @@ async def prepare_source_for_stream(
     track = await get_track(track_id)
     ident, uade_named = _st._render_ident(
         (getattr(track, "path", None) or track_path), track)
+    # An Oktalyzer module cut short (core/oktalyzer.py): uade never starts
+    # playing one — libopenmpt renders it, as the web player's play does
+    # (``stream.okt_cut_route``: this copy read, a share's file too); one
+    # with no sample data answers 415.
+    okt = await asyncio.to_thread(_st.okt_cut_route, ident, uade_named, path_obj)
+    if okt is not None:
+        await _st.okt_cut_answer(track_id, okt, path_obj)
+    if okt is not None or (ident == ".okt" and src_ext != ".okt"):
+        cached_path, _hit = await get_or_render(
+            track_id=track_id, format_type="tracker", subsong=subsong,
+            render_fn=lambda: _st._render_tracker(path_obj, subsong=subsong),
+        )
+        from soniqboom.core.conversion_cache import _cache_key
+        if len(_CHIP_KEYS) >= _CHIP_KEYS_MAX:
+            _CHIP_KEYS.clear()
+        # (its very key, for ``rendered_cache_key`` — the record may not say)
+        _CHIP_KEYS[(track_id, wire)] = _cache_key(track_id, "tracker", subsong=subsong)
+        return cached_path, "wav"
     fam = await _st.chip_family(ident, path_obj, uade_named, track, c64=c64)
     if fam is not None:
         idx = (_st.tune_index(track_id, track, wire or None)

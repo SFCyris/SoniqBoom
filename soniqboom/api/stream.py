@@ -117,6 +117,7 @@ from soniqboom.core import procinfo as _procinfo
 from soniqboom.core import render_options as _render_options
 from soniqboom.core import render_tmp as _render_tmp
 from soniqboom.core import unplayable as _unplayable
+from soniqboom.core import oktalyzer as _oktalyzer
 from soniqboom.core import dsf_render as _dsf
 
 # Renders' and transcodes' temp files go in this server image's own temp
@@ -1430,11 +1431,14 @@ def _render_has_audio(path: Path) -> bool:
 
 
 def _kill_render_proc(proc) -> None:
-    """SIGKILL a renderer process — and, for one started as a group of its own
-    (``new_session``: a shell pipeline, ``_adlib_cmd``), every process in that
-    group: killing only the shell leaves the pipeline's commands running."""
+    """SIGKILL a renderer process — and, for one leading a group of its own
+    (every ``forksafe.spawn`` on the server's loop; ``new_session`` asks for
+    it elsewhere too: a shell pipeline, ``_adlib_cmd``), every process in
+    that group: killing only the shell leaves the pipeline's commands
+    running, killing only ``uade123`` its ``uadecore``."""
     if getattr(proc, "_sb_group", False):
         import signal
+        # (also once it has ended: sidmix's forked branches outlive it in its group)
         try:
             os.killpg(proc.pid, signal.SIGKILL)
             return
@@ -4473,7 +4477,205 @@ def _render_ident(path_str: str, track=None) -> tuple[str, bool]:
     if ext == ".psf" and (_track_is_amiga_module(track)
                           or _local_psf_is_amiga(path_str, track)):
         return ext, True
-    return ext, _uade_name_routes(member, ext, track)
+    uade = _uade_name_routes(member, ext, track)
+    if uade and _oktalyzer.named(member) and (_oktalyzer.record_cut(track)
+                                              or _local_okt_cut(path_str, track)):
+        # An Oktalyzer module cut short (core/oktalyzer.py, GitHub #49): uade
+        # never starts playing one — libopenmpt plays it as an ``.okt``.  The
+        # record says so once the scan or a play found it (a share's file,
+        # an archive member); a plain local file is read (``_local_okt_cut``).
+        return ".okt", False
+    return ext, uade
+
+
+def okt_cut_route(ext: str, uade_named: bool, path: Path) -> "_oktalyzer.Cut | None":
+    """The ``Cut`` of the file ``path`` a play is about to render when it is
+    an Oktalyzer module cut short (``ext`` / ``uade_named``: the route
+    ``_render_ident`` gave — uade, or ``.okt`` once it read the local
+    file); its play renders it as an ``.okt`` with libopenmpt (or, with no
+    sample data at all, answers 415).  None for any other file.  Blocking
+    (reads the chunk headers): for a play's local copy — a share's or an
+    online collection's file too, which ``_render_ident`` can't read."""
+    if not (uade_named or ext == ".okt") or not _oktalyzer.named(path.name):
+        return None
+    return _oktalyzer.file_damage(path)
+
+
+async def okt_cut_note(track_id: str, cut: "_oktalyzer.Cut", path: Path) -> "float | None":
+    """What the scan now stores, put on a track indexed before (a scan
+    re-reads only changed files) whose file ``path`` is a cut Oktalyzer
+    module: its badge (``partial``, or ``corrupt`` when none of its sample
+    data is in it — never over another defect or a mark) and, for one stored
+    without a length, libopenmpt's.  Open pages are told.  Returns the
+    track's length now (None when unknown).  Best-effort."""
+    try:
+        from soniqboom.core.store import get_store
+        store = get_store()
+        t = store.get_track(track_id)
+        if t is None:
+            return None
+        if t.get("defect"):
+            return float(t.get("duration") or 0) or None
+        if not await _pb_at(path, _okt_copy_is_the_file, t, path):
+            return None                         # (not the listed file: never badged from it)
+        facts = (t.get("mtime"), t.get("file_size"))
+        fields = {"defect": "corrupt" if cut.silent else "partial",
+                  "defect_detail": cut.detail()}
+        if not cut.silent and not float(t.get("duration") or 0):
+            d = await _pb_at(path, functools.partial(
+                _md_exts._extract_tracker, path, track_id, as_ext=".okt"))
+            if float(d.get("duration") or 0) > 0:
+                fields["duration"] = round(float(d["duration"]), 3)
+        t = store.get_track(track_id)           # (again: a mark or a scan meanwhile wins)
+        if t is None or t.get("defect") or (t.get("mtime"), t.get("file_size")) != facts:
+            return None if t is None else (float(t.get("duration") or 0) or None)
+        if float(t.get("duration") or 0):
+            fields.pop("duration", None)
+        store.update_track_fields(track_id, fields)
+        try:
+            from soniqboom.core import skip_rules
+            skip_rules.bump()
+        except Exception:                               # noqa: BLE001
+            pass
+        _unplayable._broadcast(track_id)
+        return float(fields.get("duration") or t.get("duration") or 0) or None
+    except Exception:                                   # noqa: BLE001 — best-effort
+        log.debug("Oktalyzer defect backfill failed for %s", track_id, exc_info=True)
+        return None
+
+
+def _okt_copy_is_the_file(t: dict, path: Path) -> bool:
+    """Is ``path`` (a play's copy) the file the record lists — its size as
+    the library knows it (a share's or a collection's loosely, as
+    ``unplayable`` checks before a mark)?  Blocking (a stat)."""
+    try:
+        size = os.path.getsize(path)
+    except OSError:
+        return False
+    return _unplayable._size_ok(t.get("file_size"), size,
+                                is_remote_path(str(t.get("path") or "")))
+
+
+async def okt_cut_clear(track_id: str, path: Path) -> bool:
+    """The record says its file is a cut Oktalyzer module but the play's
+    copy ``path`` — the listed file — reads whole (replaced, repaired): the
+    badge goes, open pages are told.  True when it went."""
+    try:
+        from soniqboom.core.store import get_store
+        store = get_store()
+        t = store.get_track(track_id)
+        if t is None or not _oktalyzer.record_cut(t):
+            return False
+        # (the plain local file the record lists is the file, whatever its
+        # size now — repaired; a share's or a member's copy must match it)
+        listed = str(t.get("path") or "") == str(path)
+        if not listed and not await _pb_at(path, _okt_copy_is_the_file, t, path):
+            return False
+        t2 = store.get_track(track_id)          # (again: a mark or a scan meanwhile wins)
+        if t2 is None or not _oktalyzer.record_cut(t2) or (
+                (t2.get("mtime"), t2.get("file_size")) != (t.get("mtime"), t.get("file_size"))):
+            return False
+        store.update_track_fields(track_id, {"defect": None, "defect_detail": None})
+        if str(t.get("path") or "") == str(path):
+            _okt_cut_remember((str(path), t.get("mtime")), None)    # (the routing reads it whole too)
+        _RENDERED_BY.pop(str(track_id), None)
+        try:
+            from soniqboom.core import cast_render       # (cast's remembered tracker key goes too)
+            for k in [k for k in list(cast_render._CHIP_KEYS) if k[0] == track_id]:
+                cast_render._CHIP_KEYS.pop(k, None)
+        except Exception:                               # noqa: BLE001
+            pass
+        try:
+            from soniqboom.core import skip_rules
+            skip_rules.bump()
+        except Exception:                               # noqa: BLE001
+            pass
+        _unplayable._broadcast(track_id)
+        return True
+    except Exception:                                   # noqa: BLE001 — best-effort
+        log.debug("Oktalyzer defect clear failed for %s", track_id, exc_info=True)
+        return False
+
+
+async def okt_cut_answer(track_id: str, cut: "_oktalyzer.Cut", path: Path) -> None:
+    """For a play of a cut Oktalyzer module at ``path``: ``okt_cut_note``,
+    then the 415 of one with nothing to play; the renderer it plays with
+    named (``renderer_key_for``)."""
+    await okt_cut_note(track_id, cut, path)
+    if not cut.silent:
+        _note_rendered_by(track_id, "openmpt123")
+    if cut.silent:
+        raise HTTPException(
+            415, "This Oktalyzer module is incomplete: none of its samples are in the "
+                 "file, so there is nothing to play.")
+
+
+# Plain local Oktalyzer module path (+ the record's mtime) → its ``Cut`` (or
+# None: whole), so the O(1) routing paths (HEAD, waveform, VU) send a cut one
+# to libopenmpt too.  As ``_local_psf_is_amiga``: read off the loop, in a
+# daemon thread waited for ``_PSF_AMIGA_WAIT_S``.  Bounded.
+_OKT_CUT_MEMO: "OrderedDict[tuple, object]" = OrderedDict()
+_OKT_CUT_READING: set = set()
+_OKT_CUT_LOCK = threading.Lock()
+_OKT_CUT_READERS = threading.BoundedSemaphore(4)
+_OKT_UNREAD = object()
+
+
+def _okt_cut_remember(key, got) -> None:
+    with _OKT_CUT_LOCK:
+        _OKT_CUT_MEMO[key] = got
+        _OKT_CUT_MEMO.move_to_end(key)
+        while len(_OKT_CUT_MEMO) > _PSF_AMIGA_MEMO_MAX:
+            _OKT_CUT_MEMO.popitem(last=False)
+
+
+def _local_okt_cut(path_str: str, track=None) -> "_oktalyzer.Cut | None":
+    """The ``Cut`` of the plain local Oktalyzer module at ``path_str`` (None
+    when it is whole, can't be read yet, or is an archive member or a remote
+    file — the play reads its local copy, ``okt_cut_route``).  Remembered
+    per path and record mtime; never read on the event loop."""
+    if not path_str or "::" in path_str or "://" in path_str:
+        return None
+    key = (path_str, _tfield(track, "mtime"))
+    with _OKT_CUT_LOCK:
+        got = _OKT_CUT_MEMO.get(key, _OKT_UNREAD)
+    if got is not _OKT_UNREAD:
+        return got
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:                                # a worker thread: read here
+        got = _oktalyzer.file_damage(path_str)
+        _okt_cut_remember(key, got)
+        return got
+    with _OKT_CUT_LOCK:
+        if key in _OKT_CUT_READING:
+            return None                                 # read already hanging
+        if not _OKT_CUT_READERS.acquire(blocking=False):
+            return None                                 # enough reads hang already
+        _OKT_CUT_READING.add(key)
+    done = threading.Event()
+
+    def _read() -> None:
+        try:
+            _okt_cut_remember(key, _oktalyzer.file_damage(path_str))
+        except Exception:                               # noqa: BLE001 — counted as whole
+            pass
+        finally:
+            with _OKT_CUT_LOCK:
+                _OKT_CUT_READING.discard(key)
+            _OKT_CUT_READERS.release()
+            done.set()
+    try:
+        threading.Thread(target=_read, daemon=True, name="okt-sniff").start()
+    except BaseException:
+        with _OKT_CUT_LOCK:
+            _OKT_CUT_READING.discard(key)
+        _OKT_CUT_READERS.release()
+        raise
+    done.wait(_PSF_AMIGA_WAIT_S)
+    with _OKT_CUT_LOCK:
+        got = _OKT_CUT_MEMO.get(key, _OKT_UNREAD)
+    return None if got is _OKT_UNREAD else got
 
 
 # Plain local ``.psf`` path (+ the record's mtime) → "no PSF magic" (an Amiga
@@ -5686,6 +5888,9 @@ async def _probe_one_rendered_duration(track_id: str, *,
         if (is_psf and ext == ".psf"
                 and not await asyncio.to_thread(_psf_has_magic, local)):
             is_psf, is_uade = False, True     # Amiga SoundFactory module
+        _cut = await asyncio.to_thread(okt_cut_route, ext, True, local) if is_uade else None
+        if _cut is not None:  # a cut Oktalyzer module: libopenmpt's length, never a uade render
+            return await okt_cut_note(track_id, _cut, local)
         # ``keep``: rendered under the PLAY's key and as a live render — a
         # click meanwhile attaches (and streams it), the first play after is a
         # cache hit.  Kept alive, so a cancelled probe request can't fail a
@@ -6534,6 +6739,13 @@ def _native_build_lock(name: str) -> asyncio.Lock:
 # we cap at 8 to bound the worst case while leaving plenty of headroom
 # for the rare longer arrangement.
 _UADE_DEFAULT_TIMEOUT_S = 8 * 60
+# A uade render that has produced no audio at all this long after it started
+# is stopped: its player never starts (uade's Oktalyzer player on a module
+# cut short ran wild for the whole ``_UADE_DEFAULT_TIMEOUT_S`` — GitHub #49;
+# a render's first audio is normally there within a second).  A refusal
+# (``unplayable.RenderRefusal``, ``slow``): the same on the track's next play
+# marks it "can't play".
+_UADE_FIRST_SOUND_S = 20.0
 
 
 # Live (still-rendering) WAVs, keyed by conversion-cache key — uade's (PCM
@@ -7568,6 +7780,21 @@ async def _render_uade_file(path: Path, subsong: int = 0, with_vu: bool = True, 
                     pass
 
             err_task = asyncio.create_task(_drain_stderr())
+            no_sound: list = []
+
+            async def _first_sound_watch():
+                await asyncio.sleep(_UADE_FIRST_SOUND_S)
+                if lw.written <= 0 and proc.returncode is None:
+                    no_sound.append(True)
+                    try:
+                        proc.kill()             # (its whole group: forksafe)
+                    except ProcessLookupError:
+                        pass
+                    # (and its output read no further: a process it started
+                    # that the kill can't reach — the standard asyncio loop on
+                    # macOS starts no group — would hold the pipe open)
+                    forksafe.close_stdout(proc)
+            watch_task = asyncio.create_task(_first_sound_watch())
 
             async def _pump():
                 head = b""
@@ -7596,8 +7823,11 @@ async def _render_uade_file(path: Path, subsong: int = 0, with_vu: bool = True, 
                 await asyncio.wait_for(_pump(), timeout=_UADE_DEFAULT_TIMEOUT_S)
                 await asyncio.wait_for(proc.wait(), timeout=10)
             except asyncio.TimeoutError:
-                raise HTTPException(504, f"uade render timed out after {int(_UADE_DEFAULT_TIMEOUT_S)}s")
+                if not no_sound:            # (stopped for no sound: its refusal below)
+                    raise HTTPException(
+                        504, f"uade render timed out after {int(_UADE_DEFAULT_TIMEOUT_S)}s")
             finally:
+                watch_task.cancel()
                 try:
                     if proc.returncode is None:
                         try:
@@ -7612,6 +7842,17 @@ async def _render_uade_file(path: Path, subsong: int = 0, with_vu: bool = True, 
                 finally:
                     forksafe.close_stdout(proc)
             err = bytes(err_ring).decode("utf-8", "replace")
+            if no_sound:
+                log.info("uade123 produced no audio in %d s for %s — stopped: %s",
+                         int(_UADE_FIRST_SOUND_S), path.name, err.strip()[-300:])
+                companion = _uade_companion_failure(path)
+                if companion is not None:
+                    raise companion         # (a missing companion file: said, never a refusal)
+                raise _unplayable.RenderRefusal(
+                    502, f"The Amiga player didn't start playing this module (no sound "
+                         f"after {int(_UADE_FIRST_SOUND_S)} seconds).",
+                    renderer="uade123", why="never starts playing this file",
+                    diagnosed=False, slow=True)
             # (under a second of output from a player that crashed is no tune)
             tiny = 0 < lw.written < _UADE_BYTES_PER_SEC
             if proc.returncode != 0:
@@ -14069,6 +14310,8 @@ async def chip_family(ext: str, file_path: Path, uade_named: bool = False, track
     if (ext == ".psf" and not uade_named
             and not await asyncio.to_thread(_psf_has_magic, file_path)):
         uade_named = True              # Amiga SoundFactory, as in stream_track
+    if await asyncio.to_thread(okt_cut_route, ext, uade_named, file_path) is not None:
+        return None                    # (a cut Oktalyzer module: libopenmpt's, as in stream_track)
     if (ext in _PSF_STREAM_EXTS and not uade_named) or (
             ext == ".dsf" and await asyncio.to_thread(_dsf_is_dreamcast, file_path)):
         return "psf"
@@ -14213,6 +14456,11 @@ async def _do_prewarm_render(
         if (ext == ".psf" and not uade_named
                 and not await asyncio.to_thread(_psf_has_magic, file_path)):
             uade_named = True              # Amiga SoundFactory, as in stream_track
+        _cut = await asyncio.to_thread(okt_cut_route, ext, uade_named, file_path)
+        if _cut is not None:               # (a cut Oktalyzer module, as in stream_track)
+            if _cut.silent:
+                return                     # (nothing to play: its play answers 415)
+            ext, uade_named = ".okt", False
         bare = subsong is None
         if subsong is None:              # the file's default tune (probed once)
             track = await _bare_play_track(
@@ -14220,7 +14468,7 @@ async def _do_prewarm_render(
         subsong = tune_index(track_id, track, subsong)
         _unplayable.set_play(               # (as stream_track: core/unplayable.py)
             track_id, file_path, bare=bare or subsong == tune_index(track_id, track, None),
-            remote=is_remote_path(str(getattr(track, "path", "") or "")))
+            remote=is_remote_path(str(getattr(track, "path", "") or "")), prewarm=True)
         if c64:
             # Honour HVSC per-tune duration so the prewarm caches under the
             # same key the streaming path uses.
@@ -17675,6 +17923,11 @@ async def stream_endless(
             with contextlib.suppress(Exception):
                 _zip_unpin(zip_pin)
     try:
+        # (a cut Oktalyzer module: libopenmpt's, as in stream_track)
+        _cut = await _pb(okt_cut_route, ext, uade_named, path)
+        if _cut is not None:
+            await okt_cut_answer(track_id, _cut, path)      # (415 with nothing to play)
+            ext, uade_named = ".okt", False
         family = await _endless_family(ext, uade_named, path)
         if family is None:
             raise HTTPException(422, "This tune doesn't play endlessly.")
@@ -17912,6 +18165,16 @@ async def stream_track(
         if (ext == ".psf" and not _uade_named
                 and not await _pb(_psf_has_magic, path)):
             _uade_named = True
+        # An Oktalyzer module cut short: libopenmpt plays it (core/oktalyzer.py).
+        _okt_cut = await _pb(okt_cut_route, ext, _uade_named, path)
+        if _okt_cut is not None:
+            await okt_cut_answer(track_id, _okt_cut, path)  # (415 with nothing to play)
+            ext, _uade_named = ".okt", False
+        elif (ext == ".okt" and _oktalyzer.named(path.name)
+              and await okt_cut_clear(track_id, path)):
+            # (badged cut, but the file reads whole now: uade's again)
+            ext, _uade_named = Path(path.name).suffix.lower(), True
+            track = await get_track(track_id) or track
         # The tune: the one the request names (SID / SNDH map that wire with
         # the file's start song themselves; every other renderer below takes
         # it as the tune index), or for a bare play the file's default tune —

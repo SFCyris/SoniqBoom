@@ -136,6 +136,9 @@ async def stop_playback_work(*, task_wait: float = 1.0, term_wait: float = 1.5,
         t.cancel()
     if tasks:
         await asyncio.wait(tasks, timeout=task_wait)
+    # (a probe a thread runs with a timeout leads a session of its own: out
+    # of reach of a group signal — ended here, with what it started)
+    runs = forksafe.kill_runs()
     procs = [p for p in forksafe.live_processes() if getattr(p, "returncode", None) is None]
     pids = [p.pid for p in procs if isinstance(getattr(p, "pid", None), int)]
     below = await asyncio.to_thread(_descendants, pids) if pids else {}
@@ -158,7 +161,7 @@ async def stop_playback_work(*, task_wait: float = 1.0, term_wait: float = 1.5,
     if rest:
         await asyncio.wait(rest, timeout=0.5)
     files, nbytes = await asyncio.to_thread(render_tmp.clear_own)
-    res = {"tasks": len(tasks), "processes": len(procs) + len(below), "signalled": termed,
+    res = {"tasks": len(tasks), "processes": len(procs) + len(below), "runs": runs, "signalled": termed,
            "killed": killed, "still_running": len(left), "temp_files": files,
            "temp_bytes": nbytes, "ms": int((time.monotonic() - t0) * 1000)}
     log.info("Playback work stopped: %d task(s), %d renderer process(es) (%d SIGKILLed, "

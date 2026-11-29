@@ -976,14 +976,18 @@ docker compose -p soniqboom -f deploy/docker-compose.https.yml <span class="k">u
        click tries it once more. Track Info shows the reason, the player and its version, and when it was found,
        with no signal path and no Playback choice (unless a listener reported the track, so the report can be
        cleared). The mark is taken off when the player or SoniqBoom is updated, when
-       the file changes, and when the track plays after all. A failure that isn't about the file — a timeout, a
+       the file changes, and when the track plays after all. An Amiga module on which uade hasn't produced any audio 20 seconds
+       after it started is stopped then, and marked <b>can't play</b> when its next play does the same (once uade has
+       played some other track since SoniqBoom started). A failure that
+       isn't about the file — a timeout, a
        track you skipped while it was being prepared, a player that was stopped, a download cut short, a full disk
        — never marks a track, nor does a player that refuses one file after another (its marks are taken off
        until it plays a track again); a report a listener made stays on the track beside the mark.</p>
     <p>One badge per row shows the most
        serious problem — red <b>can't play</b> / <b>broken</b> / <b>corrupt</b> / <b>no tunes</b> (passed by; <b>no tunes</b> is an
        archive of an online collection with no tune in it, shown where a copy of it is still on screen), amber <b>glitched</b> /
-       <b>partial</b> (plays; an archived Sonix module some of whose instrument files are missing, which play as silence — one with none of them is <b>corrupt</b>) — in track
+       <b>partial</b> (plays; an archived Sonix module some of whose instrument files are missing, which play as silence — one with none of them is <b>corrupt</b> —
+       or an incomplete Oktalyzer module, played without the samples that aren't in the file — one with none of them is <b>corrupt</b>) — in track
        lists, search results, playlists, the queue, Track Info and on the phone.
        In the queue, rows that will be passed by are dimmed. Subsonic apps don't get tracks marked broken, tracks
        that can't be decoded or played or files whose default tune is short in random songs, similar songs
@@ -2248,15 +2252,16 @@ bash setup-admin.sh -user bob -disable                                 <span cla
        <strong>re-check</strong>, or create an admin account with the command above (<code>-role admin</code>). Creating an account starts a new account list: the
        accounts in the unreadable file are not brought back.</p>
     <h3>A scan reports files it didn't index</h3>
-    <p>A file whose metadata can't be read within about 90 seconds, or whose reading crashes the scanner's worker
-       process, is skipped and counted as a scan error, and the scan goes on with the next one. When five files
+    <p>A file whose metadata can't be read within about 90 seconds, whose reading crashes the scanner's worker
+       process, or whose player doesn't finish reading it in time (an Amiga module uade can't get the details of
+       within 20 seconds), is skipped and counted as a scan error, and the scan goes on with the next one. When five files
        inside the same archive time out in a row, the rest of that archive is skipped too. The automatic rescans
        (the folder watcher and the rescan after startup) try a skipped file again only after a wait that grows each
        time it is skipped — an hour, then four, then sixteen, up to a week; a file that has changed is tried at the
        next scan; each scan tries a limited number of them. If a network share stops answering during a scan, the scan shows <em>Waiting for … to answer</em> and
        waits up to about three minutes; if the share is still silent, the rest of that library folder is left for
        the next scan. Tracks already in your library stay. Once the files or the share are readable again, use the
-       folder's <strong>Re-Index</strong> button — it tries skipped files again without the wait.</p>
+       folder's <strong>Re-Index</strong> button — it tries skipped files again without the wait (a limited number each time).</p>
     <h3>A network share won't connect</h3>
     <p>In the admin panel's <strong>Music Folders → Network Share</strong> form, use <strong>Test</strong> before
        connecting — it reports the exact connection error. Check the host, share name / path and credentials, and that

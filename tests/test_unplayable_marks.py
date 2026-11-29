@@ -71,7 +71,11 @@ if what == "sleep":
 if what == "ioerr":
     sys.stderr.write("Can not play x: Input/output error\n")
     sys.exit(1)
-out.write(hdr)
+if what == "pause":                       # (audio at once, then a pause, then the rest)
+    out.write(hdr + bytes(44100 * 2))
+    out.flush()
+    time.sleep(1.5)
+out.write(hdr if what != "pause" else b"")
 buf = bytearray()
 for i in range(44100 * 2):
     v = int(12000 * math.sin(2 * math.pi * 440 * i / 44100))
@@ -855,3 +859,274 @@ async def test_a_progressive_sid_play_proves_sidplayfp_and_clears_its_mark(
         assert (await play(last)).status_code == 200            # it plays progressively …
         assert store.get_track(last).get("defect") is None      # … and its mark is gone
         assert last not in skip_rules.skip_ids(store)
+
+
+# ── a player that never starts (GitHub #49) ──────────────────────────────────
+
+@pytest.fixture
+def first_sound(monkeypatch):
+    """The render's first-sound wait, shortened (20 s in the server)."""
+    from soniqboom.api import stream
+    monkeypatch.setattr(stream, "_UADE_FIRST_SOUND_S", 0.5)
+
+
+async def test_a_render_that_never_starts_is_stopped_and_marked_by_the_next_play(
+        tmp_path, store, uade, first_sound):
+    """No audio within the first-sound wait: the render is stopped then (not
+    at the 8-minute limit), never re-run at once; the next play meeting the
+    same marks the track."""
+    import time
+    f = _module(tmp_path)
+    _track(store, f)
+    unplayable.rendered_ok("uade")              # (uade has played something this run)
+    uade.plan("sleep")
+    t0 = time.monotonic()
+    with pytest.raises(unplayable.RenderRefusal) as exc:
+        await _play("t1", f)
+    assert time.monotonic() - t0 < 10 and uade.runs() == 1      # (stopped; not re-run)
+    e = exc.value
+    assert not e.verified and e.slow and e.status_code == 502
+    assert e.why == "never starts playing this file"
+    assert store.get_track("t1").get("defect") is None          # (one play: not yet)
+    with pytest.raises(unplayable.RenderRefusal) as again:
+        await _play("t1", f)
+    assert again.value.verified and again.value.status_code == 422 and uade.runs() == 2
+    t = store.get_track("t1")
+    assert t["defect"] == "unplayable"
+    assert t["defect_detail"] == "The Amiga player (uade) never starts playing this file"
+    assert "t1" in skip_rules.skip_ids(store)
+
+
+async def test_a_play_that_renders_in_between_starts_over(tmp_path, store, uade, first_sound):
+    f = _module(tmp_path)
+    _track(store, f)
+    unplayable.rendered_ok("uade")
+    uade.plan("sleep", "ok", "sleep")
+    with pytest.raises(unplayable.RenderRefusal):
+        await _play("t1", f)
+    from soniqboom.core import conversion_cache as cc
+    path, hit = await _play("t1", f)
+    assert path.exists()
+    cc._meta.clear(); cc._lru.clear()               # (so the third play renders again)
+    with pytest.raises(unplayable.RenderRefusal) as exc:
+        await _play("t1", f)
+    assert not exc.value.verified and store.get_track("t1").get("defect") is None
+
+
+async def test_a_prewarm_is_neither_of_the_two_looks(tmp_path, store, uade, first_sound):
+    """A next-track prewarm and one play must not mark a track."""
+    from soniqboom.api import stream
+    from soniqboom.core.conversion_cache import get_or_render
+    f = _module(tmp_path)
+    _track(store, f)
+    unplayable.rendered_ok("uade")
+    uade.plan("sleep")
+    unplayable.set_play("t1", f, bare=True, remote=False, prewarm=True)
+    with pytest.raises(unplayable.RenderRefusal):
+        await get_or_render(track_id="t1", format_type="uade", subsong=0,
+                            render_fn=lambda: stream._render_uade(f, 0))
+    with pytest.raises(unplayable.RenderRefusal) as exc:
+        await _play("t1", f)
+    assert not exc.value.verified and store.get_track("t1").get("defect") is None
+    with pytest.raises(unplayable.RenderRefusal) as exc:       # (the second play: marked)
+        await _play("t1", f)
+    assert exc.value.verified
+
+
+async def test_another_refusal_in_between_starts_over(tmp_path, store, uade, first_sound):
+    f = _module(tmp_path)
+    _track(store, f)
+    unplayable.rendered_ok("uade")
+    uade.plan("sleep", "died", "died", "sleep")
+    with pytest.raises(unplayable.RenderRefusal):
+        await _play("t1", f)                                   # never starts
+    with pytest.raises(unplayable.RenderRefusal) as exc:
+        await _play("t1", f)                                   # score died (twice: marked)
+    assert exc.value.why == "stops on this file: score died"
+    unplayable.clear("t1", "test")
+    with pytest.raises(unplayable.RenderRefusal) as exc:
+        await _play("t1", f)                                   # never starts: the first look again
+    assert not exc.value.verified and store.get_track("t1").get("defect") is None
+
+
+async def test_a_stalled_module_missing_its_companion_is_said_not_refused(
+        tmp_path, store, uade, first_sound):
+    """A player that stalls on a module whose sample file is missing: the
+    missing file is named, never a refusal (core/unplayable.py)."""
+    f = _module(tmp_path, "mdat.chip_tune")
+    _track(store, f, format="TFMX")
+    unplayable.rendered_ok("uade")
+    uade.plan("sleep")
+    with pytest.raises(Exception) as exc:
+        await _play("t1", f)
+    assert not isinstance(exc.value, unplayable.RenderRefusal)
+    assert "smpl" in str(getattr(exc.value, "detail", exc.value)).lower()
+
+
+async def test_never_starts_marks_only_once_uade_has_played(tmp_path, store, uade, first_sound):
+    """The silent class: a uade that never starts on anything is broken,
+    not the files."""
+    f = _module(tmp_path)
+    _track(store, f)
+    uade.plan("sleep")
+    for _ in range(2):
+        with pytest.raises(unplayable.RenderRefusal) as exc:
+            await _play("t1", f)
+        assert not exc.value.verified
+    assert store.get_track("t1").get("defect") is None
+
+
+async def test_a_render_that_pauses_after_its_first_audio_is_not_stopped(
+        tmp_path, store, uade, monkeypatch):
+    """The wait is for the first audio: a render that has produced some is
+    never stopped by it, however long it pauses after."""
+    from soniqboom.api import stream
+    monkeypatch.setattr(stream, "_UADE_FIRST_SOUND_S", 1.0)
+    f = _module(tmp_path)
+    _track(store, f)
+    uade.plan("pause")
+    path, hit = await _play("t1", f)
+    assert path.exists() and path.stat().st_size >= 44 + 44100 * 2 + 44100 * 2 * 4
+
+
+def _cut_oktalyzer() -> bytes:
+    """An Oktalyzer module (two square-wave samples, one pattern) cut short:
+    its second sample gone, its first part-way — as the copies in GitHub #49.
+    uade's Oktalyzer player never starts on it; whole, it plays."""
+    def chunk(cid, body):
+        return cid + struct.pack(">I", len(body)) + body
+    samp = bytearray()
+    for i in range(36):
+        samp += ((b"synth%d" % i).ljust(20, b"\0") + struct.pack(">IHHBBH", 4096, 0, 0, 0, 64, 1)
+                 if i < 2 else bytes(32))
+    rows, ch = 64, 4
+    pat = bytearray(struct.pack(">H", rows) + bytes(rows * ch * 4))
+    for r in range(0, rows, 8):
+        o = 2 + r * ch * 4
+        pat[o:o + 8] = bytes([13 + (r // 8) % 12, 0, 0, 0, 1 + (r // 8) % 12, 1, 0, 0])
+    wave = bytes(60 if (i // 16) % 2 else 196 for i in range(4096))
+    whole = (b"OKTASONG" + chunk(b"CMOD", bytes(8)) + chunk(b"SAMP", bytes(samp))
+             + chunk(b"SPEE", struct.pack(">H", 6)) + chunk(b"SLEN", struct.pack(">H", 1))
+             + chunk(b"PLEN", struct.pack(">H", 1)) + chunk(b"PATT", bytes(128))
+             + chunk(b"PBOD", bytes(pat)) + chunk(b"SBOD", wave) + chunk(b"SBOD", wave))
+    return whole[:len(whole) - 4096 - 2000]
+
+
+def _cwd(pid: int) -> str:
+    """Process ``pid``'s working folder ("" when it can't be read)."""
+    import subprocess
+    if sys.platform.startswith("linux"):
+        try:
+            return os.readlink(f"/proc/{pid}/cwd")
+        except OSError:
+            return ""
+    try:
+        out = subprocess.run(["lsof", "-a", "-p", str(pid), "-d", "cwd", "-Fn"],
+                             capture_output=True, text=True, timeout=10).stdout
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    return next((ln[1:] for ln in out.splitlines() if ln.startswith("n")), "")
+
+
+def _uadecores(folder) -> set:
+    """The running uadecore processes working in ``folder`` — the one a
+    render of a module there started (uade runs in the module's folder,
+    ``stream._uade_cwd``): never another test's, nor a server's."""
+    from soniqboom.core import procinfo
+    table = procinfo.process_table()
+    assert os.getpid() in table                         # (the listing works)
+    want = os.path.realpath(str(folder))
+    return {pid for pid, (_pp, st, cmd) in table.items()
+            if os.path.basename(cmd.split(" ", 1)[0]) == "uadecore" and not st.startswith("Z")
+            and os.path.realpath(_cwd(pid) or "/nonexistent") == want}
+
+
+def test_a_process_is_told_by_its_working_folder(tmp_path):
+    """What ``_uadecores`` counts on (else its "none left" proves nothing)."""
+    import subprocess
+    p = subprocess.Popen(["sleep", "30"], cwd=tmp_path)
+    try:
+        import time
+        for _ in range(50):
+            if os.path.realpath(_cwd(p.pid) or "/x") == os.path.realpath(str(tmp_path)):
+                break
+            time.sleep(0.1)
+        assert os.path.realpath(_cwd(p.pid)) == os.path.realpath(str(tmp_path))
+    finally:
+        p.kill()
+        p.wait()
+
+
+async def test_a_play_joining_a_prewarm_s_stopped_render_is_a_look(tmp_path, store, uade,
+                                                                   first_sound):
+    """Through the cache's waiter path: a play that waits for a prewarm's
+    render that never starts takes it as its look — its next play marks."""
+    from soniqboom.api import stream
+    from soniqboom.core.conversion_cache import get_or_render
+    f = _module(tmp_path)
+    _track(store, f)
+    unplayable.rendered_ok("uade")
+    uade.plan("sleep")
+
+    async def prewarm():
+        unplayable.set_play("t1", f, bare=True, remote=False, prewarm=True)
+        return await get_or_render(track_id="t1", format_type="uade", subsong=0,
+                                   render_fn=lambda: stream._render_uade(f, 0))
+    pre = asyncio.ensure_future(prewarm())
+    for _ in range(200):
+        if uade.runs():
+            break
+        await asyncio.sleep(0.02)
+    with pytest.raises(unplayable.RenderRefusal) as joined:
+        await _play("t1", f)                       # (waits on the prewarm's render)
+    with pytest.raises(unplayable.RenderRefusal):
+        await pre
+    assert uade.runs() == 1 and not joined.value.verified
+    assert joined.value.why == "never starts playing this file"
+    with pytest.raises(unplayable.RenderRefusal) as again:
+        await _play("t1", f)                       # (its next play: the second look)
+    assert again.value.verified and uade.runs() == 2
+
+
+@pytest.mark.skipif(not shutil.which("uade123"), reason="needs uade123")
+def test_the_real_uade_on_a_cut_oktalyzer_module_is_stopped(tmp_path, store, monkeypatch):
+    """The issue's case with the real uade (were the module not routed to
+    libopenmpt — core/oktalyzer.py): stopped after the first-sound wait
+    instead of running for 8 minutes — on the server's loop (uvloop) with
+    its uadecore, which leads no group of its own on macOS' standard loop
+    (forksafe), where the render still ends."""
+    from soniqboom.api import stream
+    from soniqboom.config import settings
+    monkeypatch.setattr(settings, "uade123_path", shutil.which("uade123"))
+    monkeypatch.setattr(stream, "_UADE_FIRST_SOUND_S", 3.0)
+    f = _module(tmp_path, "cut.okta", _cut_oktalyzer())
+    for loop in ("uvloop", "asyncio"):               # (one after the other)
+        try:
+            _real_uade_cut(f, loop)
+        finally:
+            for pid in _uadecores(f.parent):         # (only ours: by its folder)
+                os.kill(pid, 9)
+
+
+def _real_uade_cut(f, loop) -> None:
+    import time
+    from soniqboom.api import stream
+
+    async def go():
+        t0 = time.monotonic()
+        with pytest.raises(unplayable.RenderRefusal) as exc:
+            await asyncio.wait_for(stream._render_uade(f, 0), 30)
+        return exc.value, time.monotonic() - t0
+    if loop == "uvloop":
+        import uvloop
+        exc, took = uvloop.run(go())
+    else:
+        exc, took = asyncio.run(go())
+    print(f"{loop}: refused after {took:.1f} s")
+    # (macOS' standard loop: its uadecore, out of reach, holds uade123's
+    # stderr pipe — the process wait and the stderr drain time out first)
+    assert exc.slow and exc.why == "never starts playing this file"
+    assert took < (15 if loop == "uvloop" or sys.platform != "darwin" else 25)
+    time.sleep(0.5)
+    if loop == "uvloop" or sys.platform != "darwin":
+        assert not _uadecores(f.parent), "its uadecore still runs"

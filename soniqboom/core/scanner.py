@@ -385,7 +385,8 @@ def _ours(pid) -> bool:
 
 def _kill_worker(proc) -> None:
     """Kill one worker — with its process group (``_worker_init``) when it
-    is verifiably ours and leads it, so what it started dies too."""
+    is verifiably ours and leads it, and every process below it with the
+    group each leads (``forksafe.kill_tree``), so what it started dies too."""
     import signal
     pid = getattr(proc, "pid", None)
     if sys.platform == "darwin":
@@ -396,10 +397,18 @@ def _kill_worker(proc) -> None:
         except Exception:                                   # noqa: BLE001
             ours = False
     if ours and isinstance(pid, int) and pid > 0 and hasattr(os, "killpg"):
+        # With everything below it: a decoder a probe runs with a timeout
+        # (``forksafe.run``: uade123 -g …) leads a session of its own, out
+        # of the worker's group — killing the group alone left it (and its
+        # uadecore) running, its timeout gone with the worker (GitHub #49).
+        from soniqboom.core import forksafe
         try:
-            if os.getpgid(pid) == pid:
-                os.killpg(pid, signal.SIGKILL)
+            leads = os.getpgid(pid) == pid
         except OSError:
+            leads = False
+        try:
+            forksafe.kill_tree(pid, group=leads)
+        except Exception:                                   # noqa: BLE001
             pass
     try:
         proc.kill()
@@ -4596,6 +4605,17 @@ _GIVEUP_MAX_S = 7 * 86400.0       # … growing ×4 per give-up in a row, up to 
 _GIVEUP_MAX = 2000                # records kept per root (the most recent)
 _GIVEUP_RETRY_CRASHES = 200       # given-up files tried again per root and scan: crashes …
 _GIVEUP_RETRY_HANGS = 20          # … and hangs (each may cost ~2 × _EXTRACT_STUCK_S)
+_GIVEUP_RETRY_TIMEOUTS = 20       # … and files whose probe timed out (each ~20 s)
+# A file's error text (``_extract_one``: "<exception type>: <message>") when a
+# probe of it ran out of time (``metadata.ProbeTimedOut``) — not when the
+# file is merely bad, nor when the share timed out (``_is_source_error``).
+_TIMED_OUT_PREFIXES = ("ProbeTimedOut:",)
+
+
+def _probe_timed_out(result) -> bool:
+    """Is ``result`` (a file's extraction result) the error of a probe that
+    ran out of time?"""
+    return isinstance(result, str) and result.startswith(_TIMED_OUT_PREFIXES)
 
 
 async def _in_daemon_thread(fn, *args, timeout: float):
@@ -4671,8 +4691,11 @@ def _giveup_wait(n) -> float:
 class _GiveUps:
     """What an earlier scan of one root gave up: files that crashed or hung
     their worker ALONE (kind "crash" / "hang" — a hang only while the
-    source answered) and archives whose other members were skipped after
-    ``_MAX_ARCHIVE_HANGS`` hangs ("skip").  An automatic scan (light or
+    source answered), files a probe ran out of time on ("timeout":
+    ``_probe_timed_out``, e.g. ``uade123 -g`` on a tune it never finishes —
+    20 s every scan otherwise, GitHub #49; recorded only while the source
+    answers) and archives whose other members
+    were skipped after ``_MAX_ARCHIVE_HANGS`` hangs ("skip").  An automatic scan (light or
     watcher-scoped) tries them again only after a growing wait
     (``_giveup_wait``: ``_GIVEUP_BASE_S`` × 4 per give-up in a row, at most
     ``_GIVEUP_MAX_S``) — a file that crashes for good no longer costs a new
@@ -4681,8 +4704,9 @@ class _GiveUps:
     that crashed runs ALONE first (a suspect, ``_PoolRunner``: a repeat
     crash costs one pool, not its batch), one that hung runs alone after
     the rest of the root, and a skipped archive's members after the rest of
-    the root in the normal stream; at most ``_GIVEUP_RETRY_CRASHES`` /
-    ``_GIVEUP_RETRY_HANGS`` a scan.  Persisted per root in the store's
+    the root in the normal stream, as does a file that timed out; at most
+    ``_GIVEUP_RETRY_CRASHES`` / ``_GIVEUP_RETRY_HANGS`` /
+    ``_GIVEUP_RETRY_TIMEOUTS`` a scan.  Persisted per root in the store's
     config (``_GIVEUP_KEY``; dropped with the root, ``forget_root``); a
     record goes once its file settles (indexed, or an error that no longer
     takes its worker down) or is found unchanged since it was indexed."""
@@ -5505,9 +5529,10 @@ async def _run_scan_body(directories, on_progress, scope, light, pools: list,
         # Files an earlier scan gave up (``_GiveUps``): an automatic scan
         # leaves the ones still waiting out.  Of the others, files that
         # crashed their worker run alone first (cheap), members of an archive
-        # skipped after hangs go after the rest of the root, and files that
-        # hung alone run alone last — at most ``_GIVEUP_RETRY_CRASHES`` /
-        # ``_GIVEUP_RETRY_HANGS`` a scan (the rest wait for the next), so
+        # skipped after hangs and files a probe timed out on go after the
+        # rest of the root, and files that hung alone run alone last — at
+        # most ``_GIVEUP_RETRY_CRASHES`` / ``_GIVEUP_RETRY_HANGS`` /
+        # ``_GIVEUP_RETRY_TIMEOUTS`` a scan (the rest wait for the next), so
         # retries never hold new music up.
         gu = _giveups.get(scan_root) or _GiveUps(scan_root, {})
         first: list[Path] = []          # crash records: alone, before everything
@@ -5528,6 +5553,7 @@ async def _run_scan_body(directories, on_progress, scope, light, pools: list,
                 last: list = []
                 tail: list = []
                 held: list = []
+                timeouts = 0
                 for p in fl:
                     s = str(p)
                     rec = gu.records.get(s)
@@ -5535,6 +5561,12 @@ async def _run_scan_body(directories, on_progress, scope, light, pools: list,
                         held.append(p)
                     elif rec is not None and rec[2] == "hang":
                         (last if len(last) < _GIVEUP_RETRY_HANGS else held).append(p)
+                    elif rec is not None and rec[2] == "timeout":
+                        if s in gu.void:        # (changed: tried at once, uncounted)
+                            tail.append(p)
+                        else:
+                            timeouts += 1
+                            (tail if timeouts <= _GIVEUP_RETRY_TIMEOUTS else held).append(p)
                     elif rec is not None:
                         (first if len(first) < _GIVEUP_RETRY_CRASHES else held).append(p)
                     elif retry and "::" in s and _in_archives(s, retry):
@@ -5546,8 +5578,9 @@ async def _run_scan_body(directories, on_progress, scope, light, pools: list,
                 _split() if len(files_to_scan) < 20_000 else await asyncio.to_thread(_split))
             if _held:
                 kept = sum(1 for p in _held if track_ids_for_files.get(p) in existing_ids)
-                log.info("%d file(s) of %s that crashed or hung their worker in an earlier "
-                         "scan are not tried again yet (Re-Index tries them sooner)",
+                log.info("%d file(s) of %s that crashed or hung their worker, or took too "
+                         "long to read, in an earlier scan are not tried again yet "
+                         "(Re-Index tries them sooner)",
                          len(_held), scan_root)
                 _progress.processed += len(_held)
                 if on_progress:
@@ -5658,6 +5691,7 @@ async def _run_scan_body(directories, on_progress, scope, light, pools: list,
         source_errors = 0               # files in a row that failed with a source error
         last_ok: Path | None = None     # a file of this root read fine (probed when one hangs)
         hang_run: list[str] = []        # members of one file on disk in a row that hung alone (nothing extracted since)
+        timed_out: list = []            # files a probe ran out of time on (``_probe_timed_out``)
         skipped_archives: dict[str, int] = {}   # archive whose other members are skipped → how many
 
         async def _tick() -> None:
@@ -5690,6 +5724,8 @@ async def _run_scan_body(directories, on_progress, scope, light, pools: list,
             elif isinstance(result, str):
                 log.error("Metadata error %s: %s", path, result)
                 _progress.errors += 1
+                if _probe_timed_out(result):
+                    timed_out.append(path)          # (recorded at the end: while the source answers)
             else:
                 try:
                     row = _scan_row(result, hash_map[_parent_dir(path)], hash_map[scan_root])
@@ -5705,7 +5741,7 @@ async def _run_scan_body(directories, on_progress, scope, light, pools: list,
                         await _flush_buffer()
                 else:
                     _progress.errors += 1
-            if gu.records:
+            if gu.records and not _probe_timed_out(result):
                 gu.settle(str(path))            # (an error too: its worker lived)
             _progress.processed    += 1
             _progress.current_file  = path.name
@@ -5935,6 +5971,18 @@ async def _run_scan_body(directories, on_progress, scope, light, pools: list,
         for box, n in skipped_archives.items():
             log.error("Extraction hung on %d members of %s in a row — its other %d member(s) "
                       "were skipped, not indexed (Re-Index to retry)", _MAX_ARCHIVE_HANGS, box, n)
+
+        # Files a probe ran out of time on are remembered (``_GiveUps`` kind
+        # "timeout") only while the source answers — a share that was slow
+        # to read must not hide good files from the automatic scans.
+        if timed_out and not stalled:
+            if await asyncio.to_thread(_source_answers, timed_out[0], listing=scan_root,
+                                       fresh=timed_out[-1]):
+                for _p in timed_out:
+                    gu.give_up(str(_p), "timeout")
+            else:
+                log.warning("%s didn't answer after %d file(s) took too long to read: "
+                            "they are read again at the next scan", scan_root, len(timed_out))
 
         # Flush any remaining tracks for this root
         await _flush_buffer()

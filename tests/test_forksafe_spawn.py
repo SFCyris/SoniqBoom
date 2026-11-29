@@ -332,7 +332,7 @@ def test_the_fork_options_are_known():
 
 
 @pytest.mark.parametrize("platform", ["linux", "freebsd14"])
-async def test_elsewhere_than_macos_the_start_is_unchanged(monkeypatch, platform):
+async def test_elsewhere_than_macos_the_start_only_gains_a_session(monkeypatch, platform):
     seen = []
 
     async def fake_exec(program, *args, **kw):
@@ -345,7 +345,9 @@ async def test_elsewhere_than_macos_the_start_is_unchanged(monkeypatch, platform
     await forksafe.spawn("ffmpeg", "-i", "x", stdout=-1, cwd="/tmp")
     (program, args, kw), = seen
     pre = kw.pop("preexec_fn", None)
-    assert (program, args, kw) == ("ffmpeg", ("-i", "x"), {"stdout": -1, "cwd": "/tmp"})
+    # (a session of its own: its kill ends what it started too — GitHub #49)
+    assert (program, args, kw) == ("ffmpeg", ("-i", "x"),
+                                   {"stdout": -1, "cwd": "/tmp", "start_new_session": True})
     if platform == "linux":
         # The child asks to be SIGKILLed when the server dies (PR_SET_PDEATHSIG).
         assert callable(pre)

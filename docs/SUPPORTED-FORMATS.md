@@ -130,7 +130,7 @@ an MT-32 is preferred (control ROM 1.07, 1.06, 1.05, 1.04, then the 2.x revision
 | Impulse Tracker | `.it` | libopenmpt |
 | OpenMPT MPTM | `.mptm` | libopenmpt |
 | OctaMED (MMD0–MMD3) | `.med`, `.oct`, `.md0`, `.md1`, `.md2`, `.md3`, `.mmd3`, `.omed`, `.ocss` | libopenmpt (MED 2–4: ZXTune) |
-| Oktalyzer | `.okt` | libopenmpt |
+| Oktalyzer | `.okt` (also an incomplete `okta` module — UADE never starts playing one) | libopenmpt |
 | SoundFX 1 / 2 | `.sfx`, `.sfx2` | libopenmpt |
 | DigiBooster Pro | `.dbm` | libopenmpt |
 | Face The Music | `.ftm` (with its samples) | libopenmpt 0.8 or newer |
@@ -541,6 +541,7 @@ depends on the installed AdPlug's version (AdPlug 2.4 reads them all):
 | `.dmf` | DefleMask: Furnace · X-Tracker, DSMI Compact and Software Visions: libopenmpt |
 | `.dtm`, `.psm`, `.xmf` | Digital Tracker, Epic MegaGames MASI, Astroidea XMF: libopenmpt · DeFy AdLib Tracker: AdPlug · ZX Spectrum Pro Sound Maker: ZXTune · Extensible Music Format: not played |
 | `.med` | OctaMED (MMD0–MMD3): libopenmpt · MED 2–4: ZXTune |
+| `okta` | Oktalyzer: UADE · an incomplete one (a pattern or a sample its headers list has no chunk — cut short, or left out): libopenmpt, the missing parts silent (badge **partial**; none of its sample data there: **corrupt**, not played) |
 
 ## Archives and disk images
 

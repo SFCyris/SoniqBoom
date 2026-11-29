@@ -2337,7 +2337,7 @@ def recent_refusal(track_id: str, subsong: int | None = None) -> "BaseException 
         hit = _recent_failures.get(k)
         if hit is None or now - hit[0] >= _FAILURE_TTL_S:
             _recent_refusals.pop(k, None)
-        elif key_matches(k, track_id, subsong):
+        elif key_matches(k, track_id, subsong) and getattr(exc, "verified", False):
             return exc
     return None
 
@@ -2421,7 +2421,9 @@ def _note_failure_from(cache_key: str, exc: BaseException) -> None:
     client that left, a retired prewarm) is not a failure."""
     if isinstance(exc, asyncio.CancelledError):
         return
-    if getattr(exc, "verified", False):
+    if getattr(exc, "verified", False) or getattr(exc, "slow", False):
+        # (a ``slow`` one too: what a play that waited for it answers —
+        # ``unplayable.joined``; /render-status names only verified ones)
         _recent_refusals[cache_key] = exc
         _recent_refusals.move_to_end(cache_key)
         while len(_recent_refusals) > _FAILURE_MAX:
@@ -2545,11 +2547,9 @@ async def _get_or_render_slow(key: str, format_type: str, render_fn,
             refused = _recent_refusals.get(key)
             if refused is not None:
                 # Its renderer refused the file twice: the same answer the
-                # request that rendered it got.
-                raise _unplayable.RenderRefusal(
-                    refused.status_code, refused.detail, renderer=refused.renderer,
-                    why=refused.why, diagnosed=refused.diagnosed,
-                    headers=dict(refused.headers or {}), verified=True)
+                # request that rendered it got — or, a prewarm's render that
+                # never started, this play's look (``unplayable.joined``).
+                await _unplayable.joined(refused, format_type)
             raise HTTPException(
                 502, "Cache fill failed in a concurrent render — try again",
             )

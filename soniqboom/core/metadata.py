@@ -443,6 +443,7 @@ FORMAT_NAMES.update({**GAME_MIDI_FORMATS, **MIDI_VARIANT_FORMATS, ".fur": "Furna
 # sidplayfp, .ahx/.hvl keep their dedicated routes.  No conf → empty set →
 # everything degrades to exactly the pre-UADE behaviour.
 from soniqboom.core import uade_formats as _uade
+from soniqboom.core import oktalyzer as _oktalyzer
 
 def _register_uade_suffixes() -> set[str]:
     # Function scope (not module-level loop vars): with no eagleplayer.conf
@@ -3207,12 +3208,14 @@ def title_from_filename(name: str) -> str:
     return stem
 
 
-def _extract_tracker(path: Path, track_id: str) -> dict:
+def _extract_tracker(path: Path, track_id: str, *, as_ext: "str | None" = None) -> dict:
     """Extract tracker module metadata by parsing binary headers.
 
     Falls back gracefully if headers are malformed — uses filename as title.
+    ``as_ext``: the extension to read it as (a cut Oktalyzer module named
+    ``.okta`` is read as ``.okt`` — ``extract``).
     """
-    ext = path.suffix.lower()
+    ext = as_ext or path.suffix.lower()
     title = ""
     fmt = FORMAT_NAMES.get(ext, ext.lstrip(".").upper())
     instruments: list[str] = []
@@ -3747,7 +3750,9 @@ def uade_get_info(path: Path) -> dict:
             timeout=_UADE123_INFO_TIMEOUT_S,
         )
     except (_sp.TimeoutExpired, OSError) as exc:
-        return {"_ok": False, "_error": str(exc)}
+        # (``_timed_out``: a tune uade never finishes reading — extract
+        # raises ProbeTimedOut, which the scan remembers)
+        return {"_ok": False, "_error": str(exc), "_timed_out": isinstance(exc, _sp.TimeoutExpired)}
     finally:
         if unpacked is not None:
             _shutil.rmtree(unpacked.parent, ignore_errors=True)
@@ -4790,6 +4795,17 @@ _SUNVOX_MAX_S = 1800                # the longest SunVox project rendered (then 
 # The start of a song saved in the Fred Editor's own format (not its compiled
 # replay modules, which uade plays): not indexed (``extract``).
 FRED_EDITOR_MAGIC = b"Fred Editor "
+
+
+class ProbeTimedOut(ValueError):
+    """Reading a file's details took a player longer than its time limit
+    (``uade123 -g`` on a tune it never finishes, GitHub #49) and the file
+    isn't indexed otherwise (a lone module whose name classifies is indexed
+    from its name, as before; one with its companion files beside it, or
+    one whose name doesn't classify, raises this).  The scan counts it as an
+    error and remembers the file (``scanner._GiveUps``, kind "timeout"):
+    an automatic scan doesn't read it again until it changed or a growing
+    wait passed; a Re-Index does."""
 
 
 class NotPlayableHere(ValueError):
@@ -6377,6 +6393,16 @@ def _extract(
         if _psf_magic != b"PSF":
             _is_uade = True
             _owned_prefix = False
+    _okt_cut = None
+    if _is_uade and _read_head(path, len(_oktalyzer.MAGIC)) == _oktalyzer.MAGIC:
+        # An Oktalyzer module cut short (core/oktalyzer.py, GitHub #49):
+        # uade's player never starts on one (its -g probe and a render run
+        # until killed) — libopenmpt reads and plays it, the missing parts
+        # silent (``stream._render_ident`` routes it there too).
+        _okt_cut = _oktalyzer.file_damage(path)
+        if _okt_cut is not None:
+            _is_uade = False
+            _uade_cls = None
     if _is_uade:
         # Cheap binary sniff first (QA M1): Amiga modules are binary; a file
         # whose head is pure printable text (README.md next to the music,
@@ -6431,6 +6457,14 @@ def _extract(
                 if not any(s.lower() in _here for s in _sibs):
                     _lenient = True
             if not _lenient:
+                # (a probe that ran out of time — uade123 never finishes
+                # reading the tune, GitHub #49 — says so: the scan doesn't
+                # read it again each time.  A lone one is indexed leniently
+                # above, as before, and never re-read.)
+                if _uade_probe.get("_timed_out"):
+                    raise ProbeTimedOut(
+                        f"uade123 didn't finish reading {path.name} in "
+                        f"{_UADE123_INFO_TIMEOUT_S} s")
                 raise ValueError(
                     f"uade123 rejected {path.name}: unknown/corrupt Amiga "
                     f"module or missing companion sample file"
@@ -6480,6 +6514,12 @@ def _extract(
             d = _extract_xmp(path, track_id, _xmp_inf)
         elif _c64mus_raw is not None:
             d = _extract_c64_sidplayer(path, track_id, _c64mus_raw)
+        elif _okt_cut is not None:
+            # (libopenmpt's metadata; badged: ``corrupt`` — the play answers
+            # 415 — when none of its sample data is in it, else ``partial``)
+            d = _extract_tracker(path, track_id, as_ext=".okt")
+            d["defect"] = "corrupt" if _okt_cut.silent else "partial"
+            d["defect_detail"] = _okt_cut.detail()
         elif _uade_probe is not None:
             d = _extract_uade(path, track_id, _uade_probe)
         elif ext in _SID_EXTS:
