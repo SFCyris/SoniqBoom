@@ -21,6 +21,7 @@ from soniqboom.core.data import (
     list_hash_lookups, list_scan_dirs, path_hash, resolve_hash,
     scan_dir_key, upsert_scan_dir,
 )
+from soniqboom.core import access as _access
 from soniqboom.core.scanner import get_progress, start_scan
 from soniqboom.core.store import get_store
 from soniqboom.api.users import optional_listener_uid, require_admin
@@ -43,18 +44,105 @@ def _verify_ws_session(ws: WebSocket) -> bool:
     immediately stops receiving scan-progress events.  Pre-bootstrap
     installs (no users registered yet) keep the anonymous-open behaviour.
     """
+    return _ws_session_user(ws)[0]
+
+
+def _ws_session_user(ws: WebSocket) -> tuple[bool, object]:
+    """``(still valid, its account or None)`` — ``_verify_ws_session`` plus
+    the account, whose library access (``core/access.py``) decides what an
+    event may tell it."""
     try:
         from soniqboom.core.users import get_user_store
         store = get_user_store()
     except Exception:
-        return True
+        return True, None
     if not store.has_any():
-        return True
+        return True, None
     cookie = ws.cookies.get("sb_session") if hasattr(ws, "cookies") else None
     if not cookie:
-        return False
+        return False, None
     user = store.lookup_session(cookie)
-    return user is not None and user.enabled
+    return (user is not None and user.enabled), user
+
+
+# Events naming one track (by the key holding its id) and events naming a
+# scan root / catalogue root: an account that doesn't see the whole library
+# gets them only for what it sees (``_event_for``).
+_TRACK_EVENTS = {"track_updated": "id", "art_ready": "track_id",
+                 "transcode_progress": "track_id"}
+_ROOT_EVENTS = {"catalogue_changed": "root", "catalogue_folder_changed": "root",
+                "catalogue_tracks_left": "root", "remote_new_tracks": "scan_root"}
+
+
+def _scan_frame_for(d: dict, acc, store=None) -> dict:
+    """A scan progress frame without the paths an account doesn't see (the
+    file being read, the folders scanned and queued, the last plan's root).
+    The counts stay: they say how far a scan is, not what it found."""
+    ok = lambda p: isinstance(p, str) and acc.overlaps(p, store)    # noqa: E731
+    out = dict(d)
+    # The counts of a scan that reads a folder the account doesn't see (or
+    # none it names) say how big that folder is: left out (0) — the page
+    # still shows that a scan runs.
+    dirs = [p for p in (out.get("current_dirs") or []) if isinstance(p, str)]
+    if not dirs or not all(ok(p) for p in dirs):
+        for k in ("total", "processed", "errors", "pct"):
+            if k in out:
+                out[k] = 0
+    if "current_file" in out and not ok(out.get("current_file")):
+        out["current_file"] = ""
+    for k in ("last_dirs", "current_dirs"):
+        if isinstance(out.get(k), list):
+            out[k] = [p for p in out[k] if ok(p)]
+    if isinstance(out.get("queued"), list):
+        out["queued"] = [q for q in ([p for p in grp if ok(p)] for grp in out["queued"]
+                                     if isinstance(grp, list)) if q]
+    plan = out.get("last_plan")
+    if isinstance(plan, dict) and plan and not ok(plan.get("scan_root")):
+        out["last_plan"] = {}
+    return out
+
+
+def _event_for(data: dict, acc, store=None) -> "dict | None":
+    """``data`` as an account with library access ``acc`` may receive it —
+    None: not at all.  ``acc`` None (sees everything): ``data`` itself."""
+    if acc is None:
+        return data
+    ev = data.get("event")
+    key = _TRACK_EVENTS.get(ev)
+    if key is not None:
+        return data if acc.allows_id(data.get(key), store) else None
+    key = _ROOT_EVENTS.get(ev)
+    if key is not None:
+        root = data.get(key) or ""
+        if not root:
+            return data                     # (the whole library: everyone re-reads)
+        return data if acc.overlaps(root, store) else None
+    if ev == "scan_progress":
+        return _scan_frame_for(data, acc, store)
+    if ev == "repair_progress":
+        return None                         # (an admin's repair run: file paths)
+    if ev == "availability_changed":
+        from soniqboom.core import availability
+        with _access.bound(acc):
+            tok = availability.token(store)
+        return {**data, "token": tok}
+    return data
+
+
+async def reconnect_user(user_id: str) -> int:
+    """Close the open library WebSockets of one account with 1012 (the
+    page reconnects at once and re-reads its lists when the connect
+    snapshot's ``lib_gen`` moved) — after an admin changed what the account
+    sees.  Returns the sockets closed."""
+    targets = [ws for ws, uid in list(_ws_user_id.items()) if uid == user_id]
+
+    async def _close(ws):
+        try:
+            await asyncio.wait_for(ws.close(code=1012), timeout=1.0)
+        except Exception:
+            pass
+    await asyncio.gather(*(_close(ws) for ws in targets), return_exceptions=True)
+    return len(targets)
 
 
 async def _broadcast(data: dict) -> None:
@@ -74,16 +162,29 @@ async def _broadcast(data: dict) -> None:
     if not _ws_clients:
         return
     data = _with_lib_gen(data)
+    store = get_store()
 
     async def _send(ws):
         try:
-            if not _verify_ws_session(ws):
+            ok, user = _ws_session_user(ws)
+            if not ok:
                 try:
                     await asyncio.wait_for(ws.close(code=4401), timeout=1.0)
                 except Exception:
                     pass
                 return ws
-            await asyncio.wait_for(ws.send_json(data), timeout=2.0)
+            acc = _access.for_user(user)
+            out = data
+            if acc is not None:
+                # (an account that doesn't see the whole library: only what
+                # it sees, and its own ``lib_gen``)
+                out = _event_for(data, acc, store)
+                if out is None:
+                    return None
+                if "lib_gen" in out:
+                    with _access.bound(acc):
+                        out = {**out, "lib_gen": library_generation()}
+            await asyncio.wait_for(ws.send_json(out), timeout=2.0)
             return None
         except Exception:
             return ws
@@ -109,15 +210,25 @@ async def send_to_user(user_id: str, data: dict) -> int:
         return 0
     targets = [ws for ws, uid in list(_ws_user_id.items()) if uid == user_id]
 
+    store = get_store()
+
     async def _send(ws):
         try:
-            if not _verify_ws_session(ws):
+            ok, user = _ws_session_user(ws)
+            if not ok:
                 try:
                     await asyncio.wait_for(ws.close(code=4401), timeout=1.0)
                 except Exception:
                     pass
                 return ws
-            await asyncio.wait_for(ws.send_json(data), timeout=2.0)
+            acc = _access.for_user(user)
+            out = _event_for(data, acc, store)
+            if out is None:
+                return None
+            if acc is not None and "lib_gen" in out:
+                with _access.bound(acc):
+                    out = {**out, "lib_gen": library_generation()}
+            await asyncio.wait_for(ws.send_json(out), timeout=2.0)
             return None
         except Exception:
             return ws
@@ -128,6 +239,33 @@ async def send_to_user(user_id: str, data: dict) -> int:
         for ws in dead:
             _ws_user_id.pop(ws, None)
     return sum(1 for r in results if r is None)
+
+
+def _ws_is_admin(ws) -> bool:
+    """Is the account behind ``ws`` an enabled admin (now)?"""
+    try:
+        from soniqboom.core.users import get_user_store
+        cookie = ws.cookies.get("sb_session") if hasattr(ws, "cookies") else None
+        user = get_user_store().lookup_session(cookie) if cookie else None
+    except Exception:                                   # noqa: BLE001
+        return False
+    return user is not None and user.enabled and user.role == "admin"
+
+
+async def broadcast_admins(data: dict) -> int:
+    """Push *data* to the open library WebSockets of admin accounts only (the
+    update notice and the upgrade's progress); as ``send_to_user``, a 2 s
+    timeout per send.  Returns the sockets sent to."""
+    targets = [ws for ws in list(_ws_clients) if _ws_is_admin(ws)]
+
+    async def _send(ws):
+        try:
+            await asyncio.wait_for(ws.send_json(data), timeout=2.0)
+            return True
+        except Exception:                               # noqa: BLE001
+            return False
+    results = await asyncio.gather(*(_send(ws) for ws in targets), return_exceptions=True)
+    return sum(1 for r in results if r is True)
 
 
 _USER_PUSHES: set = set()
@@ -153,7 +291,10 @@ def _with_lib_gen(data: dict) -> dict:
     ev = data.get("event")
     if "lib_gen" not in data and (ev in ("catalogue_changed", "remote_new_tracks")
                                   or (ev == "scan_progress" and not data.get("running"))):
-        return {**data, "lib_gen": library_generation()}
+        # (the whole library's: whatever account's request sent the event —
+        # each restricted recipient gets its own, ``_broadcast``)
+        with _access.unrestricted():
+            return {**data, "lib_gen": library_generation()}
     return data
 
 
@@ -311,8 +452,12 @@ def library_generation() -> str:
     last ``scan_progress`` frame with ``running`` false or ``catalogue_changed``
     event) — and, on its first snapshot, with the ``X-SB-Lib-Gen`` its first
     data requests were served at (``LIB_GEN_HEADER``)."""
-    return (f"{_BOOT_ID}.{_AGG_EPOCH}.{_current_agg_seq()!r}.{_mutation_seq()}"
-            f".{_duration_seq()}".replace(" ", ""))
+    gen = (f"{_BOOT_ID}.{_AGG_EPOCH}.{_current_agg_seq()!r}.{_mutation_seq()}"
+           f".{_duration_seq()}".replace(" ", ""))
+    # A restricted account's lists follow its library access too
+    # (core/access.py): its token moves when an admin changes it.
+    acc = _access.current()
+    return gen if acc is None else f"{gen}.{acc.token()}"
 
 
 # Response header with the :func:`library_generation` a browse request was
@@ -322,7 +467,17 @@ LIB_GEN_HEADER = "X-SB-Lib-Gen"
 LIB_GEN_PATHS = ("/api/library/", "/api/tracks", "/api/fstree/", "/api/search/", "/api/smart/")
 
 
+def _ck(key: str) -> str:
+    """``key`` in the aggregate caches for the request's account: an account
+    that doesn't see the whole library (core/access.py) has its own entries
+    per allowlist — its requests never replace the entries of the accounts
+    that see everything, which keep the plain key."""
+    acc = _access.current()
+    return key if acc is None else f"{key}|a{acc.key_hash}"
+
+
 def _cache_get(key: str) -> list | None:
+    key = _ck(key)
     entry = _AGG_CACHE.get(key)
     if entry is None:
         return None
@@ -335,6 +490,7 @@ def _cache_get(key: str) -> list | None:
 
 
 def _cache_set(key: str, data: list) -> None:
+    key = _ck(key)
     _AGG_CACHE[key] = (_current_agg_seq(), data)
     # Drop any stale etag entry; it will be recomputed on the next request.
     _AGG_ETAGS.pop(key, None)
@@ -415,12 +571,16 @@ def _etag_response(request: Request, cache_key: str, result: list) -> Response:
     through untouched — and any other client the plain body, which the
     middleware sends as before.
     """
+    cache_key = _ck(cache_key)
     cached = _AGG_ETAGS.get(cache_key)
-    if cached is None:
+    if cached is None or cached[3] is not result:
+        # (made from THIS result object: a handler that awaited between its
+        # cache read and here — or another account's view of the same list,
+        # core/access.py — never gets another result's body)
         payload = json.dumps(result, separators=(",", ":"), sort_keys=True).encode()
         etag = hashlib.md5(payload).hexdigest()  # noqa: S324 — non-cryptographic
-        cached = _AGG_ETAGS[cache_key] = (etag, payload, None)
-    etag, payload, gz = cached
+        cached = _AGG_ETAGS[cache_key] = (etag, payload, None, result)
+    etag, payload, gz, _res = cached
 
     quoted = f'"{etag}"'
     inm = request.headers.get("if-none-match")
@@ -456,7 +616,7 @@ def _etag_response(request: Request, cache_key: str, result: list) -> Response:
             # Stored only into the entry it was made from (never over one an
             # invalidation dropped or replaced meanwhile).
             if _AGG_ETAGS.get(cache_key) is cached:
-                _AGG_ETAGS[cache_key] = (etag, payload, gz)
+                _AGG_ETAGS[cache_key] = (etag, payload, gz, _res)
         headers["Content-Encoding"] = "gzip"
         headers["Vary"] = "Accept-Encoding"
         return Response(content=gz, media_type="application/json", headers=headers)
@@ -481,24 +641,31 @@ async def tracks_in_directory(
     rejects is skipped instead of failing the whole listing with a 500.
     """
     store = get_store()
+    hid = _access.hidden(store)             # (an account's library access: None = all)
     if recursive:
-        rows = store.filter_tracks(scan_root_hash=path_hash(path), limit=limit)
+        rows = store.filter_tracks(scan_root_hash=path_hash(path), limit=limit, exclude=hid)
     else:
-        rows = store.filter_tracks(dir_hash=path_hash(path), limit=limit)
+        rows = store.filter_tracks(dir_hash=path_hash(path), limit=limit, exclude=hid)
     return public_tracks(rows)
 
 
 @router.get("/hashes")
 async def get_all_hashes():
-    """Return all hash→path mappings (SoniqBoom:Hash:*). Useful for export/import."""
-    return await list_hash_lookups()
+    """Return all hash→path mappings (SoniqBoom:Hash:*). Useful for export/import.
+    An account with library access to only some folders gets only theirs."""
+    out = await list_hash_lookups()
+    acc = _access.current()
+    if acc is not None:
+        store = get_store()
+        out = {h: v for h, v in out.items() if acc.allows_path(v, store)}
+    return out
 
 
 @router.get("/hashes/{h}")
 async def resolve_hash_value(h: str):
     """Resolve a single hash to its original path value."""
     value = await resolve_hash(h)
-    if value is None:
+    if value is None or not _access.allows_path(value):
         raise HTTPException(404, f"Hash not found: {h}")
     return {"hash": h, "value": value}
 
@@ -561,6 +728,11 @@ async def get_library_dirs():
     from soniqboom.core.data import refresh_scan_dir_availability
     dirs = await refresh_scan_dir_availability()
     gone = removals.registry()
+    acc = _access.current()
+    if acc is not None:
+        # (only the roots the account sees — library access, core/access.py)
+        store = get_store()
+        dirs = [d for d in dirs if acc.allows_root(d.get("path_hash") or d.get("path"), store)]
     return {"dirs": [d for d in dirs if d.get("path") not in gone] if gone else dirs}
 
 
@@ -650,7 +822,9 @@ async def scan_library(body: dict | None = None, _admin=Depends(require_admin)):
 
 @router.get("/scan/status")
 async def scan_status():
-    return get_progress().to_dict()
+    acc = _access.current()
+    d = get_progress().to_dict()
+    return d if acc is None else _scan_frame_for(d, acc)
 
 
 # ── WebSocket ─────────────────────────────────────────────────────────────────
@@ -730,8 +904,14 @@ async def library_ws(ws: WebSocket):
         if snap.get("running"):
             from soniqboom.core.scanner import note_scan_shown
             note_scan_shown()
-        await ws.send_json({"event": "scan_progress", **snap,
-                            "snapshot": True, "lib_gen": library_generation()})
+        # (an account that doesn't see the whole library: its own view of
+        # the scan and its own ``lib_gen`` — core/access.py)
+        acc = _access.for_user(user)
+        if acc is not None:
+            snap = _scan_frame_for(snap, acc)
+        with _access.bound(acc):
+            await ws.send_json({"event": "scan_progress", **snap,
+                                "snapshot": True, "lib_gen": library_generation()})
         # Initial snapshot of any in-flight transcodes so a client that
         # connects mid-render learns the current determinate progress
         # immediately (otherwise its badge would spin until the next ~1 Hz
@@ -742,6 +922,8 @@ async def library_ws(ws: WebSocket):
             from soniqboom.api.stream import _TRANSCODE_PROGRESS
             for track_id, entry in list(_TRANSCODE_PROGRESS.items()):
                 if entry.get("ready"):
+                    continue
+                if acc is not None and not acc.allows_id(track_id):
                     continue
                 await ws.send_json({
                     "event": "transcode_progress",
@@ -809,8 +991,10 @@ async def library_counts(request: Request):
         def rows(agg) -> int:
             return sum(1 for r in agg if not r.get("label"))
 
+        acc = _access.current()
         cached = {
-            "tracks": await track_count(),
+            # (an account that doesn't see the whole library: what it sees)
+            "tracks": (await track_count()) if acc is None else len(acc.visible_ids(store)),
             "visible": store.visible_track_count(**kw),
             "artists": _artist_count(store, kw),
             "album_artists": rows(store.aggregate_album_artists(**kw)),
@@ -999,7 +1183,7 @@ def _facet_route(facet: str, name: str):
         # move no ``_current_agg_seq``; the same rows object while it holds)
         rows = store.aggregate_facet(facet, primary_only=_dedup_on(store),
                                      exclude=_hidden(store), swap=_swap(store))
-        entry = _AGG_CACHE.get(name)
+        entry = _AGG_CACHE.get(_ck(name))
         if entry is None or entry[1] is not rows:
             _cache_set(name, rows)
         return _etag_response(request, name, rows)
@@ -1118,6 +1302,15 @@ def _rows_of(store, ids, limit: int) -> list:
     return availability.mark_rows(public_tracks([store._meta_dict(i) for i in ids[:limit]]), store)
 
 
+def _acc_ids(store, ids):
+    """``ids`` (a set) without the tracks the current account doesn't see
+    (library access, core/access.py) — ``ids`` itself for one that sees all."""
+    acc = _access.current()
+    if acc is None or not ids:
+        return ids
+    return {i for i in ids if acc.allows_id(i, store)}
+
+
 def _visible(store, ids) -> list:
     from soniqboom.core import availability
     excl = availability.hidden(store)
@@ -1148,7 +1341,7 @@ async def on_this_day(date: str | None = Query(None, max_length=10),
     parties = []
     ids: set = set()
     for p in sd.parties_on(cal, mo, d, today):
-        mine = sd.party_ids(store, [p["name"]])
+        mine = _acc_ids(store, sd.party_ids(store, [p["name"]]))
         if mine:
             ids |= mine
             parties.append({"name": p["name"], "date": p["start"].isoformat(),
@@ -1177,7 +1370,7 @@ async def upcoming_parties(weeks: int = Query(6, ge=1, le=26),
         return {"needs_index": True, "series": []}
     rows = []
     for u in sd.upcoming(cal, _today(), weeks):
-        ids = sd.party_ids(store, u["past"])
+        ids = _acc_ids(store, sd.party_ids(store, u["past"]))
         if not ids:
             continue
         if series is not None:

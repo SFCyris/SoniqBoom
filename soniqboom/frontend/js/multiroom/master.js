@@ -10,14 +10,12 @@
 import { Player } from '../player.js';
 import { Sync } from './sync.js';
 import { artPlaceholderEmoji, staticArtUrl } from '../utils.js';
+import { esc as _esc, fmtDur } from '../utils.js';
 
 const $ = (id) => document.getElementById(id);
 
 function fmt(sec) {
-  if (!isFinite(sec) || sec < 0) return '0:00';
-  const m = Math.floor(sec / 60);
-  const s = Math.floor(sec % 60).toString().padStart(2, '0');
-  return `${m}:${s}`;
+  return fmtDur(sec, { empty: '0:00' });
 }
 
 let _stateTimer = null;
@@ -140,6 +138,19 @@ function _bindControls() {
     if (!btn) return;
     _switchTab(btn.dataset.tab);
   });
+  // A tablist's keys: ← / → (Home / End) pick the tab beside and focus it.
+  $('mr-tabs').addEventListener('keydown', (e) => {
+    const tabs = [...$('mr-tabs').querySelectorAll('.mr-tab')];
+    const i = tabs.indexOf(document.activeElement);
+    if (i < 0) return;
+    const to = e.key === 'ArrowRight' ? tabs[(i + 1) % tabs.length]
+      : e.key === 'ArrowLeft' ? tabs[(i - 1 + tabs.length) % tabs.length]
+      : e.key === 'Home' ? tabs[0] : e.key === 'End' ? tabs[tabs.length - 1] : null;
+    if (!to) return;
+    e.preventDefault();
+    _switchTab(to.dataset.tab);
+    to.focus();
+  });
 
   // Detail view back button
   $('mr-detail-back').onclick = () => {
@@ -187,7 +198,10 @@ function _switchTab(tab) {
   if (panes[tab]) $(panes[tab]).classList.remove('hidden');
 
   document.querySelectorAll('#mr-tabs .mr-tab').forEach(b => {
-    b.classList.toggle('active', b.dataset.tab === tab);
+    const on = b.dataset.tab === tab;
+    b.classList.toggle('active', on);
+    b.setAttribute('aria-selected', on ? 'true' : 'false');
+    b.tabIndex = on ? 0 : -1;
   });
 
   // Reset search for the tab (different lists search differently)
@@ -575,7 +589,7 @@ function _pickNextIdx({ wrapIfRepeatAll = false } = {}) {
 
 function _updateShuffleRepeatUI() {
   const sh = $('mr-ctrl-shuffle');
-  if (sh) sh.classList.toggle('active', _shuffle);
+  if (sh) { sh.classList.toggle('active', _shuffle); sh.setAttribute('aria-pressed', _shuffle ? 'true' : 'false'); }
 
   const rp = $('mr-ctrl-repeat');
   if (rp) {
@@ -585,6 +599,7 @@ function _updateShuffleRepeatUI() {
     rp.dataset.emoji = glyph;
     rp.title = _repeatMode === 'one' ? 'Repeat: one'
              : _repeatMode === 'all' ? 'Repeat: all' : 'Repeat: off';
+    rp.setAttribute('aria-label', rp.title);
   }
 }
 
@@ -679,8 +694,3 @@ function _toast(msg) {
   _toast._t = setTimeout(() => el.classList.add('hidden'), 2400);
 }
 
-function _esc(s) {
-  return String(s ?? '').replace(/[&<>"']/g, c => ({
-    '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'
-  }[c]));
-}

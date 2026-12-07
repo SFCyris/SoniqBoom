@@ -1,0 +1,505 @@
+SoniqBoom's change to Highly Theoretical's Core/yam.c and Core/yam.h (made for
+commit 2998a4bf550949cd2daee249e725a64462cf15e0; GPL-3.0, as those files are),
+for dsfrender's -n and -s (README.md, "Changes to Highly Theoretical"):
+
+- yam_sb_hooks: a callback at each key-on that starts a slot and each key-off
+  of a sounding slot, with the slot's sample address, format, loop, pitch
+  (OCT/FNS), level and sends; it names the instrument the slot plays.  The
+  AICA's (Dreamcast) KYONEX and, since 2026-12-06, the SCSP's (Saturn).
+- Each instrument's own output: its slots' direct output, plus the DSP run
+  apart over their effect sends (the chip's program and registers, its own
+  working state and delay memory, both starting as the chip's were just
+  before a slot first sent to it: the DSP's float format has no all-zero-bits
+  zero, so its delay memory as the driver set it up), scaled and clipped as
+  the mix is.  When the Saturn's driver moves the DSP's delay memory (RBP /
+  RBL; since 2026-12-06, the SCSP alone) every instrument's DSP starts again
+  from the chip's state just before a slot next sends to it: the Saturn's
+  sound driver sends to the DSP before it has placed its delay memory.
+- yam_sb_dry: the instruments dry instead (no DSP of their own), and the
+  mix's direct output alone handed over too (as instrument -1).
+- Nothing changes until yam_sb_hooks is called: the emulation, and the mix,
+  are the same either way.
+
+build.sh turns yam.c and yam.h's CRLF line ends into LF before applying it.
+
+--- a/Core/yam.h
++++ b/Core/yam.h
+@@ -3,6 +3,11 @@
+ // yam - Emulates Yamaha SCSP and AICA
+ //
+ /////////////////////////////////////////////////////////////////////////////
++/*
++ * Modified by S.F. Cyris for SoniqBoom, 2026-12-05: yam_sb_hooks (a key-on and
++ * key-off callback, each instrument's own output).  2026-12-06: the same for
++ * the SCSP (Saturn).
++ */
+ 
+ #ifndef __SEGA_YAM_H__
+ #define __SEGA_YAM_H__
+@@ -43,6 +48,43 @@
+ void   EMU_CALL yam_prepare_dynacode(void *state);
+ void   EMU_CALL yam_unprepare_dynacode(void *state);
+ 
++/*
++** SoniqBoom (dsfrender): a slot's key-ons and key-offs, and each
++** instrument's own output.  Nothing changes until yam_sb_hooks is called.
++**
++** (The AICA's KYONEX and, since 2026-12-06, the SCSP's.)
++** key(ctx, k) is called as the slot k->ch is keyed on (k->on = 1: a key-on
++** that starts the slot, not one the chip ignores) or off (k->on = 0: a slot
++** that was sounding), k->frame being the output sample it happens at.  At a
++** key-on it answers the instrument the slot plays from then on (0..ninst-1),
++** or -1 for none.  out(ctx, inst, frame, buf, n) — when out is given — hands
++** over n frames (16-bit stereo, from output sample `frame` on) of what
++** instrument `inst`'s slots alone make: their direct output, plus the DSP's
++** output of their effect sends run through a DSP of their own (the same
++** program and registers; its own working state and delay memory, which
++** start as the chip's were just before a slot first sent to it — again
++** after the Saturn's driver moves the DSP's delay memory, RBP / RBL), scaled
++** and clipped as the mix is.  Instruments are handed over from their first key-on on.  The emulation
++** itself (the ARM's view of the chip, the mix) is unchanged.  0, or -1 when
++** the instruments' buffers can't be had.
++*/
++struct yam_sb_key {
++  uint32 frame;
++  uint8 ch, on, pcms, looptype, oct, tl, disdl, dipan, dsplevel, dspchan;
++  uint16 fns;
++  uint32 sa, loopstart, loopend;
++};
++typedef sint32 (*yam_sb_key_fn)(void *ctx, const struct yam_sb_key *k);
++typedef void (*yam_sb_out_fn)(void *ctx, sint32 inst, uint32 frame, const sint16 *buf, uint32 n);
++sint32 EMU_CALL yam_sb_hooks(yam_sb_key_fn key, yam_sb_out_fn out, void *ctx, sint32 ninst);
++/*
++** yam_sb_dry(1), after yam_sb_hooks: the instruments' outputs are their
++** direct output alone (no DSP of their own), and out() is also handed the
++** mix's direct output alone (before the DSP's is added; scaled and clipped
++** as the mix is) as instrument -1.
++*/
++void EMU_CALL yam_sb_dry(uint8 enable);
++
+ /////////////////////////////////////////////////////////////////////////////
+ 
+ #ifdef __cplusplus
+--- a/Core/yam.c
++++ b/Core/yam.c
+@@ -3,6 +3,13 @@
+ // yam - Emulates Yamaha SCSP and AICA
+ //
+ /////////////////////////////////////////////////////////////////////////////
++/*
++ * Modified by S.F. Cyris for SoniqBoom, 2026-12-05: yam_sb_hooks, a key-on and
++ * key-off callback and each instrument's own output (its slots alone, the DSP
++ * run apart for it).  2026-12-06: the key-on callback for the SCSP (Saturn)
++ * too, and the instruments' DSPs start again when the driver moves the DSP's
++ * delay memory (RBP / RBL).
++ */
+ 
+ #ifndef EMU_COMPILE
+ #error "Hi I forgot to set EMU_COMPILE"
+@@ -687,6 +694,254 @@
+ 
+ /////////////////////////////////////////////////////////////////////////////
+ //
++// SoniqBoom (dsfrender): key-on log and per-instrument outputs (yam.h)
++//
++static yam_sb_key_fn sb_key;
++static yam_sb_out_fn sb_out;
++static void *sb_ctx;
++static sint32 sb_ninst, sb_used;
++static sint32 sb_chinst[64];          // the instrument each slot plays, -1: none
++static sint8 *sb_dsp_mem;             // while an instrument's DSP runs: its delay memory
++
++#define SB_DSP_MEM_BYTES (0x20000)    // what a DSP address reaches past RBP: 64K words
++
++struct sb_inst {
++  sint32 out[2*RENDERMAX];
++  sint32 fx[16*RENDERMAX];
++  sint16 pcm[2*RENDERMAX];
++  uint8 sends;                        // its slots have sent to the DSP
++  sint8 *mem;                         // its DSP's delay memory (made at its first send)
++  // its DSP's own state
++  sint32 temp[128];
++  sint32 inputs[0x60];
++  sint16 efreg[0x20];
++  uint32 adrs_reg;
++  sint32 xzbchoice[5];
++  sint32 yychoice[4];
++  sint32 mem_in_data[4];
++};
++static struct sb_inst *sb_insts;
++// The DSP as it was just before a slot first sent to it: an instrument's
++// DSP starts from it (the delay memory as the driver set it up — the DSP's
++// float format has no all-zero-bits zero — and the working state; not the
++// DSP's first run: a driver may run the chip's DSP before it has given it
++// its delay memory and program)
++static struct sb_inst sb_dsp_start;
++static sint8 *sb_dsp_start_mem;
++// Dry instruments (yam_sb_dry): no DSP of their own; the mix's direct
++// output alone is handed over too, as instrument -1
++static int sb_dry;
++static sint16 sb_dry_pcm[2*RENDERMAX];
++
++void EMU_CALL yam_sb_dry(uint8 enable) {
++  sb_dry = (enable != 0);
++}
++
++sint32 EMU_CALL yam_sb_hooks(yam_sb_key_fn key, yam_sb_out_fn out, void *ctx, sint32 ninst) {
++  int i;
++  for(i = 0; i < 64; i++) { sb_chinst[i] = -1; }
++  if(sb_insts) {
++    for(i = 0; i < sb_ninst; i++) { free(sb_insts[i].mem); }
++    free(sb_insts);
++    sb_insts = NULL;
++  }
++  if(out && ninst > 0) {
++    sb_insts = calloc((size_t)ninst, sizeof(struct sb_inst));
++    if(!sb_insts) { return -1; }
++  } else {
++    ninst = 0;
++    out = NULL;
++  }
++  free(sb_dsp_start_mem);
++  sb_dsp_start_mem = NULL;
++  sb_dry = 0;
++  sb_key = key;
++  sb_out = out;
++  sb_ctx = ctx;
++  sb_ninst = ninst;
++  sb_used = 0;
++  return 0;
++}
++
++// Slot ch at a KYONEX: tell sb_key of a key-on that starts it or a key-off
++// that ends its sound (before keyon / keyoff change it)
++static void sb_keyevent(struct YAM_STATE *state, int ch) {
++  struct YAM_CHAN *chan = state->chan + ch;
++  struct yam_sb_key k;
++  sint32 inst;
++  if(chan->kyonb ? chan->envstate != 3 : chan->envstate == 3) { return; }
++  memset(&k, 0, sizeof k);
++  k.frame = state->odometer;          // (yam_flush has run: nothing is pending)
++  k.ch = ch;
++  k.on = chan->kyonb;
++  if(k.on) {
++    k.pcms = chan->pcms;
++    k.looptype = chan->sampler_looptype;
++    k.oct = chan->oct;
++    k.fns = chan->fns;
++    k.tl = chan->tl;
++    k.disdl = chan->disdl;
++    k.dipan = chan->dipan;
++    k.dsplevel = chan->dsplevel;
++    k.dspchan = chan->dspchan;
++    k.sa = chan->sampleaddr;
++    k.loopstart = (uint32)chan->loopstart;
++    k.loopend = (uint32)chan->loopend;
++  }
++  inst = sb_key(sb_ctx, &k);
++  if(k.on && sb_out) {
++    if(inst < 0 || inst >= sb_ninst) { inst = -1; }
++    sb_chinst[ch] = inst;
++    if(inst >= sb_used) { sb_used = inst + 1; }
++  }
++}
++
++static void render_effects(struct YAM_STATE *state, sint32 *fxbus, sint32 *out, uint32 samples);
++
++// Run instrument `in`'s own DSP over its effect sends (the program and its
++// registers are the chip's; the DSP's working state and memory its own)
++static void sb_dsp(struct YAM_STATE *state, struct sb_inst *in, uint32 samples, uint32 mdec_ct) {
++  struct sb_inst keep;
++  uint32 mdec_after = state->mdec_ct;
++#ifdef ENABLE_DYNAREC
++  uint8 dyna = state->dsp_dyna_enabled;
++  state->dsp_dyna_enabled = 0;
++#endif
++  memcpy(keep.temp, state->temp, sizeof keep.temp);
++  memcpy(keep.inputs, state->inputs, sizeof keep.inputs);
++  memcpy(keep.efreg, state->efreg, sizeof keep.efreg);
++  keep.adrs_reg = state->adrs_reg;
++  memcpy(keep.xzbchoice, state->xzbchoice, sizeof keep.xzbchoice);
++  memcpy(keep.yychoice, state->yychoice, sizeof keep.yychoice);
++  memcpy(keep.mem_in_data, state->mem_in_data, sizeof keep.mem_in_data);
++  memcpy(state->temp, in->temp, sizeof in->temp);
++  memcpy(state->inputs, in->inputs, sizeof in->inputs);
++  memcpy(state->efreg, in->efreg, sizeof in->efreg);
++  state->adrs_reg = in->adrs_reg;
++  memcpy(state->xzbchoice, in->xzbchoice, sizeof in->xzbchoice);
++  memcpy(state->yychoice, in->yychoice, sizeof in->yychoice);
++  memcpy(state->mem_in_data, in->mem_in_data, sizeof in->mem_in_data);
++  state->mdec_ct = mdec_ct;
++  sb_dsp_mem = in->mem;
++  render_effects(state, in->fx, in->out, samples);
++  sb_dsp_mem = NULL;
++  memcpy(in->temp, state->temp, sizeof in->temp);
++  memcpy(in->inputs, state->inputs, sizeof in->inputs);
++  memcpy(in->efreg, state->efreg, sizeof in->efreg);
++  in->adrs_reg = state->adrs_reg;
++  memcpy(in->xzbchoice, state->xzbchoice, sizeof in->xzbchoice);
++  memcpy(in->yychoice, state->yychoice, sizeof in->yychoice);
++  memcpy(in->mem_in_data, state->mem_in_data, sizeof in->mem_in_data);
++  memcpy(state->temp, keep.temp, sizeof keep.temp);
++  memcpy(state->inputs, keep.inputs, sizeof keep.inputs);
++  memcpy(state->efreg, keep.efreg, sizeof keep.efreg);
++  state->adrs_reg = keep.adrs_reg;
++  memcpy(state->xzbchoice, keep.xzbchoice, sizeof keep.xzbchoice);
++  memcpy(state->yychoice, keep.yychoice, sizeof keep.yychoice);
++  memcpy(state->mem_in_data, keep.mem_in_data, sizeof keep.mem_in_data);
++  state->mdec_ct = mdec_after;
++#ifdef ENABLE_DYNAREC
++  state->dsp_dyna_enabled = dyna;
++#endif
++}
++
++// The Saturn's driver moved the DSP's delay memory (RBP / RBL): every
++// instrument's DSP starts again, from the chip's state just before a slot
++// next sends to it (the Saturn's sound driver sends to the DSP before it has
++// placed its delay memory: the delay memory is then its 68000's program, and
++// every instrument's effects would run on that).  The SCSP's alone: the
++// AICA's instruments are as they were before (2026-12-06)
++static void sb_dsp_restart(void) {
++  sint32 n;
++  for(n = 0; n < sb_ninst; n++) {
++    free(sb_insts[n].mem);
++    sb_insts[n].mem = NULL;
++  }
++  free(sb_dsp_start_mem);
++  sb_dsp_start_mem = NULL;
++}
++
++// The DSP's state now, as the one every instrument's DSP starts from
++static void sb_dsp_capture(struct YAM_STATE *state) {
++  uint32 k;
++  sb_dsp_start_mem = malloc(SB_DSP_MEM_BYTES);
++  if(!sb_dsp_start_mem) { return; }
++  for(k = 0; k < SB_DSP_MEM_BYTES; k += 2) {
++    uint32 a = ((k + state->rbp) & (state->ram_mask)) ^ state->mem_word_address_xor;
++    *((sint16*)(sb_dsp_start_mem + k)) = *((sint16*)(((sint8*)(state->ram_ptr))+a));
++  }
++  memcpy(sb_dsp_start.temp, state->temp, sizeof state->temp);
++  memcpy(sb_dsp_start.inputs, state->inputs, sizeof state->inputs);
++  memcpy(sb_dsp_start.efreg, state->efreg, sizeof state->efreg);
++  sb_dsp_start.adrs_reg = state->adrs_reg;
++  memcpy(sb_dsp_start.xzbchoice, state->xzbchoice, sizeof state->xzbchoice);
++  memcpy(sb_dsp_start.yychoice, state->yychoice, sizeof state->yychoice);
++  memcpy(sb_dsp_start.mem_in_data, state->mem_in_data, sizeof state->mem_in_data);
++}
++
++// The mix's direct output alone (before the DSP's is added), scaled and
++// clipped as the mix is, handed to sb_out as instrument -1
++static void sb_dry_out(struct YAM_STATE *state, const sint32 *outbuf, uint32 odometer,
++                       uint32 samples) {
++  uint32 i;
++  uint32 att = state->mvol ^ 0xF;
++  sint32 lin = 4 - (att & 1);
++  att >>= 1; att += 2; att += 4;
++  for(i = 0; i < 2 * samples; i++) {
++    sint32 v = outbuf[i];
++    v *= lin; v >>= att;
++    if(v < (-0x8000)) v = (-0x8000);
++    if(v > ( 0x7FFF)) v = ( 0x7FFF);
++    sb_dry_pcm[i] = v;
++  }
++  sb_out(sb_ctx, -1, odometer, sb_dry_pcm, samples);
++}
++
++// Each instrument's output for these samples: its own DSP, then the mix's
++// scaling and clipping, handed to sb_out
++static void sb_render(struct YAM_STATE *state, uint32 odometer, uint32 samples,
++                      int wantreverb, uint32 mdec_ct) {
++  sint32 n;
++  uint32 i;
++  uint32 att = state->mvol ^ 0xF;
++  sint32 lin = 4 - (att & 1);
++  att >>= 1; att += 2; att += 4;
++  for(n = 0; n < sb_used; n++) {
++    struct sb_inst *in = sb_insts + n;
++    if(wantreverb && in->sends && !sb_dry) {
++      if(!in->mem && sb_dsp_start_mem) {
++        in->mem = malloc(SB_DSP_MEM_BYTES);
++        if(in->mem) {
++          memcpy(in->mem, sb_dsp_start_mem, SB_DSP_MEM_BYTES);
++          memcpy(in->temp, sb_dsp_start.temp, sizeof in->temp);
++          memcpy(in->inputs, sb_dsp_start.inputs, sizeof in->inputs);
++          memcpy(in->efreg, sb_dsp_start.efreg, sizeof in->efreg);
++          in->adrs_reg = sb_dsp_start.adrs_reg;
++          memcpy(in->xzbchoice, sb_dsp_start.xzbchoice, sizeof in->xzbchoice);
++          memcpy(in->yychoice, sb_dsp_start.yychoice, sizeof in->yychoice);
++          memcpy(in->mem_in_data, sb_dsp_start.mem_in_data, sizeof in->mem_in_data);
++        }
++      }
++      if(in->mem) { sb_dsp(state, in, samples, mdec_ct); }
++    }
++    for(i = 0; i < samples; i++) {
++      sint32 l = in->out[2 * i + 0];
++      sint32 r = in->out[2 * i + 1];
++      l *= lin; l >>= att;
++      r *= lin; r >>= att;
++      if(l < (-0x8000)) l = (-0x8000);
++      if(r < (-0x8000)) r = (-0x8000);
++      if(l > ( 0x7FFF)) l = ( 0x7FFF);
++      if(r > ( 0x7FFF)) r = ( 0x7FFF);
++      in->pcm[2 * i + 0] = l;
++      in->pcm[2 * i + 1] = r;
++    }
++    sb_out(sb_ctx, n, odometer, in->pcm, samples);
++  }
++}
++
++/////////////////////////////////////////////////////////////////////////////
++//
+ // Key on/off
+ //
+ static void keyon(struct YAM_CHAN *chan) {
+@@ -902,6 +1157,7 @@
+         int ch;
+ //for(ch=0;ch<32;ch++){printf("%d",state->chan[ch].envstate);}printf("\n");
+         for(ch = 0; ch < 32; ch++) {
++          if(sb_key) { sb_keyevent(state, ch); }
+           if(state->chan[ch].kyonb) {
+ //printf("*");
+             keyon(state->chan + ch);
+@@ -1130,6 +1386,7 @@
+       if(d & 0x8000) { // kyonex
+         int ch;
+         for(ch = 0; ch < 64; ch++) {
++          if(sb_key) { sb_keyevent(state, ch); }
+           if(state->chan[ch].kyonb) { keyon(state->chan + ch); }
+           else { keyoff(state->chan + ch); }
+         }
+@@ -1646,6 +1903,7 @@
+ #endif
+         YAMSTATE->rbp = newrbp;
+         YAMSTATE->rbl = newrbl;
++        if(sb_out) { sb_dsp_restart(); }
+       }
+     }
+     break;
+@@ -2305,7 +2563,9 @@
+   sint32 *directout,
+   sint32 *fxout,
+   uint32 odometer,
+-  uint32 samples
++  uint32 samples,
++  sint32 *sb_directout,
++  sint32 *sb_fxout
+ ) {
+   uint32 i;
+   sint32 localbuf[RENDERMAX];
+@@ -2341,6 +2601,13 @@
+       directout[1] += (localbuf[i]*lin_r) >> att_r;
+       directout += 2;
+     }
++    if(sb_directout) {
++      for(i = 0; i < rendersamples; i++) {
++        sb_directout[0] += (localbuf[i]*lin_l) >> att_l;
++        sb_directout[1] += (localbuf[i]*lin_r) >> att_r;
++        sb_directout += 2;
++      }
++    }
+   }
+   if(fxout) {
+     uint32 att = (chan->dsplevel) ^ 0xF;
+@@ -2350,6 +2617,12 @@
+       fxout[0] += (localbuf[i]*lin) >> att;
+       fxout += 16;
+     }
++    if(sb_fxout) {
++      for(i = 0; i < rendersamples; i++) {
++        sb_fxout[0] += (localbuf[i]*lin) >> att;
++        sb_fxout += 16;
++      }
++    }
+   }
+ 
+ }
+@@ -2478,6 +2751,7 @@
+     // Memory operations
+     //
+     if((mpro->m_wrAFyyYh) & 0xC0) {
++      sint16 *mem;
+       sint32 tm = ((sint32)(mpro->tablemask));
+       uint32 a = state->madrs[mpro->m_00aaaaaa];
+       a += (state->adrs_reg) & ((sint32)(mpro->adrmask));
+@@ -2485,11 +2759,16 @@
+       a += (state->mdec_ct) & (~tm);
+       a &= (rbmask | tm) & 0xFFFF;
+       a <<= 1;
++      if(sb_dsp_mem) {
++        mem = (sint16*)(sb_dsp_mem + a);
++      } else {
+       a += state->rbp;
+       a &= (state->ram_mask);
+       a ^= state->mem_word_address_xor;
++        mem = (sint16*)(((sint8*)(state->ram_ptr))+a);
++      }
+       if(mpro->m_wrAFyyYh & 0x40) { // MRD
+-        sint32 memdata = *((sint16*)(((sint8*)(state->ram_ptr))+a));
++        sint32 memdata = *mem;
+         if(!(mpro->__kisxzbon & 2)) { memdata = float16_to_int24(memdata); }
+         else { memdata <<= 8; }
+         state->mem_in_data[(i+2)&3] = memdata;
+@@ -2498,7 +2777,7 @@
+         sint32 memdata = shifted;
+         if(!(mpro->__kisxzbon & 2)) { memdata = int24_to_float16(memdata); }
+         else { memdata >>= 8; }
+-        *((sint16*)(((sint8*)(state->ram_ptr))+a)) = memdata;
++        *mem = memdata;
+       }
+     }
+     //
+@@ -2945,6 +3224,7 @@
+   struct render_priority priority_list[64];
+   sint32 outbuf[2*RENDERMAX];
+   sint32 fxbus[16*RENDERMAX];
++  int sb_sending = 0;
+   sint32 *directout;
+ //  sint32 *fxout;
+   sint16 *buf;
+@@ -2986,6 +3266,12 @@
+     memset(outbuf, 0, 4*2*samples);
+     if(wantreverb) memset(fxbus, 0, 4*16*samples);
+   }
++  if(sb_out && buf) {
++    for(i = 0; i < (uint32)sb_used; i++) {
++      memset(sb_insts[i].out, 0, 4*2*samples);
++      if(wantreverb) memset(sb_insts[i].fx, 0, 4*16*samples);
++    }
++  }
+   //
+   // Figure out if any channels need to be rendered before others
+   //
+@@ -3012,16 +3298,32 @@
+     chan = state->chan + j;
+     state->bufptr = bufptr_base + j;
+ // is 11
++    { sint32 *sbd = NULL, *sbf = NULL;
++      if(sb_out && buf && sb_chinst[j] >= 0) {
++        struct sb_inst *in = sb_insts + sb_chinst[j];
++        sbd = directout ? in->out : NULL;
++        if(wantreverb && chan->dsplevel && !sb_dry) {
++          sbf = in->fx + chan->dspchan;
++          in->sends = 1;
++          sb_sending = 1;
++        }
++      }
+     render_and_add_channel(state, chan, directout,
+       wantreverb ? (fxbus + chan->dspchan) : NULL,
+-      odometer, samples
++      odometer, samples, sbd, sbf
+     );
++    }
+   }
+   state->bufptr = (bufptr_base + (32*samples)) & (32*RINGMAX-1);
+   //
+   // Emulate DSP effects if desired
+   //
++  { uint32 mdec_ct = state->mdec_ct;
++  if(sb_out && buf && sb_sending && !sb_dsp_start_mem) { sb_dsp_capture(state); }
++  if(sb_out && buf && sb_dry) { sb_dry_out(state, outbuf, odometer, samples); }
+   if(wantreverb) { render_effects(state, fxbus, outbuf, samples); }
++  if(sb_out && buf) { sb_render(state, odometer, samples, wantreverb, mdec_ct); }
++  }
+   //
+   // Scale, clip and copy output
+   //

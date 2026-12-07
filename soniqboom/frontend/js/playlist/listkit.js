@@ -16,17 +16,8 @@
  */
 import { drawWave } from './waves.js';
 
-/** "3:07" (blank for an unknown length). */
-export function fmtDur(sec) {
-  if (!sec) return '';
-  const m = Math.floor(sec / 60), s = Math.floor(sec % 60).toString().padStart(2, '0');
-  return `${m}:${s}`;
-}
-
-/** Text → safe HTML text / attribute value. */
-export function esc(s) {
-  return String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
-}
+/** "3:07" (blank for an unknown length); text → safe HTML (utils.js). */
+export { fmtDur, esc } from '../utils.js';
 
 // ── Mini waveforms ───────────────────────────────────────────────────────────
 /**
@@ -191,6 +182,48 @@ export function moveTarget(from, gap) {
   if (!(from >= 0) || !(gap >= 0)) return -1;
   const to = gap > from ? gap - 1 : gap;
   return to === from ? -1 : to;
+}
+
+// ── Undo of a removal ────────────────────────────────────────────────────────
+/**
+ * Entries ``idxs`` (indexes into ``list``) taken out one by one, lowest first:
+ * ``{rest, recs}`` — what is left, and per entry ``{track, at, prev, next}``
+ * (its index and neighbours at the moment it went).  Put back in REVERSE order
+ * with placeBack, every entry lands where it was.
+ */
+export function takeOut(list, idxs) {
+  const rest = list.slice();
+  const recs = [];
+  [...new Set(idxs)].filter((i) => i >= 0 && i < list.length).sort((a, b) => a - b)
+    .forEach((i, k) => {
+      const at = i - k;                       // (the ones before it are gone already)
+      recs.push({ track: rest[at], at, prev: rest[at - 1], next: rest[at + 1] });
+      rest.splice(at, 1);
+    });
+  return { rest, recs };
+}
+
+/**
+ * Where a removed entry goes back into ``list`` (as it is now): right after
+ * the entry that was before it, else right before the one that was after it —
+ * found nearest to its old index ``at``, wherever the list moved them since.
+ * -1 when neither is there any more (another list), or, for an entry that
+ * had no neighbours, when the list is no longer empty.  ``same(a, b)`` is
+ * how two entries are compared (identity by default).
+ */
+export function placeBack(list, { at = 0, prev, next }, same = Object.is) {
+  const near = (x) => {
+    const n = list.length, a = Math.max(0, Math.min(n - 1, at | 0));
+    for (let d = 0; d < n; d++) {
+      if (a - d >= 0 && same(list[a - d], x)) return a - d;
+      if (a + d < n && same(list[a + d], x)) return a + d;
+      if (a - d < 0 && a + d >= n) break;
+    }
+    return -1;
+  };
+  if (prev !== undefined) { const p = near(prev); if (p >= 0) return p + 1; }
+  if (next !== undefined) { const q = near(next); if (q >= 0) return q; }
+  return (prev === undefined && next === undefined && !list.length) ? 0 : -1;
 }
 
 // ── Touch: a long press on the handle starts a drag ──────────────────────────

@@ -78,6 +78,98 @@ test('Mute / Solo → the voices heard', () => {
   assert.equal(MX.audibleMask(3, 0, 0b11000), 0);                  // a solo beyond the voices
 });
 
+test('past 32 voices (a tracker module: up to 127 channels) a mask is a BigInt', () => {
+  const all = (1n << 64n) - 1n;
+  assert.equal(MX.allMask(64), all);
+  assert.equal(MX.allMask(33), (1n << 33n) - 1n);
+  assert.equal(MX.noVoices(64), 0n);
+  assert.equal(MX.noVoices(32), 0);
+  assert.equal(MX.voiceBit(64, 40), 1n << 40n);
+  assert.equal(MX.voiceBit(8, 3), 8);
+  assert.equal(MX.voiceBit(32, 31), 0x80000000);
+  assert.equal(MX.audibleMask(64, 0n, 0n), all);
+  assert.equal(MX.audibleMask(64, MX.voiceBit(64, 40), 0n), all & ~(1n << 40n));          // mute 41
+  assert.equal(MX.audibleMask(64, 0n, MX.voiceBit(64, 63)), 1n << 63n);                  // solo 64
+  assert.equal(MX.audibleMask(64, 1n << 63n, (1n << 63n) | 1n), 1n);                     // solo 1+64, mute 64
+  assert.equal(MX.audibleMask(64, 0, 0), all);                                           // (a Number 0 too)
+  assert.equal(MX.audibleMask(127, 0n, 0n), (1n << 127n) - 1n);
+  assert.ok(MX.hasVoice(all, 63) && !MX.hasVoice(all & ~(1n << 63n), 63));
+  assert.ok(MX.hasVoice(0x80000000, 31) && MX.hasVoice(-2147483648, 31) && !MX.hasVoice(7, 3));
+  assert.equal(MX.maskParam(all & ~1n), '18446744073709551614');
+  assert.equal(MX.maskParam(0b110), '6');
+  assert.equal(MX.maskParam(-2147483648), '2147483648');
+});
+
+test('a 32-channel module: every channel on again is the reference (no signed-mask mismatch)', () => {
+  const m = MX.createVoiceMixer({ player: { currentTime: 0, playing: false, on() {} },
+                                  fetchImpl: async () => ({ ok: false, status: 500 }) });
+  m.attach({ id: 'x32' }, { voices: Array.from({ length: 32 }, (_, i) => `Channel ${i + 1}`), rate: 48000 });
+  const all = MX.allMask(32);
+  m.setAudible(MX.audibleMask(32, MX.voiceBit(32, 31), 0));        // mute channel 32
+  assert.equal(m.audible, all - 0x80000000);
+  assert.equal(m.state, 'preparing');
+  m.setAudible(MX.audibleMask(32, 0, 0));                           // all on
+  assert.equal(m.audible, all);
+  assert.equal(m.state, 'off');
+  m.setAudible(MX.audibleMask(32, 0, MX.voiceBit(32, 31)));         // solo 32: bit 31 only
+  assert.equal(m.audible, 0x80000000);
+  m.detach();
+});
+
+test('PCM chunks: 32-bit float (X-Voices-Format f32, a tracker mix) → one Float32Array per channel', () => {
+  const buf = new ArrayBuffer(24);
+  const dv = new DataView(buf);
+  [0, 0.5, -1.25, 1.5, 0.125, -0.75].forEach((v, i) => dv.setFloat32(i * 4, v, true));
+  const [l, r] = MX.pcmToChannels(buf, 2, 3, 'f32');
+  assert.deepEqual([...l], [0, -1.25, 0.125]);
+  assert.deepEqual([...r], [0.5, 1.5, -0.75]);                      // (past full scale, as the reference)
+});
+
+test('a 64-channel tracker module: the mask goes as a decimal, the f32 mix plays at 48 kHz', async () => {
+  const buffers = [];
+  const param = () => ({ value: 1, cancelScheduledValues() {}, setValueAtTime(v) { this.value = v; },
+                         linearRampToValueAtTime(v) { this.value = v; } });
+  const ctx = {
+    currentTime: 10,
+    createGain() { return { gain: param(), connect() {} }; },
+    createBuffer(ch, n, rate) {
+      const b = { ch, n, rate, data: [], copyToChannel(d, c) { b.data[c] = [...d.slice(0, 2)]; } };
+      buffers.push(b);
+      return b;
+    },
+    createBufferSource() { return { connect() {}, start() {}, stop() {} }; },
+  };
+  const player = { currentTime: 120, playing: true, audio: { volume: 1, muted: false },
+                   voiceOverlay: () => ({ ctx, input: {}, gate: { gain: param() } }), on() {} };
+  const urls = [];
+  const fetchImpl = async (url) => {
+    urls.push(url);
+    const frames = Number(new URL(url, 'http://x').searchParams.get('count'));
+    const h = new Map([['X-Voices-Channels', '2'], ['X-Voices-Frames', String(frames)],
+                       ['X-Voices-Total', '99999999'], ['X-Voices-Format', 'f32']]);
+    const buf = new ArrayBuffer(frames * 8);
+    new DataView(buf).setFloat32(0, 1.25, true);                    // (frame 0, left)
+    return { ok: true, status: 200, headers: { get: (k) => h.get(k) ?? null }, arrayBuffer: async () => buf };
+  };
+  const m = MX.createVoiceMixer({ player, fetchImpl });
+  const names = Array.from({ length: 64 }, (_, i) => `Channel ${i + 1}`);
+  m.attach({ id: 'it' }, { voices: names, rate: 48000, scope_rate: 6000, scope: true });
+  try {
+    assert.equal(m.audible, (1n << 64n) - 1n);
+    m.setAudible(MX.audibleMask(64, MX.voiceBit(64, 40), 0n));       // mute channel 41
+    await new Promise((r) => setTimeout(r, 30));
+    assert.equal(m.state, 'on');
+    const q = new URL(urls[0], 'http://x').searchParams;
+    assert.equal(q.get('mask'), (((1n << 64n) - 1n) & ~(1n << 40n)).toString());
+    assert.equal(Number(q.get('start')), Math.round((120 + MX.LEAD_S) * 48000));
+    assert.equal(Number(q.get('count')), Math.round(MX.FIRST_S * 48000));
+    assert.equal(buffers[0].rate, 48000);
+    assert.equal(buffers[0].data[0][0], 1.25);
+    m.setAudible(MX.allMask(64));                                    // all on → the reference
+    assert.equal(m.state, 'off');
+  } finally { m.detach(); }
+});
+
 test('PCM chunks: int16 little-endian interleaved → one Float32Array per channel', () => {
   const buf = new ArrayBuffer(12);
   const dv = new DataView(buf);
@@ -394,4 +486,36 @@ test('the Voices tab: mounted by the Track Info panel, scopes through the viz en
   const f = py.match(/^_POLL_FRESH_S\s*=\s*([\d.]+)/m);
   const poll = tab.match(/const POLL_MS = (\d+)/);
   assert.ok(f && poll && Number(poll[1]) <= Number(f[1]) * 1000 - 5000);
+});
+
+test('scopes: the voices a view shows go with each scope ask (vis), a change asks again at once', async () => {
+  globalThis.performance ||= { now: () => Date.now() };
+  const urls = [];
+  const fetchImpl = async (url) => {
+    urls.push(url);
+    const q = new URL(url, 'http://x').searchParams;
+    const count = Number(q.get('count'));
+    const h = new Map([['X-Voices-Channels', '64'], ['X-Voices-Frames', String(count)], ['X-Voices-Partial', '1']]);
+    return { ok: true, status: 200, headers: { get: (k) => h.get(k) ?? null },
+             arrayBuffer: async () => new ArrayBuffer(64 * count * 2) };
+  };
+  const m = MX.createVoiceMixer({ player: { currentTime: 120, playing: true, on() {} }, fetchImpl });
+  m.attach({ id: 'it' }, { voices: Array.from({ length: 64 }, (_, i) => `Channel ${i + 1}`),
+                           rate: 48000, scope_rate: 8000, scope: true });
+  try {
+    m.setScopeFocus(10, 33);
+    const buf = new Float32Array(400);
+    m.scopeWindow(0, 400, buf);                                    // (a view draws: scopes wanted)
+    m.wantScopes(true);
+    await new Promise((r) => setTimeout(r, 60));
+    const q = new URL(urls.at(-1), 'http://x').searchParams;
+    assert.equal(q.get('kind'), 'scope');
+    assert.equal(q.get('vis'), '10-33');
+    assert.deepEqual(m.scopeFocus, [10, 33]);
+    const n = urls.length;
+    m.setScopeFocus(40, 63);                                       // (scrolled: asked again now)
+    await new Promise((r) => setTimeout(r, 60));
+    assert.ok(urls.length > n);
+    assert.equal(new URL(urls.at(-1), 'http://x').searchParams.get('vis'), '40-63');
+  } finally { m.wantScopes(false); m.detach(); }
 });

@@ -12,6 +12,14 @@
  *             [--nice=N] FILE
  *   oplvoices --version
  *
+ *   -n OUT.txt  write every register the tune's player writes to the chip
+ *               (1.2), one line each: "<frame> <register> <value>" in hex
+ *               but the frame — the output frame, at RATE, of the write (a
+ *               register of the second OPL3 set or the second chip: 0x100 +
+ *               its number) — after a first line "opl <rate>" and before a
+ *               last "end <frames>".  The tune's notes and instruments are
+ *               read from it (SoniqBoom's Logic Pro export:
+ *               soniqboom/core/daw/oplnotes.py).  May be the only output.
  *   -s N        subsong (as adplay -s; without it the player's own default)
  *   -r RATE     output rate in Hz (default 49716, the chip's own rate)
  *   -m MASK     the OPL channels to hear (bit c = channel c, 0-17); every
@@ -108,7 +116,7 @@ extern "C" {
 #include <unistd.h>
 #include <vector>
 
-#define OPLVOICES_VERSION "1.1"
+#define OPLVOICES_VERSION "1.2"
 
 static const int kChannels = 18;
 
@@ -130,8 +138,15 @@ class TapOpl : public Copl {
   }
 
   void write(int reg, int val) override {
+    if (log_)
+      fprintf(log_, "%llu %x %x\n", (unsigned long long)frames_,
+              (unsigned)((currChip << 8) | (reg & 0xFF)), (unsigned)(val & 0xFF));
     OPL3_WriteRegBuffered(&chip_, (uint16_t)((currChip << 8) | reg), (uint8_t)val);
   }
+
+  // -n: the register writes go to ``f`` with the frame they are made at.
+  void set_log(FILE *f) { log_ = f; }
+  uint64_t frames() const { return frames_; }
 
   void init() override { OPL3_Reset(&chip_, rate_); }
 
@@ -154,6 +169,7 @@ class TapOpl : public Copl {
       OPL3_GenerateResampled(&chip_, (int16_t *)&buf[2 * i]);
       if (taps_) tap_sample();
     }
+    frames_ += (uint64_t)(n > 0 ? n : 0);
   }
 
   // Per-channel results of the samples rendered since the last take.
@@ -164,6 +180,9 @@ class TapOpl : public Copl {
   bool sounded[kChannels] = {false};
 
  private:
+  FILE *log_ = nullptr;
+  uint64_t frames_ = 0;                   // samples rendered so far
+
   void tap_sample() {
     const bool rhy = (chip_.rhy & 0x20) != 0;
     for (int c = 0; c < kChannels; c++) {
@@ -598,6 +617,7 @@ int main(int argc, char **argv) {
   uint32_t mask = 0x3FFFF;
   double max_secs = 3600;
   const char *wav_out = nullptr, *vu_out = nullptr, *raw_out = nullptr, *file = nullptr;
+  const char *notes_out = nullptr;
   bool serve_mode = false, have_t = false;
   int nice_by = 0;
 
@@ -619,6 +639,7 @@ int main(int argc, char **argv) {
     else if (a == "-w") wav_out = need("-w");
     else if (a == "-v") vu_out = need("-v");
     else if (a == "-c") raw_out = need("-c");
+    else if (a == "-n") notes_out = need("-n");
     else if (!a.empty() && a[0] == '-' && a != "-") { fprintf(stderr, "oplvoices: unknown option %s\n", a.c_str()); usage(); return 2; }
     else if (!file) file = argv[i];
     else { usage(); return 2; }
@@ -627,13 +648,14 @@ int main(int argc, char **argv) {
     if (!file || rate < 8000 || rate > 192000 || !have_t || !(max_secs > 0) || max_secs > 86400
         || serve::g_every < 1 || serve::g_every > 3600 || serve::g_align < 1
         || serve::g_align > serve::kHist || nice_by < 0 || nice_by > 19
-        || wav_out || vu_out || raw_out || mask != 0x3FFFF) {
+        || wav_out || vu_out || raw_out || notes_out || mask != 0x3FFFF) {
       usage();
       return 2;
     }
     return serve::run(file, subsong, rate, max_secs, nice_by);
   }
-  if (!file || rate < 8000 || rate > 192000 || !(max_secs > 0) || (!wav_out && !vu_out && !raw_out)) {
+  if (!file || rate < 8000 || rate > 192000 || !(max_secs > 0)
+      || (!wav_out && !vu_out && !raw_out && !notes_out)) {
     usage();
     return 2;
   }
@@ -642,6 +664,14 @@ int main(int argc, char **argv) {
   load_databases(db);
   const bool taps = vu_out || raw_out;
   TapOpl opl((int)rate, mask, taps);
+  FILE *nf = nullptr;
+  if (notes_out) {
+    // (before the player is made: a player writes registers as it loads)
+    nf = fopen(notes_out, "w");
+    if (!nf) { fprintf(stderr, "oplvoices: can't write %s: %s\n", notes_out, strerror(errno)); return 1; }
+    fprintf(nf, "opl %ld\n", rate);
+    opl.set_log(nf);
+  }
   CPlayer *p = CAdPlug::factory(file, &opl);
   if (!p) { fprintf(stderr, "oplvoices: AdPlug can't read %s\n", file); return 1; }
   if (subsong != -1) p->rewind(subsong);
@@ -725,6 +755,13 @@ int main(int argc, char **argv) {
     frames_out += kBlock;
     if (!ok) break;
   } while (playing && frames_out < max_frames);
+
+  if (nf) {
+    opl.set_log(nullptr);
+    fprintf(nf, "end %llu\n", (unsigned long long)frames_out);
+    if (ferror(nf)) ok = false;
+    if (fclose(nf) != 0) ok = false;
+  }
 
   if (vu_out) {
     // The last, partial window counts.

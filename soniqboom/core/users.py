@@ -84,7 +84,18 @@ class SessionRefused(RuntimeError):
 class PasswordChangedMeanwhile(RuntimeError):
     """``set_password(expected_hash=...)`` refused: the account's password
     changed after the caller verified the old one (an administrator's reset,
-    or another change of it), so the change would undo that one."""
+    or another change of it), so the change would undo that one.  Also raised
+    by ``create_api_key`` / ``set_subsonic_password`` with ``expected_hash``:
+    a credential made under the old password is not kept."""
+
+
+def _check_password_unchanged(user, expected_hash: str | None) -> None:
+    """``PasswordChangedMeanwhile`` unless ``user``'s password hash is still
+    ``expected_hash`` (the one the caller's password was verified against);
+    no check when it is None."""
+    if expected_hash is not None and not secrets.compare_digest(
+            user.password_hash.encode("utf-8"), expected_hash.encode("utf-8")):
+        raise PasswordChangedMeanwhile(user.id)
 
 
 class UsersFileUnreadable(OSError):
@@ -278,9 +289,9 @@ def _decrypt_token_fields(rec: dict) -> None:
 # The Subsonic token secret (``subsonic_password``) must stay recoverable as
 # plaintext for ``t = md5(secret + s)`` — and by default it is a copy of the
 # LOGIN password.  It is encrypted on disk with a RANDOM key kept in the data
-# dir (``secret.key``, 0600).  Not the machine-bound credentials key: that one
-# derives from the hostname, which changes on every Docker rebuild and would
-# silently wipe every user's secret.  The key travels with a data-dir backup;
+# dir (``secret.key``, 0600) — never the hostname-derived machine key
+# (``credentials._machine_key``), which changes on every Docker rebuild and
+# would silently wipe every user's secret.  The key travels with a data-dir backup;
 # restored WITHOUT it, the secret decrypts to None and is re-seeded at the
 # next browser sign-in (see ``UserStore._login_ok``).
 _SS_FIELD = "subsonic_password"
@@ -406,6 +417,8 @@ _USERS_TMP_RE = re.compile(r"^users\.json(?:\.bak)?\.\d+\.[0-9a-f]{8}\.tmp$")
 _SESSIONS_TMP_RE = re.compile(r"^sessions\.json\.(\d+)\.[0-9a-f]{8}\.tmp$")
 
 _ROLE_RANK = {"readonly": 0, "edit": 1, "admin": 2}
+# (= core.shares.SHARE_ROLES: the roles that may make public share links)
+_SHARE_ROLES = ("admin", "edit")
 
 # Hard ceiling on password length — scrypt over a multi-MB blob will block
 # the event loop and is never legitimate.
@@ -626,6 +639,12 @@ class UserStore:
         # memory only: writing users.json on every Subsonic request is exactly
         # the cost the auth fast path exists to avoid.
         self._api_keys: dict[str, list[dict]] = {}
+        # Which password a key / an app password was made under, in THIS
+        # process (``_pw_binding``): ``set_password``'s check after its save
+        # revokes only what the merge brought in from another process — not
+        # one made here with the new password meanwhile.
+        self._key_made_under: dict[str, str] = {}
+        self._ss_made_under: dict[str, str] = {}
         self._by_api_key_hash: dict[str, tuple[str, str]] = {}
         self._api_key_last_used: dict[str, float] = {}
         # user id → the ``last_login_at`` value last written to disk, so a
@@ -1251,7 +1270,7 @@ class UserStore:
         ``UsersFileUnreadable`` for one that changed and can't be read), and a
         backup that can't be read is moved aside before it is replaced.
         Sensitive token fields (last.fm session, ListenBrainz token) are
-        encrypted with the machine-bound credentials key before write."""
+        encrypted with the credentials key (``core/credentials.py``) before write."""
         with self._flock(), self._lock:
             self._reconcile_with_disk()
             data = {
@@ -1448,6 +1467,10 @@ class UserStore:
                 if role not in ROLES:
                     raise ValueError(f"Invalid role: {role}")
                 user.role = role
+                # (``library_access`` is kept on a promotion: an admin sees
+                # the whole library whatever it holds — ``access.for_user`` —
+                # and a demotion brings the account's list back at once;
+                # owner decision 2026-12-02)
             if enabled is not None:
                 user.enabled = bool(enabled)
             if display_name is not None:
@@ -1487,11 +1510,17 @@ class UserStore:
         self._save()
         if should_purge:
             self._write_sessions()          # the revocation is on disk before we return
+        if role is not None and prev_role in _SHARE_ROLES and role not in _SHARE_ROLES:
+            # Demoted below the roles that may share: its public links are
+            # revoked (a later promotion brings none back).  Disabling only
+            # pauses them (core.shares.live).
+            self._shares_revoke(user_id, "demoted")
         return user
 
     def set_password(self, user_id: str, new_password: str,
                      keep_token: str | None = None, *,
-                     expected_hash: str | None = None) -> None:
+                     expected_hash: str | None = None,
+                     keep_session_shares: bool = False) -> None:
         """Set ``user_id``'s login password: every session of the account
         ends — except ``keep_token``'s (the caller's own sign-in, when the
         account changes its own password), which stays, bound to the new
@@ -1506,7 +1535,22 @@ class UserStore:
         hold as the write, after users.json was taken in (a reset made by
         another process — ``soniqboom-setadm`` — counts too; one that lands on
         disk while this change is saved wins the merge, and is reported the
-        same way)."""
+        same way).
+
+        The account's Subsonic API keys and a generated Subsonic app password
+        do not outlive the password: both are revoked in the same write (token
+        sign-in is then off, as after a removal, until a new app password is
+        generated).  A copy of the login password follows the new one, and a
+        removal stays a removal.  Keys or an app password another process
+        created while this change was being saved (taken in by the save's
+        merge) were made under the old password, and are revoked too.
+
+        Public share links follow the password the same way
+        (``core.shares.follow_password``, in this process — the server or
+        setadm): the account's links are revoked, except — with
+        ``keep_session_shares`` (the account changing its own password in the
+        web UI) — the links ``keep_token``'s session made, which follow the
+        new password."""
         validate_password(new_password)
         if expected_hash is not None:
             # Another process's change of the file first (a setadm reset).
@@ -1514,10 +1558,16 @@ class UserStore:
                 self._reconcile_with_disk()
         new_hash = hash_password(new_password)
         keep_h = _token_hash(keep_token) if keep_token else None
+        # (share links: older ones bound to the current password first; the
+        # ones this session keeps valid under the new one before it is set)
+        self._shares_prepare_password(user_id, new_hash,
+                                      keep_h if keep_session_shares else None)
+        n_keys = 0
+        app_pw_revoked = False
         # The token-mode secret follows the login password only when it IS a
-        # copy of it (seeded, never customised): a generated Subsonic app
-        # password — or an explicit removal ("") — survives a login-password
-        # change.  The custom flag answers that in O(1); only a record whose
+        # copy of it (seeded, never customised); a generated Subsonic app
+        # password is revoked, and an explicit removal ("") stays.  The custom
+        # flag answers that in O(1); only a record whose
         # flag is still unknown pays one scrypt check, on this rare path —
         # outside the in-process lock (other writers, some on the event loop,
         # take it), then the record is re-checked under it and the change
@@ -1537,9 +1587,7 @@ class UserStore:
                 user = self._users.get(user_id)
                 if not user:
                     raise KeyError(user_id)
-                if expected_hash is not None and not secrets.compare_digest(
-                        user.password_hash.encode("utf-8"), expected_hash.encode("utf-8")):
-                    raise PasswordChangedMeanwhile(user_id)
+                _check_password_unchanged(user, expected_hash)
                 now = (user.subsonic_password, user.password_hash, self._ss_custom.get(user_id),
                        user_id in self._ss_raw)
                 if now != seen:
@@ -1565,8 +1613,14 @@ class UserStore:
                 if follows:
                     user.subsonic_password = new_password
                     self._ss_custom[user_id] = False
-                elif sp and known is None:
-                    self._ss_custom[user_id] = True
+                elif sp or held:
+                    # A generated app password — or a secret this process
+                    # can't read, so can't show to be a copy — is revoked:
+                    # token sign-in is off until a new one is generated.
+                    self._revoke_app_password(user)
+                    app_pw_revoked = True
+                n_keys = self._drop_api_keys(user_id)
+                self._ss_made_under.pop(user_id, None)
                 self._pw_verified.pop(user_id, None)
                 # (the addresses that signed in with the old password are no
                 # longer vouched for by the lockout's slow-down)
@@ -1581,12 +1635,89 @@ class UserStore:
                 break
         self._save()
         self._write_sessions()
+        user = self._users.get(user_id)
+        if user is not None and user.password_hash == new_hash:
+            # The save merged users.json: a key or a generated app password
+            # another process created meanwhile came in with it — made under
+            # the old password, so revoked as well.  (One made in this
+            # process with the NEW password meanwhile stays.)
+            new_bind = _pw_binding(new_hash)
+            with self._lock:
+                late_keys = self._drop_api_keys(
+                    user_id, only=lambda k: self._key_made_under.get(k["id"]) != new_bind)
+                late_pw = (self._ss_custom.get(user_id) is True
+                           and self._ss_made_under.get(user_id) != new_bind)
+                if late_pw:
+                    self._revoke_app_password(user)
+            if late_keys or late_pw:
+                n_keys += late_keys
+                app_pw_revoked = app_pw_revoked or late_pw
+                self._save()
+        if user is not None and user.password_hash == new_hash:
+            keep_share_h = keep_h if (keep_session_shares and keep_rec is not None) else None
+            self._shares_follow_password(user_id, new_hash, keep_share_h)
+        if n_keys or app_pw_revoked:
+            log.info("Password of '%s' changed: revoked %d Subsonic API key(s)%s",
+                     user.username if user is not None else user_id, n_keys,
+                     " and the generated Subsonic app password" if app_pw_revoked else "")
         if expected_hash is not None:
             # The save merged users.json: a reset another process wrote
             # meanwhile took the field (``_merge_disk``) — this change lost.
-            user = self._users.get(user_id)
             if user is not None and user.password_hash != new_hash:
                 raise PasswordChangedMeanwhile(user_id)
+
+    def _shares_follow_password(self, user_id: str, new_hash: str,
+                                keep_session: "str | None") -> None:
+        """The account's share links after a password change (best effort:
+        a failure is logged — the links are dead anyway, their ``made.pw``
+        no longer matches)."""
+        try:
+            from soniqboom.core import shares as _shares
+            _shares.follow_password(self._data_dir, user_id, _pw_binding(new_hash),
+                                    keep_session=keep_session)
+        except Exception:                                   # noqa: BLE001
+            log.exception("Share links of a user whose password changed could not be "
+                          "revoked in the file (they no longer play)")
+        try:
+            from soniqboom.core import channels as _channels
+            _channels.follow_password(self._data_dir, user_id, _pw_binding(new_hash),
+                                      keep_session=keep_session)
+        except Exception:                                   # noqa: BLE001
+            log.exception("Channel URLs of a user whose password changed could not be "
+                          "revoked in the file (they no longer play)")
+
+    def _shares_revoke_made(self, user_id: str, via: str, ref: "str | None" = None) -> None:
+        try:
+            from soniqboom.core import shares as _shares
+            _shares.revoke_made(self._data_dir, user_id, via, ref)
+        except Exception:                                   # noqa: BLE001
+            log.exception("Share links made through an ended credential could not be revoked")
+
+    def _shares_prepare_password(self, user_id: str, new_hash: str,
+                                 keep_session: "str | None") -> None:
+        try:
+            from soniqboom.core import shares as _shares
+            user = self._users.get(user_id)
+            if user is None:
+                return
+            _shares.prepare_password(self._data_dir, user_id, _pw_binding(user.password_hash),
+                                     _pw_binding(new_hash), keep_session=keep_session, users=self)
+        except Exception:                                   # noqa: BLE001
+            log.exception("Share links could not be prepared for a password change")
+
+    def _shares_revoke(self, user_id: str, why: str) -> None:
+        try:
+            from soniqboom.core import shares as _shares
+            _shares.revoke_owner(self._data_dir, user_id)
+        except Exception:                                   # noqa: BLE001
+            log.exception("Share links of a user (%s) could not be revoked in the file", why)
+        try:
+            # Channels follow the same rules (core/channels.py): a demotion
+            # revokes their URLs, a deletion deletes them.
+            from soniqboom.core import channels as _channels
+            _channels.revoke_owner(self._data_dir, user_id, delete=(why == "deleted"))
+        except Exception:                                   # noqa: BLE001
+            log.exception("Channels of a user (%s) could not be revoked in the file", why)
 
     def delete(self, user_id: str) -> None:
         # The check and the removal under one hold of the in-process lock:
@@ -1609,39 +1740,143 @@ class UserStore:
                     )
             self._users.pop(user_id, None)
             self._by_username.pop(user.username.lower(), None)
-            for k in self._api_keys.pop(user_id, None) or ():
-                self._by_api_key_hash.pop(k["sha256"], None)
-                self._api_key_last_used.pop(k["id"], None)
+            self._drop_api_keys(user_id)
             self._pw_verified.pop(user_id, None)
             self._ss_custom.pop(user_id, None)
         self._purge_sessions_for(user_id)
         self._save()
         self._write_sessions()
+        self._shares_revoke(user_id, "deleted")      # (setadm too: in its own process)
         log.info("Deleted user '%s'", user.username)
+
+    def set_library_access(self, user_id: str, spec) -> User:
+        """Set which music folders, shares and online collections the account
+        sees (``core/access.normalize_spec``: None = everything; raises
+        ValueError on a bad value, KeyError for no such account).  The live
+        record changes, so the account's next request — any session, API key
+        or Subsonic login — follows it (``access.for_user``)."""
+        from soniqboom.core.access import normalize_spec
+        spec = normalize_spec(spec)
+        with self._lock:
+            user = self._users.get(user_id)
+            if not user:
+                raise KeyError(user_id)
+            user.library_access = spec
+        self._save()
+        log.info("Library access of '%s' set to %s", user.username,
+                 "everything" if spec is None else
+                 f"{len(spec['roots'])} folder(s), {len(spec['collections'])} collection(s)")
+        return user
+
+    def _revoke_app_password(self, user: User) -> None:
+        """Revoke ``user``'s generated Subsonic app password (caller holds
+        ``_lock``): kept as "" — token sign-in off, as after a removal."""
+        user.subsonic_password = ""
+        self._ss_custom[user.id] = False
+        self._ss_raw.pop(user.id, None)
+
+    def set_subsonic_password(self, user_id: str, password: str, *,
+                              expected_hash: str | None = None) -> User:
+        """Set (a non-empty ``password``: a generated app password) or remove
+        ("") ``user_id``'s Subsonic app password.  ``expected_hash``: the
+        password hash the caller's login password was verified against — a
+        change of the password since (a reset, another process's included)
+        raises ``PasswordChangedMeanwhile`` and keeps nothing.  ``KeyError``
+        for an unknown user."""
+        if expected_hash is not None:
+            with self._flock(), self._lock:
+                self._reconcile_with_disk()     # (a reset another process wrote)
+        with self._lock:
+            user = self._users.get(user_id)
+            if user is None:
+                raise KeyError(user_id)
+            _check_password_unchanged(user, expected_hash)
+            had_app_password = bool(user.subsonic_password) and self._ss_custom.get(user_id) is True
+            user.subsonic_password = password
+            self._ss_custom[user_id] = bool(password)
+            if password:
+                self._ss_made_under[user_id] = _pw_binding(user.password_hash)
+            else:
+                self._ss_made_under.pop(user_id, None)
+        self._save()
+        if had_app_password:
+            # Replaced or removed: the share links made through the old app
+            # password end with it (core/shares.py).
+            self._shares_revoke_made(user_id, "app_password")
+        user = self._users.get(user_id)
+        if user is None:
+            raise KeyError(user_id)
+        if expected_hash is not None and password and user.password_hash != expected_hash:
+            # A reset written by another process came in with the save's
+            # merge: this call's secret, if it survived the merge, is taken
+            # back; if the merge took the reset's secret (a copy of the new
+            # password) but kept this call's custom flag, the flag goes back
+            # to unknown (``set_password`` learns it with one scrypt check).
+            with self._lock:
+                self._ss_made_under.pop(user_id, None)
+                if user.subsonic_password == password:
+                    self._revoke_app_password(user)
+                elif self._ss_custom.get(user_id) is True:
+                    self._ss_custom.pop(user_id, None)
+            self._save()
+            raise PasswordChangedMeanwhile(user_id)
+        return user
 
     # ── OpenSubsonic API keys ────────────────────────────────────────────
 
-    def create_api_key(self, user_id: str, name: str = "") -> tuple[str, dict]:
+    def _drop_api_keys(self, user_id: str, only=None) -> int:
+        """Remove ``user_id``'s API keys — every one, or those ``only(key)``
+        picks (caller holds ``_lock``); how many were removed."""
+        lst = self._api_keys.get(user_id) or []
+        gone = [k for k in lst if only is None or only(k)]
+        keep = [k for k in lst if k not in gone]
+        if keep:
+            self._api_keys[user_id] = keep
+        else:
+            self._api_keys.pop(user_id, None)
+        for k in gone:
+            self._by_api_key_hash.pop(k["sha256"], None)
+            self._api_key_last_used.pop(k["id"], None)
+            self._key_made_under.pop(k["id"], None)
+        return len(gone)
+
+    def create_api_key(self, user_id: str, name: str = "", *,
+                       expected_hash: str | None = None) -> tuple[str, dict]:
         """Mint a key for ``user_id``: ``(plaintext, public entry)``.  The
         plaintext exists only in this return value — users.json keeps its
         sha256.  Raises ``KeyError`` for an unknown user, ``ValueError`` at
-        the per-user cap."""
+        the per-user cap.  ``expected_hash``: the password hash the caller's
+        login password was verified against — a change of the password since
+        (a reset, another process's included) raises
+        ``PasswordChangedMeanwhile`` and keeps no key."""
         key = secrets.token_urlsafe(32)          # 256 bits of entropy
         ent = {"id": secrets.token_hex(8),
                "name": " ".join((name or "").split())[:_API_KEY_NAME_MAX],
                "sha256": _api_key_hash(key), "created": time.time()}
+        if expected_hash is not None:
+            with self._flock(), self._lock:
+                self._reconcile_with_disk()     # (a reset another process wrote)
         with self._lock:
             # (under the lock: a delete — another thread — can't leave a key
             # behind for an account that is gone)
-            if user_id not in self._users:
+            user = self._users.get(user_id)
+            if user is None:
                 raise KeyError(user_id)
+            _check_password_unchanged(user, expected_hash)
             lst = self._api_keys.setdefault(user_id, [])
             if len(lst) >= _MAX_API_KEYS_PER_USER:
                 raise ValueError(f"At most {_MAX_API_KEYS_PER_USER} API keys per account — "
                                  "revoke one first.")
             lst.append(ent)
             self._by_api_key_hash[ent["sha256"]] = (user_id, ent["id"])
+            self._key_made_under[ent["id"]] = _pw_binding(user.password_hash)
         self._save()
+        if expected_hash is not None:
+            user = self._users.get(user_id)
+            if user is None or user.password_hash != expected_hash:
+                # A reset written by another process came in with the save's merge.
+                self.revoke_api_key(user_id, ent["id"])
+                raise PasswordChangedMeanwhile(user_id)
         return key, self._public_key(ent)
 
     def _public_key(self, ent: dict) -> dict:
@@ -1664,8 +1899,51 @@ class UserStore:
                 self._api_keys.pop(user_id, None)
             self._by_api_key_hash.pop(hit["sha256"], None)
             self._api_key_last_used.pop(key_id, None)
+            self._key_made_under.pop(key_id, None)
         self._save()
+        # The public share links made through this key end with it.
+        self._shares_revoke_made(user_id, "apikey", key_id)
         return True
+
+    # ── What a share link's credential still is (core/shares.py ``refusal``) ──
+
+    def session_pw(self, token_hash: str, user_id: str) -> "str | None":
+        """The password binding of session ``token_hash`` of ``user_id`` (a
+        link made through it is bound to that), or None when it is gone."""
+        rec = self._sessions.get(token_hash)
+        if rec is None or rec.get("user_id") != user_id:
+            return None
+        if rec.get("expiry", 0) and rec["expiry"] < time.time():
+            return None
+        return rec.get("pw")
+
+    def api_key_alive(self, user_id: str, key_id: str) -> bool:
+        return any(k.get("id") == key_id for k in self._api_keys.get(user_id) or ())
+
+    def api_key_pw(self, user_id: str, key_id: str) -> "str | None":
+        """The password binding a key was made under (keys never outlive the
+        password: an existing key without a record here is the current
+        one's), None when the key is gone."""
+        if not self.api_key_alive(user_id, key_id):
+            return None
+        made = self._key_made_under.get(key_id)
+        if made is not None:
+            return made
+        user = self._users.get(user_id)
+        return _pw_binding(user.password_hash) if user else None
+
+    def app_password_live(self, user_id: str) -> bool:
+        user = self._users.get(user_id)
+        return bool(user and user.subsonic_password and self._ss_custom.get(user_id) is True)
+
+    def app_password_pw(self, user_id: str) -> "str | None":
+        if not self.app_password_live(user_id):
+            return None
+        made = self._ss_made_under.get(user_id)
+        if made is not None:
+            return made
+        user = self._users.get(user_id)
+        return _pw_binding(user.password_hash) if user else None
 
     def lookup_api_key(self, key: str) -> User | None:
         """The enabled user owning ``key``, else None.  One sha256 + one dict
@@ -2314,6 +2592,55 @@ class UserStore:
             self._sessions = restored
         if restored:
             log.info("Restored %d session(s) from %s", len(restored), self._sessions_path.name)
+
+    # ── Single sign-on fields (core/sso.py, api/sso.py) ─────────────────
+
+    _SSO_FIELDS = ("auth_source", "email", "oidc_iss", "oidc_sub")
+
+    def find_oidc(self, iss: str, sub: str) -> User | None:
+        """The account linked to the OIDC identity ``(iss, sub)``."""
+        if not (iss and sub):
+            return None
+        for u in self._users.values():
+            if u.oidc_sub == sub and u.oidc_iss == iss:
+                return u
+        return None
+
+    def find_by_email(self, email: str) -> list[User]:
+        """The accounts whose ``email`` is ``email`` (ignoring case)."""
+        e = (email or "").strip().casefold()
+        if not e:
+            return []
+        return [u for u in self._users.values() if (u.email or "").casefold() == e]
+
+    def set_sso_fields(self, user_id: str, **fields) -> User:
+        """Set the single sign-on fields of an account (``auth_source``,
+        ``email``, ``oidc_iss``, ``oidc_sub``; "" or None clears one)."""
+        bad = set(fields) - set(self._SSO_FIELDS)
+        if bad:
+            raise ValueError(f"not a sign-on field: {sorted(bad)}")
+        with self._lock:
+            user = self._users.get(user_id)
+            if user is None:
+                raise KeyError(user_id)
+            for k, v in fields.items():
+                setattr(user, k, (v.strip() if isinstance(v, str) else None) or None)
+        self._save()
+        return user
+
+    def record_sso_sign_in(self, user_id: str) -> None:
+        """A sign-in through the proxy header or OIDC: the last-sign-in stamp
+        (written at most once an hour, as for a password sign-in)."""
+        user = self._users.get(user_id)
+        if user is None:
+            return
+        now = time.time()
+        user.last_login_at = now
+        if now - self._login_persisted.get(user_id, 0.0) >= _LAST_LOGIN_PERSIST_SEC:
+            try:
+                self._save()
+            except OSError:
+                log.error("users.json not written after a sign-in", exc_info=True)
 
 
 # ── Singleton accessor ───────────────────────────────────────────────────────

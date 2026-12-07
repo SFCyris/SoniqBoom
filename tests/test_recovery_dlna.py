@@ -47,7 +47,7 @@ def dlna(tmp_data_dir, monkeypatch):
     set_instance(DLNAServer(base_url="http://testserver", friendly_name="T"))
     app = FastAPI()
     app.include_router(dlna_upnp.router)
-    c = TestClient(app)
+    c = TestClient(app, client=("192.168.1.20", 40000))
 
     def call(act="Browse"):
         return c.post("/dlna/cds/control", content=_BROWSE.format(act=act),

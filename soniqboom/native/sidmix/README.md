@@ -16,6 +16,7 @@ seconds of emulation away from where it was asked for.
 
 ```
 sidmix [options] FILE
+sidmix --notes=NOTES_FILE [options] FILE
 sidmix --version
 ```
 
@@ -77,6 +78,28 @@ stayed a zombie until its run ended.
 
 Exit status 0 at the end of input, 1 when the file can't be played, 2 on
 usage.
+
+## The tune's notes (`--notes`, 1.5)
+
+`sidmix --notes=NOTES_FILE [the same options] FILE` plays the tune once — no
+checkpoints, no commands on stdin — and writes into `NOTES_FILE`, for the
+Logic Pro export (`soniqboom/core/daw/sidnotes.py`):
+
+```
+notes <rate> <chips> <pal|ntsc>
+<frame> <voice> <control> <frequency>      one line per change
+end <frames>
+```
+
+After every emulation step (2000 CPU cycles, ~2 ms) it reads each chip's
+registers (`sidplayfp::getSidStatus`) and writes a line for every voice
+(0-based, three per chip) whose control register (bit 0 the gate, bits 4–7
+the waveform) or frequency register changed, with the output frame the step
+began at.  stdout gets `end <frames>` (or an `error` line, exit status 1).
+The notes come from the C64, not from the SID emulation: a developer's build
+with `-DSIDMIX_SIDLITE` (libsidplayfp's own SIDLite builder, for a machine
+without libresidfp) writes the same notes; it is never the installed sidmix —
+its mixes are not reSIDfp's.
 
 ## How it plays
 

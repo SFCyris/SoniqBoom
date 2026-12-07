@@ -38,9 +38,8 @@
 import { Player } from './player.js';
 import { Auth } from './auth.js';
 import { Offline } from './offline.js';
+import { esc } from './utils.js';
 
-const ESC = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
-const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ESC[c]);
 
 // A defect found when an archive was opened (core/online_catalog.py), not at scan.
 const OPENED_RE = /^The archive is damaged/;

@@ -37,6 +37,7 @@ import os
 import re
 import shutil
 import tempfile
+import threading
 import time
 from collections import OrderedDict
 from pathlib import Path
@@ -221,6 +222,17 @@ def gme_inputs(path: Path, subsong: int,
     return data, duration, fade_at
 
 
+def _gme_slot(track_id, subsong: int) -> int:
+    """The libgme song slot tune ``subsong`` of ``track_id`` plays, as
+    playback hands it to libgme (``stream.gme_slot``: a HES / KSS file's
+    ``tune_slots`` entry, else the index) — every libgme render here (the
+    meter's pass, the mixer's renders, gmemix) is of that slot.  The tune
+    index stays the key (the wire, the cache keys); only libgme gets the
+    slot."""
+    from soniqboom.api import stream as _s
+    return _s.gme_slot(track_id, int(subsong))
+
+
 async def _gme_inputs_async(path: Path, subsong: int):
     """``gme_inputs`` with only the file read on the playback I/O pool (its
     mount turn); the plan (GYM inflation, libgme's lengths) in a worker."""
@@ -240,8 +252,9 @@ async def _gme_vu(ent: dict, wav: Path, key: str) -> "object | None":
     from soniqboom.core import gme_voices
     if not gme_voices.is_available():
         return None
+    slot = _gme_slot(ent.get("track_id"), ent["subsong"])
     try:
-        inputs = await _gme_inputs_async(ent["src"], ent["subsong"])
+        inputs = await _gme_inputs_async(ent["src"], slot)
     except (OSError, ValueError):
         return None
     if inputs is None:
@@ -251,11 +264,11 @@ async def _gme_vu(ent: dict, wav: Path, key: str) -> "object | None":
     if ref_frames <= 0 or ref_frames > _MAX_TUNE_S * 44100:
         return None
     async with _s._bg_render_sem.slot(_s.PRIO_VU):
-        lead = await _owned(gme_voices.lead_in_frames, data, ent["subsong"])
+        lead = await _owned(gme_voices.lead_in_frames, data, slot)
     if lead is None:
         return None
     builder = await _owned(functools.partial(
-        gme_voices.VuBuilder, data, ent["subsong"], ref_frames=ref_frames,
+        gme_voices.VuBuilder, data, slot, ref_frames=ref_frames,
         fade_at_ms=gme_voices.fade_ms(duration, fade_at), lead_in=lead))
     try:
         while not builder.done:
@@ -472,6 +485,11 @@ async def _run_chip_vu(key: str, ent: dict) -> None:
 #           mixer act on the voices still heard);
 #           without sidmix, sidplayfp -u<n> from
 #           the start
+#   tracker core/trackmix (below): libopenmpt as     libopenmpt, one render per
+#           openmpt123 renders the reference, the   channel with the others
+#           channels left out muted, from the       muted, at the scope rate
+#           checkpoint before the playhead; without
+#           it (the macOS app), from the start
 #
 # They run in the background gate: a mix at PRIO_NEXT (it is being listened
 # to), scopes at PRIO_VU (cosmetic) — never a playback slot.  A mix from a
@@ -498,9 +516,13 @@ def note_voice_source(family: str, track_id: str, subsong: int, cache_key: str,
     """Remember what a play of ``track_id`` tune ``subsong`` rendered (the
     voice mixer renders from the same source).  A dict write."""
     k = (track_id, int(subsong))
+    prev = _SOURCES.get(k)
     _SOURCES[k] = {"family": "adlib" if family == "imf" else family,
                    "cache_key": cache_key, "src": Path(src_path), "pin": zip_pin_id,
-                   "duration": duration}
+                   "duration": duration, "track_id": track_id,
+                   # (when this render of the tune was first asked for: how long it has played)
+                   "noted_at": (prev["noted_at"] if prev and prev.get("cache_key") == cache_key
+                                and prev.get("noted_at") else time.monotonic())}
     _SOURCES.move_to_end(k)
     while len(_SOURCES) > _SOURCES_MAX:
         _SOURCES.popitem(last=False)
@@ -531,6 +553,17 @@ class _Job:
         self.base: "int | None" = 0
         self.sidmix = False
         self.sidmix_at: "int | None" = None  # the frame its branch is asked for (pre-roll in)
+        self.fmt = "s16"              # a mix's samples: "s16", or "f32" (a tracker's: its reference's)
+        self.cache_key: "str | None" = None   # the render it was made for (``_start_job``)
+        self.slot: "int | None" = None        # … a libgme one: the song slot (``_gme_slot``)
+        self.pace_to = 1 << 62        # a tracker mix: renders no further than this frame
+        # A tracker scope job: per channel, window index → int16 mono
+        # (``_tracker_scope_job``); ``wf`` frames a window, ``focus`` (playhead
+        # frame, first and last channel shown), ``wake`` (a new focus).
+        self.wins: "list[dict] | None" = None
+        self.wf = 1
+        self.focus: "tuple | None" = None
+        self.wake = asyncio.Event()
 
     def frames_ready(self) -> int:
         """Frames every voice can be read to.  A mix: its render's.  A scope
@@ -539,6 +572,8 @@ class _Job:
         started (they wait for background render slots one after another: 9
         of them for a 3SID tune), reads silent there (``read``), so the voices
         already rendering show without waiting for the last one to start."""
+        if self.wins is not None:
+            return self.total or 0
         if not self.measure:
             return self.ready
         started = [f for f in self.files if f is not None]
@@ -554,9 +589,20 @@ class _Job:
         n = (n or 0) + (self.base or 0)
         return n if self.total is None else min(n, self.total)
 
-    def covered(self, end: int) -> bool:
+    def win_has(self, v: int, start: int, end: int) -> bool:
+        """A tracker scope job: has voice ``v`` every window over frames
+        [start, end)?"""
+        if self.wins is None or end <= start:
+            return False
+        w = self.wins[v]
+        return all(k in w for k in range(max(0, start) // self.wf, (end - 1) // self.wf + 1))
+
+    def covered(self, end: int, start: "int | None" = None) -> bool:
         """Has every voice been rendered up to frame ``end`` (a scope made by
-        renders of their own — ``frames_ready`` goes by the furthest one)?"""
+        renders of their own — ``frames_ready`` goes by the furthest one;
+        a tracker scope job: over [``start``, ``end``))?"""
+        if self.wins is not None:
+            return all(self.win_has(v, start or 0, end) for v in range(len(self.wins)))
         if not self.measure or self.kind != "scope":
             return True
         if not self.files or any(f is None for f in self.files):
@@ -573,6 +619,21 @@ class _Job:
         """Frames [start, start + count): a mix interleaved, a scope one
         voice after another (planar).  Blocking."""
         import array
+        if self.wins is not None:
+            parts = []
+            for w in self.wins:
+                buf = bytearray(2 * count)
+                f = start
+                while f < start + count:
+                    k, off = divmod(f, self.wf)
+                    take = min(self.wf - off, start + count - f)
+                    seg = w.get(k)
+                    if seg is not None:
+                        chunk = seg[2 * off:2 * (off + take)]
+                        buf[2 * (f - start):2 * (f - start) + len(chunk)] = chunk
+                    f += take
+                parts.append(bytes(buf))
+            return b"".join(parts)
         out = []
         rel = start - (self.base or 0)
         pad = min(count, max(0, -rel))         # (frames before the file's first: silence)
@@ -621,7 +682,8 @@ def _sweep_jobs() -> None:
         # (idle: no ask for _SIDMIX_IDLE_S — or, a tune longer than that, for
         # its length and a minute: a run started ahead as it began to play is
         # still there for a first Mute late in it)
-        idle = max(_SIDMIX_IDLE_S, (run.total or 0) / MIX_RATE + 60.0)
+        idle = max(_SIDMIX_IDLE_S, (run.total or 0) / (
+            _TRACKER_RATE if run.name == "trackmix" else MIX_RATE) + 60.0)
         if run.gone() or now - run.last > idle:
             _SIDMIX_RUNS.pop(k, None)
             # (a run whose own process died: a branch still rendering a mix
@@ -650,11 +712,16 @@ def _ensure_sweeper() -> None:
 
 
 def _voice_family(track) -> "str | None":
-    """Which voice mixer plays this track: "gme", "adlib", "sid" or None —
-    as playback routes it (``stream._render_ident``)."""
+    """Which voice mixer plays this track: "gme", "adlib", "sid", "tracker"
+    or None — as playback routes it (``stream._render_ident``; a module uade
+    plays — an Amiga prefix name, a ``.mod`` the scan found to be uade's — is
+    None: uade has no channel mutes)."""
     from soniqboom.api import stream as _s
-    if str(getattr(track, "format", "") or "").split("/")[0].strip() == "SID":
+    fmt = str(getattr(track, "format", "") or "")
+    if fmt.split("/")[0].strip() == "SID":
         return "sid"
+    if fmt == "Imago Orpheus":
+        return None              # (a tracker ``.imf``: no AdLib tune, and not libopenmpt's route)
     try:
         ext, uade_named = _s._render_ident(getattr(track, "path", "") or "", track)
     except Exception:                                   # noqa: BLE001
@@ -665,6 +732,8 @@ def _voice_family(track) -> "str | None":
         return "gme"
     if ext in _s._ADLIB_EXTS or ext == ".imf":
         return "adlib"
+    if ext in _s._TRACKER_EXTS:
+        return "tracker"
     return None
 
 
@@ -732,11 +801,15 @@ def _opl_channels(names: "list[str]") -> "list[int]":
     return out
 
 
-async def voices_info(track, track_id: str, subsong: int, warm: bool = False) -> dict:
+async def voices_info(track, track_id: str, subsong: int, warm: bool = False,
+                      runs: bool = True) -> dict:
     """What the voice mixer offers for this tune (``GET …/voices``).  ``warm``:
     a read-ahead (``frontend/js/voices/warm.js``) — the tune's mix run is
     started, and nothing else: no per-voice meter pass is asked for (the
-    meter asks for it when it shows), no reference length rendered."""
+    meter asks for it when it shows), no reference length rendered.  ``runs`` False: the voices are
+    read — a console chiptune's and an AdLib tune's per-voice pass asked for —
+    and no mix run is started (an export of a tune nobody plays:
+    ``export_audio._primed``)."""
     fam = _voice_family(track)
     info = {"family": fam, "voices": [], "mute": False, "scope": False,
             "rate": MIX_RATE, "scope_rate": MIX_RATE // 2, "pending": False,
@@ -753,10 +826,31 @@ async def voices_info(track, track_id: str, subsong: int, warm: bool = False) ->
         if not _s._find_renderer(_s.settings.sidplayfp_path, "sidplayfp"):
             info["reason"] = "unsupported"
             return info
-        info.update(voices=_sid_voice_names(track), mute=True, scope=True)
+        info.update(voices=_sid_voice_names(track), mute=True, scope=True, source=True)
         # (the Voices tab is open on the tune that plays: sidmix's run starts
         # now, so its checkpoints are past the playhead when a voice is muted)
-        sidmix_warm(track, track_id, int(subsong), src)
+        if runs:
+            sidmix_warm(track, track_id, int(subsong), src)
+        return info
+    if fam == "tracker":
+        too_long = float(getattr(track, "duration", 0) or 0) > _TRACKER_MAX_S
+        try:
+            names = (await _tracker_voices(src)
+                     if src["family"] == "tracker" and not too_long else None)
+        except _NotReadable:
+            info["pending"] = True          # (read again shortly: the client polls)
+            return info
+        if not names:
+            info["reason"] = "unsupported"
+            return info
+        inst = await _tracker_instrument_list(src)
+        info.update(voices=names, mute=True, scope=True, rate=_TRACKER_RATE,
+                    scope_rate=_tracker_scope_rate(len(names)), source=True,
+                    instruments=len(inst), instrument_list=inst)
+        # (the playing tune's voices were read: its trackmix run starts once
+        # its reference render is cached, so a Mute picks up where it plays)
+        if runs:
+            trackmix_warm(track_id, int(subsong), src, at_once=not warm)
         return info
     if src["family"] == "gme":
         if not _family_supported(
@@ -767,14 +861,16 @@ async def voices_info(track, track_id: str, subsong: int, warm: bool = False) ->
         # (the panel shows the playing tune, or the page reads ahead: gmemix's
         # run starts now — also before the meter's pass has named the voices —
         # so its checkpoints are past the playhead when a voice is muted)
-        gmemix_warm(track_id, int(subsong), src)
+        if runs:
+            gmemix_warm(track_id, int(subsong), src)
         if warm:
             return info
     if fam == "adlib":
         if _oplvoices_binary() is None:
             info["reason"] = "unsupported"
             return info
-        oplmix_warm(track_id, int(subsong), src)
+        if runs:
+            oplmix_warm(track_id, int(subsong), src)
         if warm:
             return info
     names = await asyncio.to_thread(_sidecar_names, track_id, int(subsong))
@@ -791,7 +887,7 @@ async def voices_info(track, track_id: str, subsong: int, warm: bool = False) ->
         return info
     if fam == "adlib":
         info["scope_rate"] = _adlib_rate() // 2
-    info.update(voices=names, mute=True, scope=True)
+    info.update(voices=names, mute=True, scope=True, source=True)
     return info
 
 
@@ -844,6 +940,13 @@ async def _start_job(track, track_id: str, subsong: int, kind: str, mask: int,
     the checkpoint before it)."""
     key = _job_key(track_id, subsong, kind, mask)
     job = _JOBS.get(key)
+    # (libgme: the song slot it renders — a HES / KSS tune remapped since is another render)
+    slot = _gme_slot(track_id, subsong) if src.get("family") == "gme" else None
+    if job is not None and (job.cache_key not in (None, src.get("cache_key"))
+                            or job.slot != slot) and not job.pins:
+        _JOBS.pop(key, None)                     # (another render of the tune: new settings)
+        job.close()
+        job = None
     if job is not None:
         _JOBS.move_to_end(key)
         job.last = time.monotonic()
@@ -856,7 +959,17 @@ async def _start_job(track, track_id: str, subsong: int, kind: str, mask: int,
         for k in mine[:-1]:
             _JOBS.pop(k).close()
     fam = src["family"]
-    if fam == "gme":
+    if fam == "tracker":
+        n = len(_TRACKER_NAMES_BY_KEY.get(src["cache_key"]) or ())
+        job = _Job(key, kind, _TRACKER_RATE if kind == "mix" else _tracker_scope_rate(n),
+                   2 if kind == "mix" else 0)
+        if kind == "mix":
+            job.fmt, job.base = "f32", None
+            job.task = asyncio.ensure_future(
+                _tracker_mix_job(job, src, int(subsong), int(mask), track_id, int(start)))
+        else:
+            job.task = asyncio.ensure_future(_tracker_scope_job(job, src, int(subsong)))
+    elif fam == "gme":
         job = _Job(key, kind, MIX_RATE if kind == "mix" else MIX_RATE // 2,
                    2 if kind == "mix" else 0)
         if kind == "mix" and _gmemix_ok():
@@ -887,6 +1000,8 @@ async def _start_job(track, track_id: str, subsong: int, kind: str, mask: int,
                 _sidmix_job(job, src, track, track_id, int(subsong), int(mask), int(start)))
         else:
             job.task = asyncio.ensure_future(_sid_job(job, src, track, int(subsong), int(mask)))
+    job.cache_key = src.get("cache_key")
+    job.slot = slot
     _JOBS[key] = job
     _ensure_sweeper()
     return job
@@ -905,8 +1020,9 @@ async def _gme_job(job: _Job, src: dict, subsong: int, mask: int, track_id: str)
     from soniqboom.core.conversion_cache import get_cached
     renders: list = []
     fhs: list = []
+    slot = _gme_slot(track_id, subsong)                 # (the song slot the play rendered)
     try:
-        inputs = await _gme_inputs_async(src["src"], subsong)
+        inputs = await _gme_inputs_async(src["src"], slot)
         if inputs is None or not gme_voices.is_available():
             raise ValueError("libgme does not make this render")
         data, duration, fade_at = inputs
@@ -914,8 +1030,8 @@ async def _gme_job(job: _Job, src: dict, subsong: int, mask: int, track_id: str)
         async with _s._bg_render_sem.slot(_s.PRIO_NEXT if job.kind == "mix" else _s.PRIO_VU):
             total = (await asyncio.to_thread(_wav_frames, wav) if wav is not None
                      else await _owned(gme_voices.reference_frames, data,
-                                       subsong, duration, fade_at))
-            lead = await _owned(gme_voices.lead_in_frames, data, subsong)
+                                       slot, duration, fade_at))
+            lead = await _owned(gme_voices.lead_in_frames, data, slot)
         if lead is None or total <= 0:
             raise ValueError("no timeline")
         fade = gme_voices.fade_ms(duration, fade_at)
@@ -931,7 +1047,7 @@ async def _gme_job(job: _Job, src: dict, subsong: int, mask: int, track_id: str)
             job.total = total // 2
         for i, m in enumerate(masks):
             renders.append(await _owned(functools.partial(
-                gme_voices.VoiceRender, data, subsong, m, fade_at_ms=fade, lead_in=lead)))
+                gme_voices.VoiceRender, data, slot, m, fade_at_ms=fade, lead_in=lead)))
             p = job.work / f"v{i}.pcm"
             fhs.append(open(p, "wb"))
             job.files.append((p, 0, 4 if job.kind == "mix" else 2, 1))
@@ -1337,6 +1453,8 @@ class _SidMixRun:
         self.dead = False
         self.rate, self.channels, self.chips = MIX_RATE, 1, 1
         self.every = 1                                   # its checkpoints' interval (s)
+        self.sample_bytes = 2                            # (its branches' samples: s16, or f32)
+        self.failed: "str | None" = None                 # (what it said when it failed)
         self.ready = asyncio.Event()
         self.started: "dict[str, asyncio.Future]" = {}    # branch → its file's first frame
         self.finished: "dict[str, asyncio.Future]" = {}   # branch → the frame it ended at
@@ -1404,6 +1522,8 @@ class _SidMixRun:
                 self.rate, self.channels, self.chips = int(ev[1]), int(ev[2]), int(ev[3])
                 if len(ev) >= 5:
                     self.every = int(ev[4])
+                if len(ev) >= 6 and ev[5] == "f32":
+                    self.sample_bytes = 4
                 self._clean()
                 self.ready.set()
             elif kind == "snap" and len(ev) >= 2:
@@ -1427,7 +1547,10 @@ class _SidMixRun:
                     if f is not None and not f.done():
                         f.set_exception(ValueError(msg))
                 if bid == "-":
+                    self.failed = msg
                     log.info("voice mixer: %s: %s (%s)", self.name, msg, self.key)
+                    if self.name == "trackmix" and msg.startswith("differs"):
+                        _trackmix_differs(self.sig, msg)
         except (ValueError, IndexError):
             pass
 
@@ -1583,7 +1706,7 @@ def _drop_far_sidmix_job(track_id: str, subsong: int, mask: int, start: int) -> 
     job = _JOBS.get(key)
     if job is None or job.pins or job.error or not job.sidmix:
         return
-    pre = int(_SIDMIX_PREROLL_S * MIX_RATE)
+    pre = int(_SIDMIX_PREROLL_S * job.rate)
     if job.base is None:
         # Still waiting for the run (or its branch starting): asked from
         # before the frame it waits for — a seek back — or far past it.
@@ -1652,12 +1775,12 @@ async def _branch_job(job: _Job, start: int, get_run, mask: int, fallback, what:
     started when there is none, or None) from the checkpoint at or before
     frame ``start`` less ``_SIDMIX_PREROLL_S``; ``fallback`` — the render from
     the start — when the run can't make it.  The run's output is the job's
-    (``MIX_RATE``, the run's channels); the file starts at the checkpoint
+    (the job's rate, the run's channels and samples); the file starts at the checkpoint
     (``job.base``).  A branch that fails after it started (stopped, killed, a
     write error) gives way to ``fallback`` too, never an error the mixer
     shows."""
     out = job.work / "branch.pcm"       # (never the fallback's own file names)
-    at = max(0, int(start) - int(_SIDMIX_PREROLL_S * MIX_RATE))
+    at = max(0, int(start) - int(_SIDMIX_PREROLL_S * job.rate))
     job.sidmix, job.sidmix_at = True, at
     try:
         for attempt in (1, 2):
@@ -1677,7 +1800,7 @@ async def _branch_job(job: _Job, start: int, get_run, mask: int, fallback, what:
         await fallback()
         return
     job.channels = run.channels
-    job.files = [(out, 0, 2 * run.channels, 1)]
+    job.files = [(out, 0, run.sample_bytes * run.channels, 1)]
     job.measure = True
     job.total = run.total
     job.base = base
@@ -1690,7 +1813,8 @@ async def _branch_job(job: _Job, start: int, get_run, mask: int, fallback, what:
                 n = (await asyncio.to_thread(out.stat)).st_size
             except OSError:
                 n = 0
-            if n != size:
+            # (a tracker branch at the frame it may render to waits on purpose)
+            if n != size or job.base + n // job.files[0][2] + run.rate >= job.pace_to:
                 size, still = n, time.monotonic()
             elif not fin.done() and time.monotonic() - still > _SIDMIX_STALL_S:
                 raise ValueError(f"the {run.name} branch stopped")
@@ -1761,7 +1885,8 @@ async def _gmemix_cmd(src: dict, subsong: int,
     from soniqboom.core import gme_voices
     from soniqboom.core.conversion_cache import get_cached
     import sys
-    inputs = await _gme_inputs_async(src["src"], subsong)
+    slot = _gme_slot(src.get("track_id"), subsong)      # (the song slot the play rendered)
+    inputs = await _gme_inputs_async(src["src"], slot)
     if inputs is None:
         return None
     data, duration, fade_at = inputs
@@ -1770,8 +1895,8 @@ async def _gmemix_cmd(src: dict, subsong: int,
         return None
     async with _s._bg_render_sem.slot(_s.PRIO_NEXT):
         total = (await asyncio.to_thread(_wav_frames, wav) if wav is not None
-                 else await _owned(gme_voices.reference_frames, data, subsong, duration, fade_at))
-        lead = await _owned(gme_voices.lead_in_frames, data, subsong)
+                 else await _owned(gme_voices.reference_frames, data, slot, duration, fade_at))
+        lead = await _owned(gme_voices.lead_in_frames, data, slot)
     if lead is None or not (0 < total <= _MAX_TUNE_S * MIX_RATE):
         return None
     fade = gme_voices.fade_ms(duration, fade_at)
@@ -1784,9 +1909,15 @@ async def _gmemix_cmd(src: dict, subsong: int,
         return name
     name = await asyncio.to_thread(_spill)
     return ([sys.executable, "-I", "-m", "soniqboom.core.gmemix", "--data", name, "--rm-data",
-             "--subsong", str(int(subsong)), "--frames", str(total), "--lead", str(int(lead)),
+             "--subsong", str(int(slot)), "--frames", str(total), "--lead", str(int(lead)),
              "--fade", f"{int(fade[0])},{int(fade[1])}", "--every", str(every),
              "--nice", str(_SIDMIX_NICE)], total, [Path(name)])
+
+
+def _gmemix_sig(track_id: str, subsong: int, src: dict) -> tuple:
+    """What a tune's gmemix run renders: its reference render and the song
+    slot libgme plays (a run of the slot before a remap gives way)."""
+    return ("gmemix", src["cache_key"], _gme_slot(track_id, subsong))
 
 
 async def _gmemix_run(track_id: str, subsong: int, src: dict,
@@ -1797,7 +1928,7 @@ async def _gmemix_run(track_id: str, subsong: int, src: dict,
     if not _gmemix_ok():
         return None
     key = (track_id, int(subsong))
-    sig = ("gmemix", src["cache_key"])
+    sig = _gmemix_sig(track_id, subsong, src)
     run = _live_run(key, sig)
     if run is None:
         starting = _GMEMIX_STARTING.get(key)
@@ -1884,7 +2015,7 @@ def gmemix_warm(track_id: str, subsong: int, src: dict) -> None:
     already."""
     _LAST_WARM[0] = (track_id, int(subsong))
     run = _SIDMIX_RUNS.get((track_id, int(subsong)))
-    if run is not None and not run.gone():
+    if run is not None and not run.gone() and run.sig == _gmemix_sig(track_id, subsong, src):
         _sidmix_touch(track_id, subsong)
         return
     if not _gmemix_ok() or (track_id, int(subsong)) in _GMEMIX_STARTING:
@@ -2144,13 +2275,649 @@ async def _adlib_mix_job(job: _Job, src: dict, subsong: int, mask: int, track_id
     await _adlib_job(job, src, subsong, mask, track_id)
 
 
+# ── Tracker modules through core/trackmix ──────────────────────────────────
+#
+# A tracker module's reference render is openmpt123's (``stream.
+# _render_tracker``): libopenmpt, 48 kHz float.  Its mixes come from the same
+# library with the same plan (``stream.tracker_render_plan``: the Amiga
+# resampler ctls, the subsong, a loop count, the capture's cut and fade) read
+# in the same 50 ms blocks (``core/tracker_voices``) — every channel heard,
+# that is the reference bit for bit here, and the run checks it as it goes
+# (``core/trackmix``: compared with the cached WAV each second, up to
+# ``trackmix.TOLERANCE``; a run that differs ends, and no mix of that render
+# of that file is offered — ``_TRACKMIX_DIFFERS``, keyed by the file's size
+# and time too, so an edited module is looked at again).  Channels are muted
+# with libopenmpt's own channel mute: from the checkpoint on a branch is the
+# render with them muted from the start (measured: RMS 0).  The mix is 32-bit
+# float like the reference (``X-Voices-Format: f32``).  A branch renders at
+# most ``_TRACKMIX_AHEAD_S`` past what was last read (``<file>.want``,
+# ``trackmix.pace``): a mix kept but not heard stops growing.  Without the
+# helper (the macOS app bundle) a mix is the same render from the start,
+# in-process and paced alike (``_tracker_mix_render``), beside an every-
+# channel copy compared with the reference.
+#
+# The run is the read-ahead's (warm.js) only once the tune has played
+# ``_TRACKMIX_WARM_AFTER_S`` (a tune skipped sooner costs nothing), at nice
+# 19; opening the Voices tab or a Mute starts it at once.
+#
+# Scopes (only seen: libopenmpt's own interpolation, not the Amiga
+# resampler; one libopenmpt instance): ``_SCOPE_WIN_S`` windows, the one at
+# the playhead first for every channel — those shown in the tab first (the
+# client's ``vis``) — then outward, ahead first, round-robin across the
+# channels, within ``_SCOPE_BEHIND_WINS`` / ``_SCOPE_AHEAD_WINS`` windows of
+# the playhead (kept in memory; windows further away are dropped), at
+# ``PRIO_VU``.  A seek or a scroll re-orders what comes next.
+#
+# Modules openmpt123 doesn't play (an old MED module — zxtune; an early DSIK
+# one — milkyrender; anything uade plays) and modules longer than
+# ``_TRACKER_MAX_S`` have no mixer.
+
+_TRACKER_RATE = 48000                    # (= stream._TRACKER_RATE)
+_TRACKER_MAX_S = 1800.0                  # longest module with a mixer (libgme / AdLib: _MAX_TUNE_S)
+_MASK_BITS = 256                         # (more channels than libopenmpt's modules have)
+_TRACKMIX_CHECKPOINTS = 120              # (a forked Python process each, ~4.4 MB: a 30-min module's 15 s apart)
+_TRACKMIX_NICE = 19
+_TRACKMIX_AHEAD_S = 60.0                 # a branch renders this far past the last read, no further
+_TRACKMIX_WARM_AFTER_S = 20.0            # the read-ahead starts a run once the tune has played this long
+_READ_SAMPLES_MAX = 2 * _TRACKER_RATE * 20   # one answer of …/voices/pcm: samples, every voice together
+_SCOPE_WIN_S = 20.0
+_SCOPE_AHEAD_WINS = 6
+_SCOPE_BEHIND_WINS = 2
+_SCOPE_ORDER = (0, 1, -1, 2, 3, -2, 4, 5, 6)   # windows from the playhead's, ahead first
+_TRACKMIX_STARTING: "dict[tuple, asyncio.Future]" = {}
+_TRACKMIX_DELAYED: "set[tuple]" = set()          # read-aheads waiting for the tune to have played a while
+_TRACKMIX_DIFFERS: "OrderedDict[tuple, str]" = OrderedDict()  # file ident → what the run said
+_TRACKER_PLANS: "OrderedDict[tuple, dict]" = OrderedDict()    # file ident → ``_tracker_plan``
+_TRACKER_NAMES: "OrderedDict[tuple, list]" = OrderedDict()    # file ident → channel names
+_TRACKER_NAMES_BY_KEY: "OrderedDict[str, list]" = OrderedDict()   # cache key → the last names read
+
+
+def _tracker_scope_rate(voices: int) -> int:
+    """The scope rate of a module with ``voices`` channels: lower for many
+    (64 channels' scopes are 64 streams)."""
+    return 12000 if voices <= 32 else 8000            # (libopenmpt: 8 kHz at least)
+
+
+def _lru_put(d: "OrderedDict", k, v, cap: int = 16) -> None:
+    d[k] = v
+    d.move_to_end(k)
+    while len(d) > cap:
+        d.popitem(last=False)
+
+
+async def _src_ident(src: dict) -> tuple:
+    """(cache key, size, mtime) of the play's source: what a verdict on a
+    render (``_TRACKMIX_DIFFERS``) or a read of the module holds for — an
+    edited module (same id, same key) is another."""
+    try:
+        st = await asyncio.to_thread(os.stat, src["src"])
+        return (src["cache_key"], st.st_size, st.st_mtime_ns)
+    except OSError:
+        return (src["cache_key"], None, None)
+
+
+async def _differs(src: dict) -> bool:
+    return (await _src_ident(src)) in _TRACKMIX_DIFFERS
+
+
+def _trackmix_differs(sig, msg: str) -> None:
+    """A run found its render differs from the reference: no mixes of it."""
+    ident = sig[1] if isinstance(sig, tuple) and len(sig) > 1 else None
+    if ident:
+        _lru_put(_TRACKMIX_DIFFERS, ident, msg, 256)
+        log.warning("voice mixer: the tracker mix of %s %s — not offered", ident, msg)
+
+
+def _trackmix_ok() -> bool:
+    from soniqboom.core import tracker_voices
+    from soniqboom.core.merger import _is_bundled
+    import sys
+    return tracker_voices.is_available() and bool(sys.executable) and not _is_bundled()
+
+
+def _openmpt_plays(head: bytes) -> bool:
+    """Does ``_render_tracker`` hand a module starting with ``head`` to
+    openmpt123 (not an early DSIK — milkyrender — or old MED — zxtune)?"""
+    from soniqboom.api import stream as _s
+    return head[:4] != _s._DSM_EARLY_MAGIC and not _s._old_med(head[:4])
+
+
+async def _src_bytes(src: dict) -> "bytes | None":
+    """The module's bytes (a ZIP member pinned while it is read)."""
+    from soniqboom.api import stream as _s
+    if src.get("pin"):
+        _s._zip_pin(src["pin"])
+    try:
+        return await _s._pb_at(src["src"], src["src"].read_bytes)
+    except OSError:
+        return None
+    finally:
+        if src.get("pin"):
+            with contextlib.suppress(Exception):
+                _s._zip_unpin(src["pin"])
+
+
+def _key_now(src: dict, subsong: int) -> bool:
+    """Is the play's render key still the key of the settings in force?"""
+    from soniqboom.api import stream as _s
+    return not src.get("track_id") or \
+        _s._ck(src["track_id"], "tracker", subsong=int(subsong)) == src["cache_key"]
+
+
+async def _tracker_plan(src: dict, subsong: int, wait: bool = True,
+                        ref: bool = True) -> "dict | None":
+    """What the reference render of this tune was made with, and the render
+    itself: ``data`` (the module), ``subsong`` (the subsong libopenmpt
+    selects, None for its default play), ``repeat``, ``ctls``, ``fade``
+    (frames), ``frames`` / ``ref`` (the cached WAV), ``ident``.  None when
+    openmpt123 doesn't play it, the reference isn't a 48 kHz float render
+    or is longer than ``_TRACKER_MAX_S``, the tracker settings changed since
+    it was played (its render's key is another's now: the next play's —
+    checked again once the plan, made from the settings in force, is in), or
+    (``wait`` False) it isn't cached yet — ``wait``: for a render in
+    progress.  ``ref`` False (scopes): the reference isn't looked at
+    (``frames`` is the planned length; no decode of a packed render)."""
+    from soniqboom.core import trackmix
+    from soniqboom.core.conversion_cache import get_cached, inflight_event
+    key = src["cache_key"]
+    if not _key_now(src, subsong):
+        return None
+    if not ref:
+        return await _tracker_plan_of(src, subsong, None, None)
+    wav = await get_cached(key)
+    if wav is None and wait:
+        ev = inflight_event(key)
+        if ev is not None:
+            try:
+                await asyncio.wait_for(ev.wait(), _TRACKER_MAX_S)
+            except asyncio.TimeoutError:
+                return None
+            wav = await get_cached(key)
+    if wav is None:
+        return None
+    lay = await asyncio.to_thread(trackmix.ref_layout, str(wav))
+    if (lay is None or lay[2] != _TRACKER_RATE or lay[3] != 2
+            or not 0 < lay[1] <= _TRACKER_MAX_S * _TRACKER_RATE):
+        return None
+    return await _tracker_plan_of(src, subsong, wav, lay[1])
+
+
+async def _tracker_plan_of(src: dict, subsong: int, wav, frames: "int | None") -> "dict | None":
+    """``_tracker_plan`` from the module on (``wav`` / ``frames``: the
+    reference's; None: the planned length)."""
+    from soniqboom.api import stream as _s
+    from soniqboom.core import tracker_voices
+    data = await _src_bytes(src)
+    if not data or not _openmpt_plays(data[:4]):
+        return None
+    ident = await _src_ident(src)
+    cached = _TRACKER_PLANS.get(ident)
+    if cached is None or cached["subsong_index"] != int(subsong):
+        plan = await _s.tracker_render_plan(src["src"], int(subsong), data=data)
+        if not _key_now(src, subsong):
+            return None                     # (the settings changed while it was made)
+        args = plan["args"]
+        sel = int(args[args.index("--subsong") + 1]) if "--subsong" in args else None
+        rep = int(args[args.index("--repeat") + 1]) if "--repeat" in args else 0
+        cut = plan["cut_kw"]
+        fade = (0, 0)
+        if cut and cut.get("fade_s", 0) > 0:
+            end = int(round(cut["stop_after_s"] * _TRACKER_RATE))
+            n = int(round(max(0.0, cut["fade_s"]) * _TRACKER_RATE))
+            fade = (end - n, n)
+        cached = {"subsong_index": int(subsong), "subsong": sel, "repeat": rep,
+                  "ctls": tracker_voices.ctls_from_args(args), "fade": fade,
+                  "planned": int(round(plan["expected_s"] * _TRACKER_RATE))}
+        _lru_put(_TRACKER_PLANS, ident, cached, 64)
+    elif not _key_now(src, subsong):
+        return None
+    if frames is None:
+        frames = cached["planned"]
+        if not 0 < frames <= _TRACKER_MAX_S * _TRACKER_RATE:
+            return None
+    return {**cached, "data": data, "frames": frames, "ref": wav, "ident": ident}
+
+
+class _NotReadable(Exception):
+    """The module's bytes can't be read right now (a share, a ZIP member, an
+    online file still arriving): ask again — not an "unsupported" verdict."""
+
+
+async def _tracker_voices(src: dict) -> "list[str] | None":
+    """The tune's channels as the mixer names them (``tracker_voices.
+    channel_names``); None when it has no tracker mixer here;
+    ``_NotReadable`` when its bytes can't be read now."""
+    from soniqboom.core import tracker_voices
+    if not tracker_voices.is_available():
+        return None
+    ident = await _src_ident(src)
+    if ident in _TRACKMIX_DIFFERS:
+        return None
+    names = _TRACKER_NAMES.get(ident)
+    if names is None:
+        data = await _src_bytes(src)
+        if data is None:
+            raise _NotReadable()
+        if not data or not _openmpt_plays(data[:4]):
+            return None
+
+        def _read() -> "list[str]":
+            r = tracker_voices.TrackerRender(data)
+            try:
+                return tracker_voices.channel_names(r.voices, r.names())
+            finally:
+                r.close()
+        try:
+            names = await _owned(_read)
+        except ValueError:
+            return None
+        _lru_put(_TRACKER_NAMES, ident, names, 64)
+    _lru_put(_TRACKER_NAMES_BY_KEY, src["cache_key"], names, 64)
+    return list(names) or None
+
+
+_TRACKER_INSTR: "OrderedDict[tuple, list]" = OrderedDict()
+
+
+async def _tracker_instrument_list(src: dict) -> "list[dict]":
+    """The instruments (samples, in a module without instruments) the
+    module's patterns play, in module order — what its instrument stems
+    would hold at most (the Voices tab offers them for two or more):
+    ``{"n": its number (from 1), "nn": that number as its file names it
+    ("03": padded to the module's highest), "name": as its file is named}`` —
+    ``export_audio.instrument_labels`` (the Voices tab's "Download single
+    instruments" list).  Empty where libopenmpt here can't mute instruments
+    or the file can't be read."""
+    from soniqboom.api.export_audio import _plain, instrument_labels
+    from soniqboom.core import tracker_voices
+    try:
+        ident = await _src_ident(src)
+    except Exception:                                   # noqa: BLE001
+        return []
+    got = _TRACKER_INSTR.get(ident)
+    if got is not None:
+        return [dict(x) for x in got]
+    data = await _src_bytes(src)
+    if not data:
+        return []
+
+    def _read() -> "list[dict]":
+        r = tracker_voices.TrackerRender(data)
+        try:
+            if r._set_inst_mute is None:
+                return []
+            kind, names = r.instrument_names()
+            labels, _named, w = instrument_labels(kind, names)
+            return [{"n": i + 1, "nn": f"{i + 1:0{w}d}", "name": _plain(labels[i])}
+                    for i in sorted(r.used_instruments()) if 0 <= i < len(names)]
+        finally:
+            r.close()
+    try:
+        got = await _owned(_read)
+    except ValueError:
+        got = []
+    _lru_put(_TRACKER_INSTR, ident, got, 64)
+    return [dict(x) for x in got]
+
+
+async def _trackmix_cmd(src: dict, subsong: int,
+                        wait: bool = True) -> "tuple[list[str], int, list[Path], tuple] | None":
+    """The command of a tracker tune's trackmix run, its length (frames),
+    the temp file of the module (the run removes it once read) and the
+    file's ident.  A cancel while the module is written leaves no file."""
+    import sys
+    plan = await _tracker_plan(src, subsong, wait)
+    if plan is None:
+        return None
+    total = plan["frames"]
+    every = max(1, -(-(total // _TRACKER_RATE) // _TRACKMIX_CHECKPOINTS))
+    data = plan["data"]
+    fd, name = tempfile.mkstemp(prefix="sbtrackmix", suffix=".bin", dir=_render_dir())
+
+    def _write() -> None:
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(data)
+    try:
+        await _owned(_write)                 # (a cancel waits for the write, then the file goes)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(name)
+        raise
+    # (the server's own package, wherever the interpreter's site-packages
+    # point: a run of another copy's code would not be the server's render)
+    root = str(Path(__file__).resolve().parent.parent.parent)
+    boot = ("import sys; sys.path.insert(0, sys.argv.pop(1)); "
+            "from soniqboom.core.trackmix import main; sys.exit(main())")
+    cmd = [sys.executable, "-I", "-c", boot, root, "--data", name, "--rm-data",
+           "--frames", str(total), "--ref", str(plan["ref"]), "--rate", str(_TRACKER_RATE),
+           "--fade", f"{plan['fade'][0]},{plan['fade'][1]}", "--every", str(every),
+           "--nice", str(_TRACKMIX_NICE)]
+    if plan["subsong"] is not None:
+        cmd += ["--subsong", str(plan["subsong"])]
+    if plan["repeat"]:
+        cmd += ["--repeat", str(plan["repeat"])]
+    for k, v in plan["ctls"]:
+        cmd += ["--ctl", f"{k}={v}"]
+    return cmd, total, [Path(name)], plan["ident"]
+
+
+async def _trackmix_run(track_id: str, subsong: int, src: dict,
+                        wait: bool = True) -> "_SidMixRun | None":
+    """The tracker tune's trackmix run, started when there is none (or it
+    renders another render of the tune now); None when it can't run."""
+    if not _trackmix_ok() or await _differs(src):
+        return None
+    key = (track_id, int(subsong))
+    run = _live_run(key, ("trackmix", await _src_ident(src)))
+    if run is None:
+        starting = _TRACKMIX_STARTING.get(key)
+        if starting is not None:
+            run = await asyncio.shield(starting)
+        else:
+            fut = _TRACKMIX_STARTING[key] = _quiet(asyncio.get_running_loop().create_future())
+            try:
+                got = await _trackmix_cmd(src, int(subsong), wait)
+                if got is not None:
+                    run = _SidMixRun(key, got[0], sig=("trackmix", got[3]), name="trackmix",
+                                     total=got[1])
+                    run.cleanup = got[2]
+                    _install_run(run)
+            except BaseException:
+                fut.set_result(None)
+                raise
+            finally:
+                _TRACKMIX_STARTING.pop(key, None)
+            if not fut.done():
+                fut.set_result(run)
+    if run is None:
+        return None
+    _SIDMIX_RUNS.move_to_end(key)
+    run.last = time.monotonic()
+    return run
+
+
+def trackmix_warm(track_id: str, subsong: int, src: dict, at_once: bool = True) -> None:
+    """Start the tracker tune's trackmix run in the background (its voices
+    were read) once its reference render is cached — for a read-ahead
+    (``at_once`` False) only once the tune has played
+    ``_TRACKMIX_WARM_AFTER_S`` and is still the newest read: a dict lookup
+    when it runs already."""
+    me = (track_id, int(subsong))
+    _LAST_WARM[0] = me
+    run = _SIDMIX_RUNS.get(me)
+    if run is not None and not run.gone():
+        _sidmix_touch(track_id, subsong)
+        return
+    if not _trackmix_ok() or me in _TRACKMIX_STARTING:
+        return
+
+    def go() -> None:
+        _warm_after_reference("tracker", track_id, subsong, src,
+                              lambda: _trackmix_run(track_id, int(subsong), src, wait=False))
+    wait = (src.get("noted_at") or 0.0) + _TRACKMIX_WARM_AFTER_S - time.monotonic()
+    if at_once or wait <= 0:
+        go()
+        return
+    if me in _TRACKMIX_DELAYED:
+        return
+    _TRACKMIX_DELAYED.add(me)
+
+    async def later():
+        try:
+            await asyncio.sleep(wait)
+        finally:
+            _TRACKMIX_DELAYED.discard(me)
+        now = _SOURCES.get(me)
+        if _LAST_WARM[0] == me and now is not None and now.get("cache_key") == src["cache_key"]:
+            go()                                # (still the tune played, the same render)
+    from soniqboom.api import stream as _s
+    t = asyncio.ensure_future(later())
+    t.add_done_callback(_warm_done)
+    _s._bg_keep(t)
+
+
+_WANT_LOCK = threading.Lock()
+
+
+def _write_want(job: _Job, frame: int) -> None:
+    """How far a tracker mix may render: ``frame`` (a branch's ``.want``
+    file, the in-process render's ``job.pace_to``) — only ever further.
+    Blocking."""
+    with _WANT_LOCK:
+        if frame <= job.pace_to:
+            return
+        job.pace_to = frame
+        if job.sidmix:
+            p = job.work / "branch.pcm.want"
+            tmp = job.work / "branch.pcm.want.tmp"
+            with contextlib.suppress(OSError):
+                tmp.write_text(str(int(frame)))
+                os.replace(tmp, p)
+
+
+async def _tracker_mix_job(job: _Job, src: dict, subsong: int, mask: int, track_id: str,
+                           start: int) -> None:
+    """A tracker mix: a trackmix branch (``_branch_job``); the same render
+    from the start in-process (``_tracker_mix_render``) when trackmix can't
+    make it — never when a run found the render differs from the reference."""
+    job.pace_to = 0
+    job.sidmix = True
+    await asyncio.to_thread(_write_want, job, int(start) + int(_TRACKMIX_AHEAD_S * _TRACKER_RATE))
+
+    async def run():
+        return await _trackmix_run(track_id, subsong, src)
+
+    async def fallback():
+        await _tracker_mix_render(job, src, subsong, mask)
+    await _branch_job(job, start, run, int(mask), fallback, "the tracker render failed")
+
+
+async def _tracker_mix_render(job: _Job, src: dict, subsong: int, mask: int) -> None:
+    """The mix from the start, in-process: ``TrackerRender`` with the
+    channels left out muted, in slices at ``PRIO_NEXT``, no further than
+    ``job.pace_to`` — beside the same render with every channel heard,
+    compared with the reference slice by slice as trackmix's run is (a
+    difference: no mix of this render)."""
+    from soniqboom.api import stream as _s
+    from soniqboom.core import tracker_voices, trackmix
+    renders: list = []
+    fh = ref = None
+    try:
+        plan = await _tracker_plan(src, subsong)
+        if plan is None or plan["ident"] in _TRACKMIX_DIFFERS:
+            raise ValueError("no tracker mix of this render")
+        mk = functools.partial(tracker_voices.TrackerRender, plan["data"], subsong=plan["subsong"],
+                               repeat=plan["repeat"], ctls=plan["ctls"], frames=plan["frames"],
+                               fade=plan["fade"])
+        async with _s._bg_render_sem.slot(_s.PRIO_NEXT):
+            renders.append(await _owned(mk))
+            renders.append(await _owned(mk))
+        mix, check = renders
+        mix.set_audible(mask)
+        lay = await asyncio.to_thread(trackmix.ref_layout, str(plan["ref"]))
+        p = job.work / "mix.pcm"
+        fh = open(p, "wb")
+        job.channels, job.total, job.base = 2, plan["frames"], 0
+        job.files = [(p, 0, 8, 1)]
+        done = 0
+
+        def _slice(k: int, at: int) -> "float | None":
+            fh.write(mix.read(k))
+            fh.flush()
+            got = check.read(k)
+            fd = os.open(plan["ref"], os.O_RDONLY)          # (not held: an evicted reference goes)
+            try:
+                want = os.pread(fd, len(got), lay[0] + at * 8).ljust(len(got), b"\0")
+            finally:
+                os.close(fd)
+            if got == want:
+                return None
+            d = trackmix.max_diff(got, want)
+            return d if d > trackmix.TOLERANCE else None
+        while done < job.total:
+            while done >= job.pace_to:
+                await asyncio.sleep(0.1)        # (nobody read near here yet: no further)
+            k = min(int(_SLICE_S * job.rate), job.total - done)
+            async with _s._bg_render_sem.slot(_s.PRIO_NEXT):
+                d = await _owned(_slice, k, done)
+            if d is not None:
+                _trackmix_differs(("trackmix", plan["ident"]),
+                                  f"differs from the reference at {done / job.rate:.0f} s (by {d:.3g})")
+                raise ValueError("the tracker render differs from the reference")
+            done += k
+            job.ready = done
+        job.done = True
+    except BaseException as exc:                        # noqa: BLE001
+        _job_failed(job, exc, "the tracker render failed")
+        if isinstance(exc, asyncio.CancelledError):
+            raise
+    finally:
+        for f in (fh, ref):
+            if f is not None:
+                f.close()
+        for r in renders:
+            r.close()
+
+
+def _scope_next(job: _Job, nwin: int) -> "tuple[int, int] | None":
+    """The next (channel, window) of a tracker scope job: the playhead's
+    window first, then ``_SCOPE_ORDER``; the channels shown (``job.focus``)
+    first in each.  Drops the windows that fell out of range."""
+    head, lo, hi = job.focus
+    n = len(job.wins)
+    k0 = min(max(0, nwin - 1), max(0, head // job.wf))
+    keep = range(k0 - _SCOPE_BEHIND_WINS, k0 + _SCOPE_AHEAD_WINS + 1)
+    for w in job.wins:
+        for k in [k for k in w if k not in keep]:
+            del w[k]
+    lo, hi = max(0, min(lo, n - 1)), max(0, min(hi, n - 1))
+    order = list(range(lo, hi + 1)) + [v for v in range(n) if not lo <= v <= hi]
+    for d in _SCOPE_ORDER:
+        k = k0 + d
+        if 0 <= k < nwin:
+            for v in order:
+                if k not in job.wins[v]:
+                    return v, k
+    return None
+
+
+async def _tracker_scope_job(job: _Job, src: dict, subsong: int) -> None:
+    """Each channel alone, mono 16-bit at the scope rate, in windows around
+    the playhead (``_scope_next``; ``job.focus`` = (playhead frame, first and
+    last channel shown), set by each ask), one libopenmpt instance seeking
+    to each window, at ``PRIO_VU``; runs until the job is closed (nobody
+    asked for ``_JOB_IDLE_S``)."""
+    from soniqboom.api import stream as _s
+    from soniqboom.core import tracker_voices
+    r = None
+    try:
+        plan = (await _tracker_plan(src, subsong, ref=False)
+                or await _tracker_plan(src, subsong))       # (no planned length: the render's)
+        try:
+            names = await _tracker_voices(src)
+        except _NotReadable:
+            names = None
+        if plan is None or not names:
+            raise ValueError("no tracker scopes of this render")
+        n = len(names)
+        rate = _tracker_scope_rate(n)
+        job.rate, job.channels = rate, n
+        job.total = -(-plan["frames"] * rate // _TRACKER_RATE)
+        job.wf = int(_SCOPE_WIN_S * rate)
+        nwin = -(-job.total // job.wf)
+        if job.focus is None:
+            job.focus = (0, 0, n - 1)
+        job.wins = [{} for _ in range(n)]
+        # (only seen: libopenmpt's own interpolation, not the Amiga resampler)
+        ctls = [(k, v) for k, v in plan["ctls"] if not k.startswith("render.resampler.emulate_amiga")]
+        mk = functools.partial(tracker_voices.TrackerRender, plan["data"], subsong=plan["subsong"],
+                               repeat=plan["repeat"], ctls=ctls, rate=rate, mono=True)
+        async with _s._bg_render_sem.slot(_s.PRIO_VU):
+            r = await _owned(mk)
+
+        def _window(v: int, k: int) -> bytes:
+            r.solo(v)
+            r.seek_frame(k * job.wf)
+            return r.read(min(job.wf, job.total - k * job.wf))
+        while True:
+            nxt = _scope_next(job, nwin)
+            if nxt is None:
+                job.wake.clear()
+                with contextlib.suppress(asyncio.TimeoutError):
+                    await asyncio.wait_for(job.wake.wait(), 5.0)
+                continue
+            v, k = nxt
+            async with _s._bg_render_sem.slot(_s.PRIO_VU):
+                data = await _owned(_window, v, k)
+            job.wins[v][k] = data
+    except BaseException as exc:                        # noqa: BLE001
+        _job_failed(job, exc, "the tracker scopes failed")
+        if isinstance(exc, asyncio.CancelledError):
+            raise
+    finally:
+        if r is not None:
+            r.close()
+
+
+async def _tracker_scope_answer(job: _Job, start: int, count: int, vis: "str | None") -> Response:
+    """``…/voices/pcm?kind=scope`` of a tracker module: the windows asked
+    for become the job's focus; the answer waits up to ``_SCOPE_WAIT_S`` for
+    every channel's data there, then sends what is in (``X-Voices-Partial``
+    when some channel's isn't); 202 while no channel has any."""
+    n = job.channels or len(_TRACKER_NAMES_BY_KEY.get(job.cache_key or "", ()) or ())
+    lo, hi = 0, max(0, n - 1)
+    if vis:
+        a, _, b = vis.partition("-")
+        lo, hi = sorted((int(a), int(b)))
+    job.focus = (int(start), lo, hi)
+    job.wake.set()
+    deadline = time.monotonic() + _SCOPE_WAIT_S
+    while not job.error:
+        job.last = time.monotonic()
+        if job.wins is not None:
+            count = max(1, min(count, (job.total or 0) - start,
+                               _READ_SAMPLES_MAX // max(1, job.channels)))
+        if job.wins is not None and all(job.win_has(v, start, start + count)
+                                        for v in range(min(lo, job.channels - 1), min(hi, job.channels - 1) + 1)):
+            break                               # (the channels shown are in: the rest follow)
+        if time.monotonic() >= deadline:
+            break
+        await asyncio.sleep(0.03)
+    if job.error:
+        if _JOBS.get(job.key) is job:
+            _JOBS.pop(job.key, None)
+            job.close()
+        raise HTTPException(422, job.error)
+    hdr = {"Cache-Control": "no-store", "X-Voices-Rate": str(job.rate),
+           "X-Voices-Channels": str(job.channels)}
+    if job.wins is None or start >= (job.total or 0):
+        hdr["X-Voices-Done"] = "1" if job.wins is not None else "0"
+        return Response(status_code=204 if job.wins is not None else 202, headers=hdr)
+    m = min(count, job.total - start, max(1, _READ_SAMPLES_MAX // max(1, job.channels)))
+    if not any(job.win_has(v, start, start + 1) for v in range(job.channels)):
+        return Response(status_code=202, headers=hdr)
+    data = job.read(start, m)
+    hdr.update({"X-Voices-Start": str(start), "X-Voices-Frames": str(m),
+                "X-Voices-Total": str(job.total),
+                "X-Voices-Done": "1" if start + m >= job.total else "0"})
+    if not job.covered(start + m, start):
+        hdr["X-Voices-Partial"] = "1"
+    return Response(content=data, media_type="application/octet-stream", headers=hdr)
+
+
+_SCOPE_WAIT_S = 1.0
+
+
 # ── HTTP ────────────────────────────────────────────────────────────────────
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response  # noqa: E402
 
 from soniqboom.api.users import require_user as _require_user  # noqa: E402
 
-router = APIRouter(prefix="/tracks", tags=["voices"])
+from soniqboom.api.access_gate import visible_track as _visible_track  # noqa: E402
+
+# (library access: a track id the account can't see is a 404 — api/access_gate.py)
+router = APIRouter(prefix="/tracks", tags=["voices"], dependencies=[Depends(_visible_track)])
 
 
 async def _resolve(track_id: str, subsong: "int | None", request: "Request | None"):
@@ -2171,11 +2938,14 @@ async def get_voices(track_id: str, subsong: "int | None" = Query(None, ge=0, le
                      warm: int = Query(0, ge=0, le=1),
                      request: Request = None, _user=Depends(_require_user)):
     """What the voice mixer offers for a tune: ``family`` ("gme", "adlib",
-    "sid" or null), its ``voices`` (names, in the per-voice meter's order),
+    "sid", "tracker" or null), its ``voices`` (names, in the per-voice meter's order),
     whether ``mute`` / ``scope`` work, the PCM ``rate`` and ``scope_rate``,
     ``pending`` (the voices are being read — ask again) and ``reason`` when
     nothing is offered ("unsupported", "skipped", "not-playing": play the
-    tune first).  ``warm=1``: a read-ahead (``voices_info``)."""
+    tune first).  With voices: ``source`` (the stems ZIPs carry the tune's
+    file — ``api/export_audio.py``) and, for a tracker module,
+    ``instruments`` (how many its patterns play: its instrument stems).
+    ``warm=1``: a read-ahead (``voices_info``)."""
     track_id, track, sub = await _resolve(track_id, subsong, request)
     out = await voices_info(track, track_id, sub, warm=bool(warm))
     return Response(content=json.dumps(out), media_type="application/json",
@@ -2185,15 +2955,17 @@ async def get_voices(track_id: str, subsong: "int | None" = Query(None, ge=0, le
 @router.get("/{track_id}/voices/pcm")
 async def get_voice_pcm(track_id: str,
                         kind: str = Query("mix", pattern="^(mix|scope)$"),
-                        mask: int = Query(0, ge=0, le=0xFFFFFFFF),
-                        start: int = Query(0, ge=0, le=MIX_RATE * 3600),
+                        mask: int = Query(0, ge=0, le=(1 << _MASK_BITS) - 1),
+                        start: int = Query(0, ge=0, le=_TRACKER_RATE * 3 * 3600),
                         count: int = Query(MIX_RATE, ge=1, le=MIX_RATE * 20),
                         subsong: "int | None" = Query(None, ge=0, le=1024),
+                        vis: "str | None" = Query(None, pattern=r"^\d{1,3}-\d{1,3}$"),
                         request: Request = None, _user=Depends(_require_user)):
     """PCM of the voice mixer's renders of a tune being played: ``kind=mix``
-    — the tune with only the voices in ``mask`` (bit v = voice v) heard,
-    16-bit little-endian, interleaved, at ``X-Voices-Rate`` with
-    ``X-Voices-Channels``; ``kind=scope`` — each voice alone, mono 16-bit at
+    — the tune with only the voices in ``mask`` (bit v = voice v; a tracker
+    module has up to 127 channels) heard, little-endian, interleaved, at
+    ``X-Voices-Rate`` with ``X-Voices-Channels`` — 16-bit, or 32-bit float
+    with ``X-Voices-Format: f32`` (a tracker's, as its reference); ``kind=scope`` — each voice alone, mono 16-bit at
     the scope rate, one voice after another.  Frames ``start`` …
     ``start + count`` of the render (fewer at its end, or what is rendered
     so far after a wait).  202 while the render hasn't reached ``start``
@@ -2209,6 +2981,15 @@ async def get_voice_pcm(track_id: str,
     if kind == "mix":
         _drop_far_sidmix_job(track_id, sub, mask, start)
     job = await _start_job(track, track_id, sub, kind, mask, src, start)
+    if src.get("family") == "tracker":
+        if kind == "scope":
+            # (windows around the playhead, the channels shown first: ``vis``)
+            return await _tracker_scope_answer(job, start, count, vis)
+        if await _differs(src) and not job.error:
+            job.error = "the tracker mix differs from the reference render"
+        # (asked from here: rendered to a little past it — also after a seek
+        # forward, before any frame there exists)
+        await asyncio.to_thread(_write_want, job, start + count + int(_TRACKMIX_AHEAD_S * job.rate))
     deadline = time.monotonic() + _WAIT_S
     while True:
         job.last = time.monotonic()
@@ -2227,11 +3008,15 @@ async def get_voice_pcm(track_id: str,
     hdr = {"Cache-Control": "no-store", "X-Voices-Rate": str(job.rate),
            "X-Voices-Channels": str(job.channels), "X-Voices-Ready": str(ready),
            "X-Voices-Done": "1" if job.done else "0"}
+    if kind == "mix":
+        hdr["X-Voices-Format"] = job.fmt
     if job.total is not None:
         hdr["X-Voices-Total"] = str(job.total)
     if ready <= start:
         return Response(status_code=204 if job.done else 202, headers=hdr)
-    n = min(count, ready - start)
+    # (bounded per answer: a 64-channel scope's frames are 64 voices' — and
+    # a tracker mix renders no further than a little past what is read)
+    n = min(count, ready - start, max(1, _READ_SAMPLES_MAX // max(1, job.channels)))
     data = await asyncio.to_thread(job.read, start, n)
     hdr.update({"X-Voices-Start": str(start), "X-Voices-Frames": str(n)})
     if not job.done and not await asyncio.to_thread(job.covered, start + n):

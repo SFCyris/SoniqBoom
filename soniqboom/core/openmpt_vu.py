@@ -443,6 +443,29 @@ def _take_string(lib, ptr) -> str:
 _META_MAX_NAMES = 256
 
 
+def sample_slots(file_bytes: bytes) -> "dict | None":
+    """libopenmpt's view of the module's samples: ``type`` / ``type_long``
+    (its format's names) and ``names`` — one per sample slot, in its order
+    (empty where the slot has none; libopenmpt's text, UTF-8).  ``None``
+    when libopenmpt can't be loaded here or can't open the bytes."""
+    if not _bind():
+        return None
+    lib = _load()
+    assert lib is not None
+    mod = _open_silent(lib, file_bytes)
+    if not mod:
+        return None
+    try:
+        _bind_meta(lib)
+        out = {key: _take_string(lib, lib.openmpt_module_get_metadata(mod, key.encode())).strip()
+               for key in ("type", "type_long")}
+        out["names"] = [_take_string(lib, lib.openmpt_module_get_sample_name(mod, i))
+                        for i in range(max(0, int(lib.openmpt_module_get_num_samples(mod))))]
+        return out
+    finally:
+        lib.openmpt_module_destroy(mod)
+
+
 def module_meta(file_bytes: bytes) -> "dict | None":
     """What libopenmpt reads of the module in *file_bytes*: ``title``,
     ``artist``, ``type`` (its short format name, ``type_long`` its long one),

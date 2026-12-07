@@ -1,0 +1,241 @@
+/* SPDX-FileCopyrightText: 2026 S.F. Cyris
+   SPDX-License-Identifier: AGPL-3.0-or-later
+
+   Track Info › Piano tab (js/sidview/sid_view.js): a C64 SID tune's notes on a
+   keyboard per chip, the chip's registers, slow play.  Modern first, then the
+   Retro hi-fi look (the registers in a VFD window, lamp keys).  Voice colours
+   are the same in both looks: never amber / green / red, the Retro lamps'
+   colours (engaged / signal / alert). */
+
+/* Track Info is wide for a C64 SID tune — on every tab, so changing tabs
+   moves nothing (sid_view.js sets .ti-sv-sid from the track shown) — in a
+   window that has the room: the 56 white keys are 11–12 px there, 6–7 px in
+   the 720 px panel (measured).  Narrower windows keep the 720 px panel (or
+   less) and the keyboard compresses to fit. */
+@media (min-width: 1200px) {
+  #ti-panel.ti-sv-sid { width: 1060px; }
+}
+
+.ti-piano-pane {
+  flex: 1;
+  overflow-y: auto;
+  padding: 18px 22px 26px;
+  display: none;
+  flex-direction: column;
+}
+.ti-piano-pane.active { display: flex; }
+.ti-piano-pane.hidden { display: none; }
+
+.ti-sv {
+  --sid-v0: #3fa9f5;          /* voice 1 */
+  --sid-v1: #f2558f;          /* voice 2 */
+  --sid-v2: #a78bfa;          /* voice 3 */
+  --sid-mark-edge: rgba(0, 0, 0, 0.7);
+  --sid-white: #f3f3f1;
+  --sid-white-edge: #8d9096;
+  --sid-black: #1b1c1f;
+  --sid-oct: #4a4d54;
+  display: flex; flex-direction: column; gap: 10px; min-width: 0;
+}
+.ti-sv-head { display: flex; align-items: center; gap: 12px; min-height: 28px; flex-wrap: wrap; }
+.ti-sv-status { flex: 1 1 200px; min-width: 0; font-size: 12px; color: var(--text2); }
+.ti-sv-speed { display: inline-flex; align-items: center; gap: 6px; }
+.ti-sv-speed-lbl { font-size: 11px; color: var(--text2); text-transform: uppercase; letter-spacing: 0.06em; }
+.ti-sv-rate {
+  min-width: 40px; height: 28px; padding: 0 8px;
+  border-radius: 6px; border: 1px solid var(--border-bright);
+  background: var(--bg2); color: var(--text1);
+  font-size: 12px; font-weight: 700; cursor: pointer;
+}
+.ti-sv-rate:hover:not(:disabled) { color: var(--text0); border-color: var(--text2); }
+.ti-sv-rate:focus-visible { outline: 2px solid var(--state-focus); outline-offset: 1px; }
+.ti-sv-rate[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: #141414; }
+.ti-sv-rate:disabled { opacity: 0.45; cursor: not-allowed; }
+/* Keep pitch: a switch, off by default; its label says what it costs */
+.ti-sv-keep {
+  display: inline-flex; align-items: center; gap: 6px; min-height: 28px; padding: 2px 10px;
+  border-radius: 6px; border: 1px solid var(--border-bright);
+  background: var(--bg2); color: var(--text1); font-size: 12px; font-weight: 600; cursor: pointer; text-align: left;
+}
+/* (the switch: a track with its knob left = off, right and filled = on) */
+.ti-sv-keep::before {
+  content: ''; flex: none; width: 22px; height: 12px; border-radius: 6px; box-sizing: border-box;
+  border: 1px solid var(--text2);
+  background: radial-gradient(circle at 5px 50%, var(--text2) 0 3.5px, transparent 4px);
+}
+.ti-sv-keep[aria-checked="true"] { border-color: var(--accent); color: var(--text0); }
+.ti-sv-keep[aria-checked="true"]::before {
+  border-color: var(--accent);
+  background: radial-gradient(circle at 15px 50%, #141414 0 3.5px, transparent 4px), var(--accent);
+}
+.ti-sv-keep:hover { color: var(--text0); border-color: var(--text2); }
+.ti-sv-keep:focus-visible { outline: 2px solid var(--state-focus); outline-offset: 1px; }
+.ti-sv-keep-sub { font-weight: 400; color: var(--text2); }
+.ti-sv-keep[hidden] { display: none; }
+.ti-sv-speed-note { margin: -4px 0 0; min-height: 0; font-size: 11px; color: var(--text2); }
+.ti-sv-speed-note:empty { display: none; }
+.ti-sv-progress { font-size: 12px; color: var(--text2); font-variant-numeric: tabular-nums; }
+.ti-sv-warn { margin: -4px 0 0; font-size: 11px; color: var(--text1); }
+.ti-sv-warn:empty { display: none; }
+/* (not rendered that far yet: the registers shown are the last ones in) */
+.ti-sv-chips.ti-sv-stale .ti-sv-chip { opacity: 0.45; }
+.ti-sv-note { font-size: 11px; line-height: 1.45; color: var(--text2); margin: 4px 0 0; }
+
+.ti-sv-chips { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
+.ti-sv-chip { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.ti-sv-chip-hdr { display: flex; gap: 10px; align-items: baseline; font-size: 12px; color: var(--text2); }
+.ti-sv-chip-name { font-weight: 700; color: var(--text0); }
+.ti-sv-chip-addr { font-family: var(--mono, ui-monospace, Menlo, monospace); }
+
+/* ── the keyboard: absolutely placed keys (percent of 56 white keys); a
+   voice's marker takes its key's left and width ─────────────────────────── */
+.ti-sv-piano {
+  position: relative; height: 58px; min-width: 0;
+  border-radius: 4px; overflow: hidden;
+  background: var(--sid-black);
+  box-shadow: 0 0 0 1px var(--border-bright);
+}
+.ti-sv-keys, .ti-sv-marks { position: absolute; inset: 0; }
+.ti-sv-marks { pointer-events: none; z-index: 2; }
+.ti-sv-key {
+  position: absolute; top: 0; bottom: 0;
+  background: var(--sid-white);
+  box-shadow: inset -1px 0 0 var(--sid-white-edge);
+}
+.ti-sv-key.blk { bottom: 40%; background: var(--sid-black); box-shadow: none; z-index: 1; border-radius: 0 0 2px 2px; }
+.ti-sv-oct {
+  position: absolute; left: 0; right: 0; bottom: 2px; text-align: center;
+  font-size: 8px; line-height: 1; color: var(--sid-oct); font-weight: 700; letter-spacing: -0.02em;
+}
+.ti-sv-mark {
+  position: absolute; left: 0; width: calc(100% / 56);
+  height: 17%; top: 4%;
+  background: var(--sid-c);
+  box-shadow: inset 0 0 0 1px var(--sid-mark-edge);
+  border-radius: 2px;
+}
+.ti-sv-mark[data-v="0"] { --sid-c: var(--sid-v0); top: 4%; }
+.ti-sv-mark[data-v="1"] { --sid-c: var(--sid-v1); top: 23%; }
+.ti-sv-mark[data-v="2"] { --sid-c: var(--sid-v2); top: 42%; }
+/* gate off (the note is being released): an outline in the voice's colour */
+.ti-sv-mark.off { background: transparent; box-shadow: inset 0 0 0 2px var(--sid-c), inset 0 0 0 3px var(--sid-mark-edge); }
+.ti-sv-mark.gone { visibility: hidden; }
+
+/* ── the registers ───────────────────────────────────────────────────────── */
+.ti-sv-regs {
+  width: 100%; border-collapse: collapse; table-layout: fixed;
+  font-size: 12px; font-variant-numeric: tabular-nums; color: var(--text1);
+}
+.ti-sv-regs th, .ti-sv-regs td { padding: 3px 6px; text-align: left; vertical-align: middle; border-bottom: 1px solid var(--border); }
+.ti-sv-regs thead th { font-size: 11px; font-weight: 700; color: var(--text0); }
+.ti-sv-regs thead td, .ti-sv-regs tbody th { width: 92px; }
+.ti-sv-regs tbody th { font-weight: 600; color: var(--text2); font-size: 11px; }
+.ti-sv-regs :is(.r-freq, .r-pw) { font-family: var(--mono, ui-monospace, Menlo, monospace); }
+.ti-sv-regs .r-note span:first-child { font-weight: 700; color: var(--text0); display: inline-block; min-width: 3.2em; }
+.ti-sv-regs .r-note span + span { color: var(--text2); font-size: 11px; }
+.ti-sv-regs .r-pw span:nth-child(4) { margin-left: 0.6em; color: var(--text2); }
+.ti-sv-sw {
+  display: inline-block; width: 10px; height: 10px; margin-right: 6px; vertical-align: -1px;
+  border-radius: 2px; box-shadow: inset 0 0 0 1px var(--sid-mark-edge);
+}
+.ti-sv-sw[data-v="0"] { background: var(--sid-v0); }
+.ti-sv-sw[data-v="1"] { background: var(--sid-v1); }
+.ti-sv-sw[data-v="2"] { background: var(--sid-v2); }
+.ti-sv-bits { display: inline-flex; flex-wrap: wrap; gap: 3px; }
+.ti-sv-bit {
+  display: inline-block; min-width: 24px; padding: 1px 3px; text-align: center;
+  font-size: 9.5px; font-weight: 700; line-height: 1.35; letter-spacing: 0.02em;
+  border: 1px solid var(--border-bright); border-radius: 3px; color: var(--text2);
+}
+.ti-sv-bit.on { background: var(--accent); border-color: var(--accent); color: #141414; }
+
+.ti-sv-filter { display: flex; flex-wrap: wrap; gap: 6px 18px; margin: 0; font-size: 12px; }
+.ti-sv-filter > div { display: flex; align-items: center; gap: 6px; }
+.ti-sv-filter dt { font-size: 11px; font-weight: 600; color: var(--text2); }
+.ti-sv-filter dd { margin: 0; color: var(--text1); font-variant-numeric: tabular-nums; }
+.ti-sv-filter .f-cut span:nth-child(3) { margin-left: 0.5em; color: var(--text2); }
+.ti-sv-filter .f-cut span:nth-child(3)::before { content: '('; }
+.ti-sv-filter .f-cut span:nth-child(3)::after { content: ')'; }
+
+:root[data-theme="light"] .ti-sv { --sid-black: #222428; }
+
+/* ══ Retro hi-fi: the registers in a VFD window, the speed keys lamp keys
+   (amber lamp = a slow speed engaged), lit bits in amber, the gate green ══ */
+:root[data-ui-style="retro"] #ti-panel .ti-sv :is(.ti-sv-status, .ti-sv-progress, .ti-sv-speed-lbl, .ti-sv-speed-note, .ti-sv-warn, .ti-sv-note, .ti-sv-chip-hdr) {
+  font-family: var(--ti-face); letter-spacing: 0.04em; color: var(--ti-print-2);
+}
+:root[data-ui-style="retro"] #ti-panel .ti-sv-chip-name { color: var(--ti-print); text-transform: uppercase; }
+:root[data-ui-style="retro"] #ti-panel .ti-sv-rate {
+  display: inline-flex; align-items: center; justify-content: center; gap: 5px;
+  border-radius: 4px; border: 1px solid var(--ti-key-edge);
+  background: var(--ti-key-bg); box-shadow: var(--ti-key-shadow); color: var(--ti-key-text);
+  font-family: var(--ti-face); letter-spacing: 0.04em;
+}
+:root[data-ui-style="retro"] #ti-panel .ti-sv-rate::before {
+  content: ''; flex: none; width: 6px; height: 6px; border-radius: 50%;
+  background: var(--ti-lamp-off); box-shadow: var(--ti-lamp-off-shadow);
+}
+:root[data-ui-style="retro"] #ti-panel .ti-sv-keep {
+  border-radius: 4px; border: 1px solid var(--ti-key-edge);
+  background: var(--ti-key-bg); box-shadow: var(--ti-key-shadow); color: var(--ti-key-text);
+  font-family: var(--ti-face); letter-spacing: 0.04em;
+}
+:root[data-ui-style="retro"] #ti-panel .ti-sv-keep::before {
+  width: 6px; height: 6px; border-radius: 50%; background: var(--ti-lamp-off); box-shadow: var(--ti-lamp-off-shadow);
+}
+:root[data-ui-style="retro"] #ti-panel .ti-sv-keep[aria-checked="true"] { border-color: var(--ti-key-edge); }
+:root[data-ui-style="retro"] #ti-panel .ti-sv-keep[aria-checked="true"]::before {
+  background: var(--ti-lamp-hold); box-shadow: 0 0 5px 1px color-mix(in srgb, var(--ti-lamp-hold) 55%, transparent);
+}
+:root[data-ui-style="retro"] #ti-panel .ti-sv-keep-sub { color: var(--ti-key-text-2); }
+:root[data-ui-style="retro"] #ti-panel .ti-sv-keep:hover { background: var(--ti-key-bg-hover); color: var(--ti-key-text); }
+:root[data-ui-style="retro"] #ti-panel .ti-sv-rate:hover:not(:disabled) { background: var(--ti-key-bg-hover); color: var(--ti-key-text); border-color: var(--ti-key-edge); }
+:root[data-ui-style="retro"] #ti-panel .ti-sv-rate[aria-pressed="true"] {
+  background: var(--ti-key-pressed); color: var(--ti-key-text); border-color: var(--ti-key-edge);
+  box-shadow: inset 0 2px 3px rgba(0,0,0,0.55), 0 1px 0 rgba(255,255,255,0.06);
+}
+:root[data-ui-style="retro"] #ti-panel .ti-sv-rate[aria-pressed="true"]:not([data-rate="1"])::before {
+  background: var(--ti-lamp-hold);
+  box-shadow: 0 0 5px 1px color-mix(in srgb, var(--ti-lamp-hold) 55%, transparent);
+}
+:root[data-theme="light"][data-ui-style="retro"] #ti-panel .ti-sv-rate[aria-pressed="true"] { box-shadow: inset 0 2px 3px rgba(0,0,0,0.25); }
+:root[data-ui-style="retro"] #ti-panel .ti-sv-piano {
+  border-radius: 3px; border: 1px solid #000;
+  box-shadow: inset 0 1px 3px rgba(0,0,0,0.8), 0 1px 0 rgba(255,255,255,0.06);
+}
+:root[data-ui-style="retro"] #ti-panel :is(.ti-sv-regs, .ti-sv-filter) {
+  background: var(--ti-vfd-glass); color: var(--ti-vfd);
+  border: 1px solid #000; border-radius: 3px;
+  box-shadow: inset 0 1px 3px rgba(0,0,0,0.8);
+  font-family: var(--ti-face); letter-spacing: 0.03em;
+}
+:root[data-ui-style="retro"] #ti-panel .ti-sv-filter { padding: 6px 8px; }
+:root[data-ui-style="retro"] #ti-panel .ti-sv-regs :is(th, td) { border-bottom-color: color-mix(in srgb, var(--ti-vfd) 14%, transparent); }
+:root[data-ui-style="retro"] #ti-panel .ti-sv-regs :is(thead th, .r-note span:first-child) { color: var(--ti-vfd); }
+:root[data-ui-style="retro"] #ti-panel :is(.ti-sv-regs tbody th, .ti-sv-regs .r-note span + span, .ti-sv-regs .r-pw span:nth-child(4), .ti-sv-filter dt, .ti-sv-filter .f-cut span:nth-child(3)) { color: var(--ti-vfd-dim); }
+:root[data-ui-style="retro"] #ti-panel .ti-sv-regs :is(.r-freq, .r-pw),
+:root[data-ui-style="retro"] #ti-panel .ti-sv-filter dd { color: var(--ti-vfd); font-family: var(--ti-face); }
+/* (an unlit bit is printed in the window's dim ink, ≥ 4.5:1 on the glass; a
+   lit one glows amber in an amber-tinted cell; the gate green — signal —
+   the dark look's lamp green in both themes: the window stays dark) */
+:root[data-ui-style="retro"] #ti-panel .ti-sv-bit {
+  border-color: color-mix(in srgb, var(--ti-vfd) 22%, transparent);
+  color: var(--ti-vfd-dim);
+  font-family: var(--ti-face);
+}
+:root[data-ui-style="retro"] #ti-panel .ti-sv-bit.on {
+  background: rgba(255, 177, 43, 0.16); color: #ffb12b; border-color: rgba(255, 177, 43, 0.7);
+  text-shadow: 0 0 6px rgba(255, 177, 43, 0.55);
+}
+:root[data-ui-style="retro"] #ti-panel .r-wave .ti-sv-bit.on:last-child {
+  background: rgba(59, 225, 108, 0.14); color: #3be16c; border-color: rgba(59, 225, 108, 0.7);
+  text-shadow: 0 0 6px rgba(59, 225, 108, 0.55);
+}
+
+/* Narrow windows: the keyboard keeps the whole width; the register table's
+   row headers narrow and the bits wrap. */
+@media (max-width: 600px) {
+  .ti-piano-pane { padding: 14px 12px 22px; }
+  .ti-sv-regs thead td, .ti-sv-regs tbody th { width: 70px; }
+  .ti-sv-regs { font-size: 11px; }
+}

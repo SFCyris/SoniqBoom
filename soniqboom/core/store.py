@@ -493,7 +493,7 @@ _INDEXED_FIELDS = (_TOKEN_FIELDS | _AGG_FIELDS
                    | frozenset().union(*(f for f, _ in _SORTED_SPECS.values())))
 
 # Fields NO ``_mutation_seq``-keyed consumer reads (core/skip_rules, the
-# Subsonic caches, smart.py's duplicate memo, the folder-album pass, the
+# Subsonic caches, the folder-album pass, the
 # index-health sweep; the browse memos key on ``_browse_seq``, whose exempt
 # fields are ``_BROWSE_EXEMPT_FIELDS``).  An ALLOWLIST, deliberately: a
 # change to any other field bumps the seq.  ``cover_art`` is written on the
@@ -1140,6 +1140,17 @@ assert set(_SEARCH_INDEX_ATTRS) <= set(INDEX_ATTRS)
 # (a seq-exempt field moves no clock — ``index_generation`` would miss a write
 # to it: no search index may read one; test-guarded)
 assert _SEARCH_INDEX_FIELDS.isdisjoint(_SEQ_EXEMPT_FIELDS)
+
+# Per-thread capture of the aggregate memo traffic of one worker-thread build
+# (``TrackStore.agg_capture``): ``keys`` read, ``entries`` built.  (Class
+# defaults: an unset thread-local attribute would cost a raised AttributeError
+# on every ``_agg_cache_get``.)
+class _AggCapture(threading.local):
+    keys: "list | None" = None
+    entries: "list | None" = None
+
+
+_AGG_CAPTURE = _AggCapture()
 
 
 # The search box's predicates beyond the browse ones: ``filter_tracks`` /
@@ -1808,7 +1819,7 @@ class TrackStore:
         # aggregate / order / swap memos and the library legend cache — so
         # a play-time backfill, a health mark or an art write keeps them warm;
         # ``_mutation_seq`` keeps its meaning for every other consumer
-        # (core/skip_rules, the Subsonic caches, smart.py, the sweep).
+        # (core/skip_rules, the Subsonic caches, the sweep).
         self._browse_seq: int = 0
         # Per-track write counter: bumped by every upsert and every in-place
         # field write, whatever the field (seq-exempt ones included), so a
@@ -1832,6 +1843,10 @@ class TrackStore:
         self._word_fresh: set[str] = set()
         self._word_gone: set[str] = set()
         self._word_list_full = True             # (an empty list: the first sort is a full one)
+        # The near-match table over ``_word_index`` (``core/search_fuzzy``):
+        # built on a search's first need, fed by ``_word_appeared``.
+        self._fuzzy = None
+        self._fuzzy_task = None
 
         # ── Tag indexes (lowered value → set of track IDs) ──────────────
         self._tag_artist: dict[str, set[str]] = {}
@@ -2693,6 +2708,8 @@ class TrackStore:
 
     def _word_appeared(self, tok: str) -> None:
         """``tok`` became a ``_word_index`` key."""
+        if self._fuzzy is not None:
+            self._fuzzy.add(tok)
         self._word_list_dirty = True
         if self._word_list_full:
             return
@@ -3223,7 +3240,7 @@ class TrackStore:
     def _library_replaced(self) -> None:
         """The library was loaded or its indexes rebuilt: move every sequence
         a cache keys on (``_mutation_seq`` — core/skip_rules, the Subsonic
-        caches, smart.py —, ``_catalog_seq``, ``_duration_seq``, ``_play_seq``,
+        caches —, ``_catalog_seq``, ``_duration_seq``, ``_play_seq``,
         ``_rating_seq``, ``_browse_seq``) and drop the store's own memos
         (aggregates, the exclude-aware ones, the duplicate stand-ins, the
         orders and walks).  ``index_generation`` moves with them, so an index
@@ -3328,6 +3345,7 @@ class TrackStore:
         self._word_index.clear()
         self._word_list_dirty = True
         self._word_list_full = True
+        self._fuzzy = None                      # (its words are gone)
         self._primary_order_memo.clear()        # built from the lists emptied below
         self._excluded_order_memo.clear()
         self._primary_swap_memo = None          # built from the duplicate groups emptied below
@@ -4093,20 +4111,11 @@ class TrackStore:
     def get_track_ids_for_scan_root(self, root_hash: str) -> set[str]:
         return set(self._tag_scan_root_hash.get(root_hash, set()))
 
-    def duplicate_group_index(self) -> dict[str, list[str]]:
-        """Snapshot of the maintained ``{duplicate_group_id -> member track_ids}``
-        index (``_tag_dup_group``).  It's reconstructed from the persisted
-        ``duplicate_group_id`` track fields during AOF replay, so it survives
-        restart — duplicate views can read it directly instead of recomputing
-        groups over the whole library.  Returns copies (the live sets are never
-        exposed) so callers can't mutate the index."""
-        return {gid: list(tids) for gid, tids in self._tag_dup_group.items() if tids}
-
     def duplicate_group_count(self) -> int:
         """Cheap O(1)-ish count of maintained duplicate groups (no snapshot)."""
         return sum(1 for tids in self._tag_dup_group.values() if tids)
 
-    def primary_swap(self, unplayable, hidden=None) -> PrimarySwap | None:
+    def primary_swap(self, unplayable, hidden=None, *, keep: bool = True) -> PrimarySwap | None:
         """The duplicate groups whose primary is in ``unplayable`` (the tracks
         that can't play right now — ``core.availability``) while another member
         is not, each with its stand-in: the best member that can play.  None
@@ -4123,11 +4132,13 @@ class TrackStore:
         whichever are fewer, then the found groups' members.  After writes,
         only the groups they touched (``_swap_dirty``: a member added, removed
         or re-grouped, or a change to what the pick reads — ``_SWAP_FIELDS``)
-        are worked out again; the result is the full build's."""
+        are worked out again; the result is the full build's.  ``keep=False``:
+        built aside, the memo left as it is (an account's own sets —
+        ``core.availability._account_swap``)."""
         if not unplayable or not self._tag_dup_group:
             return None
         hidden = hidden or None
-        owner = self._memo_ok()
+        owner = keep and self._memo_ok()
         memo = self._primary_swap_memo if owner else None
         dirty = self._swap_dirty
         if memo is not None and memo[0] is unplayable and memo[3] is hidden and dirty is not None:
@@ -5941,6 +5952,58 @@ class TrackStore:
             result &= s
         return result
 
+    def _query_hits(self, query: str, skip=None, cap: int = 5000) -> "int | None":
+        """How many tracks outside ``skip`` text query ``query`` finds — as
+        ``len(_resolve_query(query) - skip)`` (the same word rules), without
+        building its sets: the tracks of its rarest word are tested against
+        the others' index sets.  When that word has more than ``cap`` tracks
+        the answer is ``-1`` ("some") at the first hit, or None ("not known":
+        ``result_ids`` counts it) when ``cap`` tests found none.  None too
+        for a query of no word."""
+        tokens = [fold_token(t) for t in _tokenize_text(query)]
+        if not tokens:
+            return None
+        words = self._query_word_list()
+        groups: list[list[set[str]]] = []
+        for token in tokens:
+            exact = self._word_index.get(token) if len(token) < 2 else None
+            if exact:
+                groups.append([exact])
+                continue
+            lo = bisect.bisect_left(words, token)
+            hi = bisect.bisect_right(words, token + "\uffff")
+            g = [x for w in words[lo:hi] if (x := self._word_index.get(w))]
+            if not g:
+                return 0
+            groups.append(g)
+        sizes = [sum(map(len, g)) for g in groups]
+        i = min(range(len(groups)), key=sizes.__getitem__)
+        first = groups[i]
+        exact_count = sizes[i] <= cap
+        probes = min(sizes[i], cap)
+        # A word that starts many index words ("g"): one union (in C, the
+        # cost ``_resolve_query`` pays) rather than a lookup per word per test.
+        rest = [g if len(g) == 1 or len(g) * probes <= sizes[k] else [set().union(*g)]
+                for k, g in enumerate(groups) if k != i]
+        n = tests = 0
+        seen: set[str] = set()
+        for x in first:
+            for t in x:
+                tests += 1
+                if not exact_count and tests > cap:
+                    return None
+                if len(first) > 1:
+                    if t in seen:
+                        continue
+                    seen.add(t)
+                if skip and t in skip:
+                    continue
+                if all(any(t in y for y in g) for g in rest):
+                    if not exact_count:
+                        return -1
+                    n += 1
+        return n
+
     def _query_word_list(self) -> list[str]:
         """The sorted vocabulary a prefix lookup bisects: ``_word_list``
         brought up to date (``_rebuild_word_list``) — or, off the owner thread
@@ -6124,6 +6187,9 @@ class TrackStore:
         meanwhile, and would be filed under the counter after it.
         """
         entry = self._agg_cache.get(key)
+        cap = _AGG_CAPTURE.keys
+        if cap is not None:                     # (a worker build: ``agg_capture``)
+            cap.append(key)
         if entry is not None and entry[0] == self._browse_seq:
             return entry[1]
         return None
@@ -6131,7 +6197,34 @@ class TrackStore:
     def _agg_cache_set(self, key: str, value: Any) -> Any:
         if self._memo_ok():
             self._agg_cache[key] = (self._browse_seq, value)
+        else:
+            cap = _AGG_CAPTURE.entries
+            if cap is not None:
+                cap.append((key, value))
         return value
+
+    def agg_capture(self, fn: Callable[[], Any]) -> "tuple[Any, list[str], list]":
+        """Run ``fn`` (aggregate reads) in a WORKER thread and return ``(its
+        result, every ``_agg_cache`` key it read, the ``(key, value)``
+        entries it built)`` — what ``agg_cache_put`` files on the owner
+        thread once it knows no browse write came in meanwhile."""
+        _AGG_CAPTURE.keys, _AGG_CAPTURE.entries = keys, entries = [], []
+        try:
+            return fn(), keys, entries
+        finally:
+            _AGG_CAPTURE.keys = _AGG_CAPTURE.entries = None
+
+    def agg_cache_put(self, entries, seq: int) -> bool:
+        """File ``entries`` (from ``agg_capture``) built from the tracks as
+        they were at browse sequence ``seq`` — on the owner thread only, and
+        only when ``_browse_seq`` has not moved since (a write meanwhile may
+        be missing from them: they are dropped, as ``_agg_cache_set`` drops
+        a value built off the loop)."""
+        if not self._memo_ok() or self._browse_seq != seq:
+            return False
+        for key, value in entries:
+            self._agg_cache[key] = (seq, value)
+        return True
 
     def _agg_x_get(self, key: str, exclude, swap: PrimarySwap | None = None) -> Any | None:
         """``_agg_cache_get`` for a result computed WITHOUT the ids of

@@ -473,7 +473,9 @@ async def _poll_share(scan_root: str, *, reason: str) -> dict:
         _reg.inflight.pop(scan_root, None)
         st.last_check_ts = time.time()
         st.total_polls += 1
-        if tick:
+        if tick and not plan.get("stopped"):
+            # (a poll Settings › Stop ended doesn't use up its turn: a drift
+            #  sweep / cold-start walk it was is still due)
             st.tick_polls += 1
         # Reset the full-walk ceiling clock ONLY on the scanner's authoritative
         # "a full walk completed and ghost cleanup was authorized" signal —

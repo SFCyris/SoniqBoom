@@ -134,6 +134,10 @@ class AOFWriter:
         # Track how many consecutive flush attempts have failed.  Surfaced
         # via ``buffer_depth`` so an admin endpoint can detect a stuck AOF.
         self._consecutive_failures = 0
+        # The next write starts with a line end: a failed write left a
+        # partial record that couldn't be cut off (``_undo_partial_write``).
+        self._fresh_line = False
+        self._pre_size: int | None = None       # the AOF's size before the write under way
         atexit.register(self._atexit_flush)
 
     @property
@@ -215,7 +219,8 @@ class AOFWriter:
         """Write the buffered records and drop them from the buffer, both
         under ``_write_lock`` in the calling thread — anything appended
         meanwhile stays for the next flush.  Raises (the records stay
-        buffered) when the write fails.  A sealed writer sets them aside
+        buffered — but for any the failed write left whole in the AOF,
+        ``_undo_partial_write``) when the write fails.  A sealed writer sets them aside
         instead (``seal``).  Returns how many records were written."""
         with self._write_lock:
             n = len(self._buffer)
@@ -227,6 +232,10 @@ class AOFWriter:
                     self._write_sync("".join(lines))
                 except _JournalEnded:
                     pass                    # ended while waiting for the AOF's lock
+                except BaseException as exc:
+                    # (records a failed write left whole in the AOF are not written again)
+                    del self._buffer[:getattr(exc, "aof_records_placed", 0)]
+                    raise
                 else:
                     del self._buffer[:n]
                     return n
@@ -272,6 +281,7 @@ class AOFWriter:
                 st = None
             cur = os.fstat(fd)
             if st is not None and (st.st_ino, st.st_dev) == (cur.st_ino, cur.st_dev):
+                self._pre_size = cur.st_size
                 return fd
             fcntl.flock(fd, fcntl.LOCK_UN)
             held[0] = None
@@ -281,6 +291,7 @@ class AOFWriter:
             if not self._acquire_flock(fd):
                 raise OSError("AOF flock contention — merger busy")
             held[0] = fd
+        self._pre_size = None
         return fd
 
     def _write_sync(self, data: str) -> None:
@@ -302,17 +313,62 @@ class AOFWriter:
                 fd = self._follow_replaced(held)
                 if self._sealed:
                     raise _JournalEnded("the journal ended")
+                fresh = self._fresh_line
+                if fresh:
+                    payload = b"\n" + payload
                 view = memoryview(payload)
-                while view:
-                    n = os.write(fd, view)
-                    if n <= 0:
-                        raise OSError("short write to AOF")
-                    view = view[n:]
+                try:
+                    while view:
+                        n = os.write(fd, view)
+                        if n <= 0:
+                            raise OSError("short write to AOF")
+                        view = view[n:]
+                except BaseException as exc:
+                    if len(view) < len(payload):
+                        exc.aof_records_placed = self._undo_partial_write(
+                            fd, payload, len(payload) - len(view), fresh)
+                    raise
+                self._fresh_line = False
                 self._write_gen += 1
             finally:
                 if held[0] is not None:
                     fcntl.flock(held[0], fcntl.LOCK_UN)
         self._ensure_fsync_thread()
+
+    def _undo_partial_write(self, fd: int, payload: bytes, written: int, fresh: bool) -> int:
+        """A write failed part-way (a full disk: ENOSPC after some bytes):
+        cut the ``written`` bytes of ``payload`` it placed back off, under the
+        flock the write still holds — the AOF is as it was before it
+        (``_pre_size``), and the records, still buffered, are written whole
+        by the next try (left in place, the retry's first record would be
+        appended to a partial one and lost, and the whole ones before it
+        written twice).  Should the cut fail, or the AOF's size not be the
+        one before the write plus ``written``, nothing is cut: the next
+        write starts with a line end (``_fresh_line``), so the partial record
+        stays a corrupt line of its own (quarantined by the replay), and the
+        records placed whole are returned (``fresh``: ``payload`` starts with
+        that line end) for the caller to drop from the buffer.  An error
+        only a later fsync reports (a network file system) is not seen here.
+        Returns the records left whole in the AOF."""
+        pre = self._pre_size
+        try:
+            size = os.fstat(fd).st_size
+            if pre is None or size != pre + written:
+                raise OSError(f"size {size}, expected {pre} + {written}")
+            os.ftruncate(fd, pre)
+        except OSError:
+            self._fresh_line = True
+            placed = max(0, payload[:written].count(b"\n") - (1 if fresh else 0))
+            if placed:
+                self._write_gen += 1            # (for the fsync thread)
+            log.error("AOF: a failed write left %d bytes in %s that could not be removed — "
+                      "the next record starts on a new line; %d whole record(s) it placed "
+                      "are kept", written, self._path, placed, exc_info=True)
+            return placed
+        (log.debug if self._consecutive_failures else log.warning)(
+            "AOF: a write failed part-way (%d bytes placed) — removed again; the records "
+            "stay queued and are written again", written)
+        return 0
 
     # ── fsync ("everysec") ─────────────────────────────────────────────
 

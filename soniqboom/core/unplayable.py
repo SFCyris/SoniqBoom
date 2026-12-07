@@ -124,8 +124,9 @@ HEADER = "X-SB-Defect"            # on the 422 of a verified refusal
 # Sidplayer, the formats libopenmpt and uade play under other names.  5:
 # DefleMask (Furnace) and Sawteeth (sawteethrender).  6: the ZX Spectrum
 # trackers (zxtune123), Furnace modules, the rest of AdPlug's formats and
-# midirender (OPL3 / OPN2 / MT-32; XMI, DMX MUS, HMI …).
-RULES = 6
+# midirender (OPL3 / OPN2 / MT-32; XMI, DMX MUS, HMI …).  7: SoundMon 1.0
+# modules (soundmonrender), which uade refused.
+RULES = 7
 VERIFY_MAX_S = 20.0
 SWEEP_EVERY_S = 3600.0
 _MIN_FREE_BYTES = 256 * 1024 * 1024
@@ -145,7 +146,7 @@ KIND_KEYS = {
     # gt2reloc made; gt2reloc's own failures are refused by name — stream)
     "SunVox": "sunvoxrender", "MGSDRV": "kssrender", "GoatTracker": "sidplayfp",
     "FamiTracker": "furnace", "DefleMask": "furnace", "C64 Sidplayer": "sidplayfp",
-    "Sawteeth": "sawteethrender",
+    "Sawteeth": "sawteethrender", "SoundMon 1.0": "soundmonrender",
     "ZX Spectrum": "zxtune123", "Furnace": "furnace",
     "OPL3 MIDI": "midirender", "OPN2 MIDI": "midirender", "MT-32 MIDI": "midirender",
 }
@@ -181,6 +182,7 @@ NAMES = {
     "midirender": "the OPL3 / OPN2 / MT-32 MIDI synths (midirender)",
     "xmprender": "the module player (libxmp)",
     "sawteethrender": "the Sawteeth player (sawteethrender)",
+    "soundmonrender": "the SoundMon 1.0 player (soundmonrender)",
 }
 
 # Furnace's load failure: "could not open file! (<reason>)".
@@ -324,6 +326,13 @@ def _diagnosis(key: str, low: str, text: str) -> "str | None":
             return "can't load this file (a damaged Sawteeth song)"
         return ("doesn't recognise this file as a Sawteeth song"
                 if "not a sawteeth module" in low else None)
+    if key == "soundmonrender":
+        if "nothing to play" in low:
+            return "finds nothing to play in this module"
+        if "a damaged soundmon module" in low:
+            return "can't load this file (a damaged SoundMon module)"
+        return ("doesn't recognise this file as a SoundMon module"
+                if "not a soundmon module" in low else None)
     if key == "kssrender":
         return ("doesn't recognise this file"
                 if "not a kss file this build can play" in low else None)

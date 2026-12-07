@@ -163,8 +163,10 @@ test('wiring: the queue panels light no row while a start has failed', () => {
   assert.equal((q.match(/const idx = _playingIdx\(\);/g) || []).length, 2);
   assert.match(q, /Player\.on\('statechange', \(\) => refresh\(\)\);/);
   const mq = read('mobile/views/queue.js');
-  assert.match(mq, /if \(i === idx && !Player\.startFailed\) row\.classList\.add\('playing'\);/);
-  assert.match(mq, /Player\.on\('statechange', \(\) => \{[\s\S]*?i === idx && !Player\.startFailed/);
+  // (the phone's virtual list: every lit row — filled or re-marked — asks isPlaying)
+  assert.match(mq, /const isPlaying = \(idx\) => idx === Player\.queueIdx && !Player\.startFailed;/);
+  assert.match(mq, /row\.classList\.toggle\('playing', isPlaying\(idx\)\);/);
+  assert.match(mq, /Player\.on\('statechange', \(\) => \{ if \(shown\(\)\) markPlaying\(\); \}\);/);
 });
 
 test('wiring: the "no tunes" badge says it is passed by; its teaching toast promises no play', () => {

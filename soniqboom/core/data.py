@@ -14,6 +14,7 @@ import hashlib
 import logging
 import re
 
+from soniqboom.core import access as _access
 from soniqboom.core.store import get_store
 from soniqboom.models.track import Track, TrackMeta
 
@@ -170,7 +171,7 @@ async def rebuild_indexes() -> dict:
         store._sorted_dirty = False
         store._batch_mode = False
         store._mutation_seq += 1   # invalidate seq-keyed memos (store agg cache,
-                                   # subsonic _ALBUM_*_CACHE, smart.py dup memos)
+                                   # subsonic _ALBUM_*_CACHE)
         store.browse_changed()     # and the browse memos (``_browse_seq``)
     # Free the replaced indexes one at a time (outside the lock, after the
     # swap): dropping them all at once was a ~0.3 s deallocation stall.
@@ -294,14 +295,24 @@ async def get_rating(track_id: str) -> int:
     return get_store().get_rating(track_id)
 
 
+def _visible_keys(d: dict) -> dict:
+    """``{track id: …}`` without the tracks the current account doesn't see
+    (library access, core/access.py) — ``d`` itself for one that sees all."""
+    acc = _access.current()
+    if acc is None or not d:
+        return d
+    store = get_store()
+    return {k: v for k, v in d.items() if acc.allows_id(k, store)}
+
+
 async def get_ratings_batch(track_ids: list[str]) -> dict[str, int]:
     if not track_ids:
         return {}
-    return get_store().get_ratings_batch(track_ids)
+    return _visible_keys(get_store().get_ratings_batch(track_ids))
 
 
 async def get_all_ratings() -> dict[str, int]:
-    return get_store().get_all_ratings()
+    return _visible_keys(get_store().get_all_ratings())
 
 
 # ── Play stats ───────────────────────────────────────────────────────────────
@@ -317,11 +328,11 @@ async def get_play_stats(track_id: str, *, uid: str) -> dict:
 async def get_play_stats_batch(track_ids: list[str], *, uid: str) -> dict[str, dict]:
     if not track_ids:
         return {}
-    return get_store().get_play_stats_batch(track_ids, uid=uid)
+    return _visible_keys(get_store().get_play_stats_batch(track_ids, uid=uid))
 
 
 async def get_all_play_stats(*, uid: str) -> dict[str, dict]:
-    return get_store().get_all_play_stats(uid=uid)
+    return _visible_keys(get_store().get_all_play_stats(uid=uid))
 
 
 # ── Track CRUD ───────────────────────────────────────────────────────────────
@@ -348,8 +359,14 @@ async def upsert_tracks_batch(tracks: "list[Track | dict]") -> int:
 
 
 async def get_track(track_id: str) -> Track | None:
+    """The track, or None — also for a track the request's account can't
+    see (``core/access.py``): every endpoint that resolves its track here
+    answers for it exactly as for one that doesn't exist."""
     d = get_store().get_track(track_id)
     if not d:
+        return None
+    acc = _access.current()
+    if acc is not None and not acc.allows_track(d):
         return None
     try:
         return Track(**d)
@@ -362,7 +379,10 @@ async def get_tracks_batch(track_ids: list[str]) -> list[Track | None]:
         return []
     store = get_store()
     results: list[Track | None] = []
+    acc = _access.current()
     for d in store.get_tracks_batch(track_ids):
+        if d and acc is not None and not acc.allows_track(d, store):
+            d = None                        # (not this account's: as if missing)
         if d:
             try:
                 results.append(Track(**d))
@@ -461,7 +481,9 @@ async def ft_search(
     hide_dups = bool(store.get_config("filter_duplicates", False))
     dicts = store.filter_tracks(**parsed, limit=limit, offset=offset,
                                 filter_duplicates=hide_dups,
-                                sort_by=sort_by, sort_order=sort_order)
+                                sort_by=sort_by, sort_order=sort_order,
+                                # (only what the account sees — core/access.py)
+                                exclude=_access.hidden(store))
     metas: list[TrackMeta] = []
     for d in dicts:
         try:

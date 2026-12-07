@@ -276,6 +276,7 @@ _SUFFIX_ALIASES = {
     "mp": "mpro", "wnp": "wn", "stp": "stpk", "fuzzac": "fuz",     # ProWizard packers
     "pm10": "pm1", "kms": "kef",
     "is10": "is", "bp2": "bp", "frd": "fred",                      # InStereo!, SoundMon, Fred
+    "bp1": "bp",                                                   # SoundMon (1.0 too: soundmon1)
     "tfx": "mdat",                                                 # TFMX (+ its .sam)
 }
 TFX_SAMPLE_SUFFIX = "sam"

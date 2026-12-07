@@ -186,6 +186,7 @@ class _Run:
     """A stand-in checkpoint run: one checkpoint at 0; its branch "starts"
     and then fails (``finished`` gets an error)."""
     name, rate, channels, every, total = "fake", 44100, 2, 1, 10 * 44100
+    sample_bytes = 2                     # (s16 branches, as a SID / libgme run)
     ended, dead = True, False
 
     def __init__(self):

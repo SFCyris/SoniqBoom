@@ -3,8 +3,9 @@
 """Render self-test for the AdLib (adplay), KSS (kssrender), Dreamcast DSF
 (dsfrender), early DSIK (milkyrender), Musicline Editor (mlrender), X68000
 MDX (mdxrender), GoatTracker (gt2reloc → sidplayfp), FamiTracker (Furnace),
-libxmp (xmprender), Sawteeth (sawteethrender) and MIDI (midirender: OPL3, OPN2
-— and MT-32 compiled in; no ROMs, so not rendered) renderers.
+libxmp (xmprender), Sawteeth (sawteethrender), SoundMon 1.0 (soundmonrender)
+and MIDI (midirender: OPL3, OPN2 — and MT-32 compiled in; no ROMs, so not
+rendered) renderers.
 
 Synthesizes a three-second id-Software IMF tune (an OPL2 voice, twelve
 notes), a three-second MSX KSS (a Z80 init routine that starts one PSG
@@ -15,7 +16,8 @@ song (one FM voice, eight notes on track A), a GoatTracker 2 song (eight
 sawtooth notes), a FamiTracker module (eight pulse notes) and a ProTracker
 module (eight notes on a square-wave sample — xmprender's check: libxmp
 loads and mixes it), a Sawteeth song (two channels, eight sawtooth
-notes) and a Standard MIDI file plus the same song as a DMX MUS (eight
+notes), a SoundMon 1.0 module (eight notes on a square-wave sample) and a
+Standard MIDI file plus the same song as a DMX MUS (eight
 piano notes — midirender plays each on OPL3 and OPN2), renders
 each as the server does — AdLib at the OPL chip's own rate piped into
 ffmpeg's resampler when ffmpeg is found (``adlib_pipeline``, the same
@@ -27,7 +29,8 @@ can't read its format fails the build) and by the test suite.
 Usage: ``python scripts/render_selftest.py [--adplay PATH] [--kssrender PATH]
 [--dsfrender PATH] [--milkyrender PATH] [--mlrender PATH] [--mdxrender PATH]
 [--gt2reloc PATH] [--sidplayfp PATH] [--sunvoxrender PATH] [--furnace PATH]
-[--xmprender PATH] [--sawteethrender PATH] [--midirender PATH] [--only NAME]
+[--xmprender PATH] [--sawteethrender PATH] [--soundmonrender PATH]
+[--midirender PATH] [--only NAME]
 [--examples DIR]`` (a renderer not given is looked up on PATH;
 one not found fails).
 
@@ -308,6 +311,23 @@ def sawteeth_tune() -> bytes:
     return bytes(out)
 
 
+def soundmon_tune() -> bytes:
+    """A SoundMon 1.0 module ("BPSM" at byte 26): one position, whose first
+    voice (played in channel 3) holds one track of eight notes, two rows
+    apart at speed 6, on a looped square-wave sample; the other voices hold
+    an empty track.  About two seconds, then the song ends."""
+    out = bytearray(b"SoniqBoom self-test".ljust(26, b"\0") + b"BPSM")
+    out += (1).to_bytes(2, "big")                                   # positions
+    out += b"square".ljust(24, b"\0") + struct.pack(">HHHH", 16, 0, 16, 64)  # words, start, words, volume
+    out += (b"\0" * 24 + struct.pack(">HHHH", 0, 0, 1, 0)) * 14
+    out += struct.pack(">Hbb", 1, 0, 0) + struct.pack(">Hbb", 2, 0, 0) * 3   # tracks of the voices
+    for row in range(16):                                           # track 1
+        note = (13, 15, 17, 18, 20, 22, 24, 25)[row // 2] if row % 2 == 0 else 0
+        out += bytes((note, 0x12 if row == 0 else (0x10 if note else 0), 6 if row == 0 else 0))
+    out += bytes(16 * 3)                                            # track 2: empty
+    return bytes(out + bytes([0x7F] * 16 + [0x80] * 16))
+
+
 def mod_tune() -> bytes:
     """A ProTracker ("M.K.") module: one pattern, eight notes (C-2 … C-3) on
     channel 1, eight rows apart, played by a looped square-wave sample."""
@@ -456,7 +476,8 @@ def goat_convert(gt2reloc: str, song: str, work: str) -> "tuple[str | None, str]
 
 def main() -> int:
     names = ("adplay", "kssrender", "dsfrender", "milkyrender", "mlrender", "mdxrender",
-             "gt2reloc", "sunvoxrender", "furnace", "xmprender", "sawteethrender", "midirender")
+             "gt2reloc", "sunvoxrender", "furnace", "xmprender", "sawteethrender",
+             "soundmonrender", "midirender")
     ap = argparse.ArgumentParser()
     for name in names + ("sidplayfp",):
         ap.add_argument(f"--{name}")
@@ -537,6 +558,16 @@ def main() -> int:
             out = os.path.join(tmp, "st.wav")
             err = render("sawteethrender (Sawteeth)",
                          [found["sawteethrender"], "-m", "5", "-f", "0", src, out], out,
+                         min_db=NOTES_DB)
+            if err:
+                errors.append(err)
+        if wanted("soundmonrender"):
+            src = os.path.join(tmp, "selftest.bp")
+            with open(src, "wb") as fh:
+                fh.write(soundmon_tune())
+            out = os.path.join(tmp, "bp.wav")
+            err = render("soundmonrender (SoundMon 1.0)",
+                         [found["soundmonrender"], "-m", "5", "-f", "0", src, out], out,
                          min_db=NOTES_DB)
             if err:
                 errors.append(err)

@@ -942,6 +942,10 @@ def _kick(loop) -> None:
     _worker = loop.create_task(_run())
 
 
+from soniqboom.core.access import library_wide as _library_wide  # noqa: E402 — (core/access.py: runs unrestricted)
+
+
+@_library_wide
 async def _run() -> None:
     global _current, _paused_until
     while True:

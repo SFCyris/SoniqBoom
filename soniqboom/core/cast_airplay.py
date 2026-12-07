@@ -35,6 +35,12 @@ every operation, with a 10 s timeout via ``asyncio.wait_for``.  Most
 ``pyatv`` calls are fast (< 1 s) but a stalled receiver — e.g.
 HomePod that's mid-reboot — can hang ``connect()`` indefinitely
 without it.
+
+The exception is the stream itself: pyatv's ``stream_file`` / ``play_url``
+only return when the track has ended, so ``play()`` runs that call as a
+controller-owned task (``_play_task``), bounds only the setup phase, and
+releases the lock once the stream has started.  ``stop()``,
+``disconnect()`` and the next ``play()`` end that task and await it.
 """
 from __future__ import annotations
 
@@ -119,6 +125,23 @@ log = logging.getLogger(__name__)
 # devices that take their time accepting the session.
 _OP_TIMEOUT_S: float = 10.0
 
+# play(): the stream call runs as a task and only its setup is bounded by
+# _OP_TIMEOUT_S.  "Started" means: AirPlay 2 (RAOP ``stream_file``) — pyatv's
+# metadata reports Playing (set by its stream listener just before RECORD /
+# FLUSH) and the task is still alive _START_CONFIRM_S later, so a rejected
+# RECORD still counts as a setup failure; AirPlay 1 (``play_url``) — pyatv
+# gives no playing signal, so the task surviving _START_WINDOW_S without
+# raising (an HTTP 4xx on /play raises well inside it).
+_START_POLL_S: float = 0.1
+_START_CONFIRM_S: float = 0.5
+_START_WINDOW_S: float = 2.0
+# Ending a stream (stop / next play / disconnect): ask pyatv to stop first
+# (RAOP leaves its send loop, AirPlay 1 drops its connection) and let it
+# finish for up to this long.  Cancelling is the fallback only: a cancel
+# that lands in pyatv's own ``finally`` (RAOP awaits the source close before
+# releasing its playback manager) leaves it "already streaming to device".
+_STOP_GRACE_S: float = 3.0
+
 # pyatv.scan timeout.  Independent of _OP_TIMEOUT_S because scan is
 # the slowest single step (it waits the full window for late mDNS
 # replies) and we still want connect() to finish inside the outer
@@ -186,6 +209,14 @@ class AirPlayController:
         # Display name captured during begin_pair so finish_pair can
         # persist a friendly label alongside the credentials blob.
         self._pair_device_name: str = ""
+        # The running pyatv stream (see play()).  Strong reference: the
+        # event loop only keeps weak ones.  ``_play_error`` is the failure
+        # of a stream that had started, reported by position().
+        self._play_task: asyncio.Task | None = None
+        self._play_error: str | None = None
+        # A stream task that outlived both cancels (pyatv teardown hung):
+        # kept referenced until it ends.
+        self._stray_tasks: set[asyncio.Task] = set()
 
     # ── Connection lifecycle ───────────────────────────────────────────────
 
@@ -312,21 +343,27 @@ class AirPlayController:
     async def disconnect(self) -> None:
         """Tear down the pyatv session.  Safe to call when not connected."""
         async with self._lock:
-            if self._atv is None:
-                return
-            atv = self._atv
-            # Clear refs FIRST so a re-entrant call (e.g. from an
-            # exception handler) sees the disconnected state.
-            self._atv = None
-            self._config = None
-            self._is_airplay2 = False
             try:
-                atv.close()
-            except Exception:
-                # pyatv.close() is best-effort; log and move on rather
-                # than letting cleanup raise out of a finally block.
-                log.warning("AirPlay close raised for %s", self.target_id, exc_info=True)
-            log.info("AirPlay disconnected: target=%s", self.target_id)
+                await self._end_stream()
+            finally:
+                # (in a finally: a caller that gives up on a slow stop — the
+                # shutdown's time-boxed step — still closes the session, which
+                # also ends a stream the receiver wouldn't stop)
+                atv = self._atv
+                if atv is not None:
+                    # Clear refs FIRST so a re-entrant call (e.g. from an
+                    # exception handler) sees the disconnected state.
+                    self._atv = None
+                    self._config = None
+                    self._is_airplay2 = False
+                    try:
+                        atv.close()
+                    except Exception:
+                        # pyatv.close() is best-effort; log and move on rather
+                        # than letting cleanup raise out of a finally block.
+                        log.warning("AirPlay close raised for %s", self.target_id,
+                                    exc_info=True)
+                    log.info("AirPlay disconnected: target=%s", self.target_id)
 
     # ── Pairing ────────────────────────────────────────────────────────────
 
@@ -356,6 +393,7 @@ class AirPlayController:
             # connection and the receiver shows two "accept"/PIN prompts,
             # confusing both sender and receiver.  Close it directly (not via
             # the locked disconnect(), which would re-enter self._lock).
+            await self._end_stream()
             if self._atv is not None:
                 try:
                     self._atv.close()
@@ -542,6 +580,14 @@ class AirPlayController:
     ) -> None:
         """Start playback of ``stream_url`` on the receiver.
 
+        Returns once the stream has started (see ``_START_POLL_S``); the
+        stream keeps running as ``self._play_task`` until the track ends or
+        ``stop()`` / ``disconnect()`` / the next ``play()`` ends it.  A setup
+        failure raises the pyatv error; a setup that hangs past
+        ``_OP_TIMEOUT_S`` raises ``PairingRequiredError`` when no
+        credentials are stored, else ``asyncio.TimeoutError``.  A failure
+        after start is logged and reported by ``position()`` as ``error``.
+
         ``content_type`` is informational here — pyatv negotiates the
         codec on the wire — but we keep it in the signature so the
         cast pipeline can pass through the same value it stamped on
@@ -569,10 +615,14 @@ class AirPlayController:
 
         async with self._lock:
             assert self._atv is not None
-            stream = self._atv.stream
+            # A new play replaces the running stream (cancelled + awaited).
+            await self._end_stream()
+            atv = self._atv
+            stream = atv.stream
+            ap2 = self._is_airplay2
 
             async def _do_play() -> None:
-                if self._is_airplay2:
+                if ap2:
                     # AirPlay 2.  pyatv 0.14+ renamed the URL-streaming
                     # entry point: there is no more ``stream_url`` — the
                     # method is ``stream_file`` and accepts either a
@@ -619,14 +669,28 @@ class AirPlayController:
                     )
                     await stream.play_url(stream_url)
 
+            # pyatv returns from stream_file / play_url only when the track
+            # has ended, so the stream runs as our task; only its setup is
+            # bounded, and the lock is released once it has started.
+            task = asyncio.create_task(
+                _do_play(), name=f"airplay-stream:{self.target_id}",
+            )
+            self._play_task = task
             try:
-                await asyncio.wait_for(_do_play(), timeout=_OP_TIMEOUT_S)
-            except asyncio.TimeoutError:
+                started = await self._wait_started(task, atv, ap2)
+            except BaseException:
+                # play() itself was cancelled: don't leave the stream behind.
+                # Still in setup, so a plain cancel (no stop, no grace).
+                await self._end_stream(send_stop=False, grace=False)
+                raise
+
+            if not started:
+                await self._end_stream(send_stop=False, grace=False)
                 log.warning(
-                    "AirPlay play() timed out after %.1fs target=%s",
+                    "AirPlay play() setup timed out after %.1fs target=%s",
                     _OP_TIMEOUT_S, self.target_id,
                 )
-                # A play timeout with NO stored credentials is almost always
+                # A setup timeout with NO stored credentials is almost always
                 # the receiver demanding a PIN at stream-setup time (pyatv
                 # blocks on ``/pair-pin-start``).  Route to the PIN-entry modal
                 # instead of a dead-end "could not reach" error — belt-and-
@@ -643,13 +707,119 @@ class AirPlayController:
                         "AirPlay device requires PIN pairing — enter the code "
                         "shown on the device.",
                     )
-                raise
-            except Exception:
-                log.warning(
-                    "AirPlay play() failed target=%s",
-                    self.target_id, exc_info=True,
+                raise asyncio.TimeoutError(
+                    f"AirPlay stream setup timed out after {_OP_TIMEOUT_S:.1f}s"
                 )
-                raise
+
+            if task.done():
+                # Ended inside the setup phase: a setup failure is raised
+                # as before; a clean return (receiver ended at once) is not.
+                self._play_task = None
+                if task.cancelled():
+                    raise RuntimeError("AirPlay stream was cancelled during setup")
+                exc = task.exception()
+                if exc is not None:
+                    log.warning(
+                        "AirPlay play() failed target=%s",
+                        self.target_id, exc_info=exc,
+                    )
+                    raise exc
+                return
+
+            task.add_done_callback(self._on_stream_done)
+            log.info("AirPlay stream started target=%s airplay2=%s",
+                     self.target_id, ap2)
+
+    async def _wait_started(self, task: asyncio.Task, atv: Any, ap2: bool) -> bool:
+        """Wait until the stream ``task`` counts as started (see
+        ``_START_POLL_S``) or has ended; True then.  False when setup used
+        up ``_OP_TIMEOUT_S`` without either.  Never cancels ``task``."""
+        loop = asyncio.get_running_loop()
+        t0 = loop.time()
+        playing_since: float | None = None
+        while True:
+            await asyncio.wait({task}, timeout=_START_POLL_S)
+            if task.done():
+                return True
+            now = loop.time()
+            if ap2:
+                if playing_since is not None:
+                    if now - playing_since >= _START_CONFIRM_S:
+                        return True
+                elif await _reports_playing(atv):
+                    playing_since = loop.time()
+            elif now - t0 >= _START_WINDOW_S:
+                return True
+            if now - t0 >= _OP_TIMEOUT_S and playing_since is None:
+                return False
+
+    def _on_stream_done(self, task: asyncio.Task) -> None:
+        """Done-callback of a started stream: log how it ended and keep a
+        failure for ``position()``.  Cancels (stop / replace) are silent."""
+        if task.cancelled():
+            return
+        exc = task.exception()
+        if exc is None:
+            log.info("AirPlay stream ended target=%s", self.target_id)
+            return
+        log.warning("AirPlay stream failed after start target=%s: %s",
+                    self.target_id, exc, exc_info=exc)
+        if self._play_task is task:
+            self._play_error = str(exc) or type(exc).__name__
+
+    async def _end_stream(self, *, send_stop: bool = True, grace: bool = True) -> None:
+        """End the stream task (if any) and await it.  Caller holds the lock.
+
+        A running stream is first asked to stop (``send_stop``: a remote
+        stop, unless the caller just sent one) and given ``_STOP_GRACE_S``
+        to finish on its own (``grace``), so pyatv's teardown runs to the
+        end.  Only then is it cancelled; a second cancel is sent only if
+        that teardown hangs past ``_OP_TIMEOUT_S``.
+        """
+        task, self._play_task = self._play_task, None
+        self._play_error = None
+        if task is None:
+            return
+        if not task.done():
+            # Owned here until it ends — also when this call is cancelled
+            # part-way (a time-boxed shutdown step), so it is never left
+            # without a strong reference.
+            self._stray_tasks.add(task)
+            task.add_done_callback(self._stray_done)
+        if not task.done() and send_stop and self._atv is not None:
+            try:
+                await asyncio.wait_for(self._atv.remote_control.stop(),
+                                       timeout=_STOP_GRACE_S)
+            except Exception:
+                grace = False   # no stop reached pyatv: nothing to wait for
+                log.debug("AirPlay stop before ending the stream failed "
+                          "target=%s", self.target_id, exc_info=True)
+        if grace and not task.done():
+            await asyncio.wait({task}, timeout=_STOP_GRACE_S)
+        for _ in range(2):
+            if task.done():
+                break
+            if grace:
+                log.warning("AirPlay stream did not end %.1fs after stop; "
+                            "cancelling target=%s", _STOP_GRACE_S, self.target_id)
+            task.cancel()
+            await asyncio.wait({task}, timeout=_OP_TIMEOUT_S)
+        if not task.done():
+            log.error("AirPlay stream task did not end after cancel target=%s",
+                      self.target_id)
+        elif not task.cancelled():
+            task.exception()   # retrieved (logged by _on_stream_done if it failed)
+
+    def streaming(self) -> bool:
+        """Is a stream running (``_play_task``)?  The stream is this process
+        feeding the receiver, so the idle-session reaper must not close it."""
+        t = self._play_task
+        return t is not None and not t.done()
+
+    def _stray_done(self, task: asyncio.Task) -> None:
+        self._stray_tasks.discard(task)
+        if not task.cancelled():
+            task.exception()
 
     async def pause(self) -> None:
         """Pause playback via the remote-control interface."""
@@ -660,8 +830,23 @@ class AirPlayController:
         await self._remote_call("play")
 
     async def stop(self) -> None:
-        """Stop playback and release the audio session on the receiver."""
-        await self._remote_call("stop")
+        """Stop playback, end the stream task and release the audio session
+        on the receiver."""
+        if self._atv is None:
+            raise RuntimeError("AirPlay not connected")
+        async with self._lock:
+            task = self._play_task
+            streaming = task is not None and not task.done()
+            stopped = False
+            try:
+                await self._remote_call_locked("stop")
+                stopped = True
+            except Exception:
+                if not streaming:
+                    raise
+                # Ending the stream task below stops playback anyway.
+            finally:
+                await self._end_stream(send_stop=False, grace=stopped)
 
     async def seek(self, *, seconds: float) -> None:
         """Seek to ``seconds`` from the start of the current track.
@@ -715,22 +900,7 @@ class AirPlayController:
 
             async def _do_position() -> dict:
                 playing = await atv.metadata.playing()
-                # ``playing.device_state`` is an enum; .name is the
-                # string form ("Playing", "Paused", "Idle", "Seeking").
-                # We lowercase for the public API.
-                ds_obj = getattr(playing, "device_state", None)
-                if ds_obj is None:
-                    state = "idle"
-                else:
-                    # Enum: prefer .name; fall back to str() for ducks.
-                    raw = getattr(ds_obj, "name", None) or str(ds_obj)
-                    state = raw.split(".")[-1].lower()
-                    # Normalise — pyatv's enum names happen to match
-                    # our four canonical values, but guard against
-                    # future additions (e.g. "Loading") by mapping
-                    # anything unexpected to 'idle'.
-                    if state not in ("playing", "paused", "idle", "seeking"):
-                        state = "idle"
+                state = _device_state_name(playing)
 
                 duration = getattr(playing, "total_time", None)
                 if duration is None:
@@ -744,13 +914,19 @@ class AirPlayController:
                 }
 
             try:
-                return await asyncio.wait_for(_do_position(), timeout=_OP_TIMEOUT_S)
+                result = await asyncio.wait_for(_do_position(), timeout=_OP_TIMEOUT_S)
             except Exception:
                 log.warning(
                     "AirPlay position() failed target=%s",
                     self.target_id, exc_info=True,
                 )
-                return {}
+                result = {}
+            if self._play_error:
+                # The last stream failed after it had started (see
+                # _on_stream_done); cleared by the next play/stop.
+                result = {**result, "error": self._play_error}
+                result.setdefault("device_state", "idle")
+            return result
 
     async def set_volume(self, *, percent: float) -> None:
         """Set receiver volume.  ``percent`` is 0-100, clamped here.
@@ -800,27 +976,57 @@ class AirPlayController:
             raise RuntimeError("AirPlay not connected")
 
         async with self._lock:
-            assert self._atv is not None
-            rc = self._atv.remote_control
-            method = getattr(rc, action, None)
-            if method is None:
-                raise RuntimeError(f"pyatv remote_control has no {action!r}")
+            await self._remote_call_locked(action)
 
-            async def _do_call() -> None:
-                log.debug("AirPlay %s target=%s", action, self.target_id)
-                await method()
+    async def _remote_call_locked(self, action: str) -> None:
+        """``_remote_call`` body; the caller holds ``self._lock``."""
+        if self._atv is None:
+            raise RuntimeError("AirPlay not connected")
+        rc = self._atv.remote_control
+        method = getattr(rc, action, None)
+        if method is None:
+            raise RuntimeError(f"pyatv remote_control has no {action!r}")
 
-            try:
-                await asyncio.wait_for(_do_call(), timeout=_OP_TIMEOUT_S)
-            except Exception:
-                log.warning(
-                    "AirPlay %s failed target=%s",
-                    action, self.target_id, exc_info=True,
-                )
-                raise
+        async def _do_call() -> None:
+            log.debug("AirPlay %s target=%s", action, self.target_id)
+            await method()
+
+        try:
+            await asyncio.wait_for(_do_call(), timeout=_OP_TIMEOUT_S)
+        except Exception:
+            log.warning(
+                "AirPlay %s failed target=%s",
+                action, self.target_id, exc_info=True,
+            )
+            raise
 
 
 # ── Module-level helpers ───────────────────────────────────────────────────
+
+def _device_state_name(playing: Any) -> str:
+    """pyatv ``Playing.device_state`` as 'playing' | 'paused' | 'idle' |
+    'seeking'.  The enum's .name is the string form ("Playing", …); anything
+    unexpected (a future "Loading", a missing state) maps to 'idle'."""
+    ds_obj = getattr(playing, "device_state", None)
+    if ds_obj is None:
+        return "idle"
+    raw = getattr(ds_obj, "name", None) or str(ds_obj)
+    state = str(raw).split(".")[-1].lower()
+    return state if state in ("playing", "paused", "idle", "seeking") else "idle"
+
+
+async def _reports_playing(atv: Any) -> bool:
+    """Does pyatv report Playing?  During ``stream_file`` the RAOP protocol
+    has taken over Metadata and reports Playing once its stream listener
+    fired (just before RECORD); in-memory, so this is cheap.  Any failure
+    reads as "not yet"."""
+    try:
+        playing = await asyncio.wait_for(atv.metadata.playing(),
+                                         timeout=_START_WINDOW_S)
+    except Exception:
+        return False
+    return _device_state_name(playing) == "playing"
+
 
 def _detect_airplay2(config: Any) -> bool:
     """Return True if ``config`` advertises AirPlay 2.

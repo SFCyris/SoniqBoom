@@ -89,14 +89,27 @@ function _fadeVolume(audio, to, ms) {
 
 // ── Health polling ──────────────────────────────────────────────────────────
 
-async function _pollUntilHealthy() {
-  const deadline = Date.now() + POLL_TIMEOUT;
+// ``requireDown``: an answer counts only once the server was seen down (or
+// answers as ``version``) — for a restart announced before the old server
+// stops answering (the upgrade's).
+async function _pollUntilHealthy({ timeoutMs = POLL_TIMEOUT, requireDown = false,
+                                   version = null } = {}) {
+  const deadline = Date.now() + timeoutMs;
+  let sawDown = !requireDown;
   await new Promise(r => setTimeout(r, POLL_INITIAL));
   while (Date.now() < deadline) {
     try {
       const res = await fetch(HEALTH_URL, { cache: 'no-store' });
-      if (res.ok) return true;
-    } catch { /* server is down — expected */ }
+      if (res.ok) {
+        if (sawDown) return true;
+        if (version) {
+          const body = await res.json().catch(() => null);
+          if (body && body.version === version) return true;
+        }
+      } else {
+        sawDown = true;
+      }
+    } catch { sawDown = true; /* server is down — expected */ }
     await new Promise(r => setTimeout(r, POLL_INTERVAL));
   }
   return false;
@@ -109,9 +122,12 @@ async function _pollUntilHealthy() {
  * /api/admin/restart — the overlay is decoupled from the HTTP request so
  * the caller can surface request errors separately.
  *
+ * @param {{timeoutMs?: number, requireDown?: boolean, version?: string}} [opts]
+ *   how long to wait, and (``requireDown`` / ``version``) when an answer
+ *   counts — see ``_pollUntilHealthy``.
  * @returns {Promise<boolean>}  true on successful reconnect, false on timeout.
  */
-export async function runRestartFlow() {
+export async function runRestartFlow(opts = {}) {
   if (_inFlight) return false;
   _inFlight = true;
 
@@ -147,7 +163,7 @@ export async function runRestartFlow() {
     _setSubtitle('The server is coming back online.');
   }
 
-  const ok = await _pollUntilHealthy();
+  const ok = await _pollUntilHealthy(opts);
 
   if (!ok) {
     _setSubtitle('Restart is taking longer than expected — reloading.');

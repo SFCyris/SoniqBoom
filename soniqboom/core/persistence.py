@@ -855,6 +855,91 @@ def drop_aof_prefix(aof_path: Path, size: int) -> None:
             fcntl.flock(f.fileno(), fcntl.LOCK_UN)
 
 
+def _quarantine_record(raw: str, reason: str) -> str:
+    """One line of ``library.aof.quarantine``."""
+    return json.dumps({"quarantined_at": time.time(), "reason": reason, "raw": raw}) + "\n"
+
+
+def mend_aof_tail(data_dir: Path, state: Any = None) -> int:
+    """Make the AOF end on a whole line before a run appends to it.  A stop
+    in the middle of a write (a power cut, a SIGKILL) or a full disk leaves
+    a partial last record; the run's first record would be appended to it,
+    and ``<partial>{record}`` reads as one corrupt line — that record lost
+    at the next start or merge.  Only an AOF whose last byte isn't ``\n``
+    is changed: the partial record is copied to ``library.aof.quarantine``
+    (fsync'd) and then cut off (``ftruncate``: the same file, no rewrite).
+    A ``\n`` is added instead (nothing cut) when the last record is whole
+    and lacks only its ``\n`` (the replay applies it), when the snapshot
+    ``state`` holds AOF bytes up to and past the partial record
+    (``AOF_MARK``: cut, the AOF would no longer match the mark and every
+    record in it would be applied a second time), and when the quarantine
+    or the cut fails (the replay quarantines the line).  Under the AOF's
+    flock; the caller holds the library's locks (``init_persistence``), so
+    no merge is reading or dropping meanwhile.  Returns the bytes cut off
+    (0 when none were)."""
+    aof_path = data_dir / "library.aof"
+
+    def _ends_clean(fd: int) -> bool:
+        size = os.fstat(fd).st_size
+        return not size or os.pread(fd, 1, size - 1) == b"\n"
+
+    try:
+        with open(aof_path, "rb") as r:         # (a clean AOF is only read)
+            if _ends_clean(r.fileno()):
+                return 0
+        f = open(aof_path, "rb+")
+    except FileNotFoundError:
+        return 0
+    with f:
+        fd = f.fileno()
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        try:
+            if _ends_clean(fd):
+                return 0
+            data = f.read()
+            size = len(data)
+            cut = data.rfind(b"\n") + 1
+            tail = data[cut:]
+            try:
+                whole = isinstance(loads_json(tail.strip()), dict)
+            except Exception:                   # noqa: BLE001 (not JSON)
+                whole = False
+            held = aof_merged_prefix(state, data) > cut
+            del data
+            kept = False
+            if not whole and not held:
+                try:
+                    with open(data_dir / "library.aof.quarantine", "a") as q:
+                        q.write(_quarantine_record(
+                            tail.decode("utf-8", errors="replace"),
+                            f"partial last record ({len(tail)} bytes), cut from the AOF at the start"))
+                        q.flush()
+                        os.fsync(q.fileno())
+                    _fsync_dir(data_dir)
+                    os.ftruncate(fd, cut)
+                    kept = True
+                except OSError:
+                    log.exception("AOF: the partial last record could not be moved to the "
+                                  "quarantine and cut off")
+            if not kept:
+                os.pwrite(fd, b"\n", size)
+            os.fsync(fd)
+        finally:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+    if kept:
+        log.warning("AOF: library.aof ended in a partial record (%d bytes) — the last stop was "
+                    "cut short in the middle of a write, or the disk was full.  The partial "
+                    "record was moved to library.aof.quarantine and removed, so new changes "
+                    "start on a fresh line", len(tail))
+        return len(tail)
+    log.warning("AOF: library.aof's last record had no line end — the last stop was cut short "
+                "in the middle of a write, or the disk was full.  A line end was added, so new "
+                "changes start on a fresh line (%s)", "the record is kept" if whole else
+                "the partial record stays until the next merge drops it" if held else
+                "the partial record stays in the file and is quarantined when it is read")
+    return 0
+
+
 # Store config key: the library was emptied by its own deletes —
 # ``{"at": epoch seconds}`` (``TrackStore._note_emptied``; removed by the next
 # track added, ``_note_filled``).  Old versions ignore it (and fall back to
@@ -1220,7 +1305,7 @@ def replay_aof(state: dict, data_dir: Path, data: bytes | None = None, *,
         nonlocal quarantine_fp
         global _aof_quarantine_count
         _aof_quarantine_count += 1
-        line = json.dumps({"quarantined_at": time.time(), "reason": reason, "raw": raw}) + "\n"
+        line = _quarantine_record(raw, reason)
         if isinstance(quarantine, list):
             quarantine.append(line)
             return
@@ -1867,34 +1952,68 @@ def adopt_exec_late_records(data_dir: Path, held: Any = None) -> int:
     return adopted
 
 
+def _finish_db_restore(data_dir: Path) -> None:
+    """A restore of the database from before a failed upgrade's conversion
+    (``core/db_restore``, run by the upgrade's health watch) that a crash
+    interrupted is completed before the library is read — or the start is
+    refused (``DatabaseVersionError``): a half-restored library is never
+    loaded.  The caller holds ``_library_flock``."""
+    from soniqboom.core import db_restore
+    try:
+        done = db_restore.finish(data_dir, lock=False)
+    except Exception as exc:                            # noqa: BLE001
+        raise DatabaseVersionError(
+            f"Putting back the library database from before a failed upgrade was "
+            f"interrupted and can't be completed ({exc}).  The journal is "
+            f"{data_dir / BACKUPS_DIRNAME / db_restore.JOURNAL_NAME}; the backup it names "
+            f"holds the database from before.") from exc
+    if done:
+        log.warning("Library database: completed putting back %s (the converted files are "
+                    "in %s)", done["restored_from"], done["set_aside"])
+
+
 def init_persistence(data_dir: Path) -> None:
     """Full startup sequence: load snapshot → replay AOF → populate store —
     the files read under ``library_files_lock`` (waiting for a merge of a
     stopped run still ending) and ``_library_flock`` (a merge of the merger
     process).  First, the records a restart set aside right before its exec
-    join the AOF (``adopt_exec_late_records``).
+    join the AOF (``adopt_exec_late_records``), and a partial last record (a
+    stop cut short in a write, a full disk) is cut off the AOF into the
+    quarantine (``mend_aof_tail``).
 
     An older database (``_needs_upgrade``) is converted instead
     (``_convert``): backed up first, converted in memory, saved — and the
-    files are only changed by that save.  A database newer than
+    files are only changed by that save (which drops every AOF byte it
+    read, a partial last record too — quarantined by its replay).  A database newer than
     ``DB_VERSION``, a failed backup or a failed save raise
     ``DatabaseVersionError`` (logged, and shown as the startup status):
     nothing is loaded."""
+    global _aof_quarantine_count
     data_dir.mkdir(parents=True, exist_ok=True)
     if not library_files_lock.acquire(timeout=1.0):
         log.info("Waiting for a merge of the previous server run to finish before loading the library")
         library_files_lock.acquire()
     try:
         with _library_flock(data_dir):
-            state = load_snapshot(data_dir)
             try:
+                _finish_db_restore(data_dir)
+                state = load_snapshot(data_dir)
                 old = _needs_upgrade(data_dir, state)
                 if old is not None:
                     _convert(data_dir, state, old)
                 else:
                     adopt_exec_late_records(data_dir, held=state.get(LATE_MARK))
+                    try:
+                        torn = mend_aof_tail(data_dir, state)
+                    except OSError:
+                        torn = 0
+                        log.error("AOF: the end of library.aof could not be checked or mended — "
+                                  "should it end in a partial record, this run's first change "
+                                  "is lost", exc_info=True)
                     upgrade_state(state, "", data_dir)
                     replay_aof(state, data_dir)
+                    if torn:
+                        _aof_quarantine_count += 1     # (the replay counts from 0)
             except DatabaseVersionError as exc:
                 log.critical("%s", exc)
                 try:
@@ -1974,6 +2093,16 @@ def _convert(data_dir: Path, state: dict, old: int) -> None:
     backup = backup_before_upgrade(
         data_dir, old,
         snapshot_from=loaded if loaded is not None and loaded.name != "library.json" else None)
+    try:
+        # (what a one-click upgrade's health watch restores should this
+        # version fail its check — core/db_restore.find_backup)
+        from soniqboom.core import db_restore
+        db_restore.record_conversion(data_dir, backup, old, DB_VERSION)
+    except OSError:
+        log.error("Database V%d: the conversion couldn't be recorded (backups/%s) — "
+                  "should this version fail a one-click upgrade's health check, the "
+                  "database isn't put back automatically; the backup is %s",
+                  old, db_restore.CONVERSION_NAME, backup, exc_info=True)
     owner = _legacy_owner(state, data_dir)
     upgrade_state(state, owner, data_dir)
     if _has_v1_shapes(state):

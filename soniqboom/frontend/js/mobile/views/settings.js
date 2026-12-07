@@ -10,6 +10,7 @@ import { esc } from './_common.js';
 import { Player } from '../../player.js';
 import { Auth } from '../../auth.js';
 import { Offline } from '../../offline.js';
+import { multiroomOn, paintMultiroomEntries, MULTIROOM_URL } from '../../multiroom_entry.js';
 
 // One availability listener for whichever settings view is mounted now (a
 // view mounted again replaces it, never adds another).
@@ -102,6 +103,10 @@ export function mountSettings(root, ctx) {
               <small>Keeps this browser’s queue on the server for your other devices and Subsonic apps, and offers to resume a newer queue saved elsewhere.</small></span>
             <input type="checkbox" id="set-queue-sync">
           </label>
+          <a class="m-settings-row m-set-link" id="set-multiroom" href="${MULTIROOM_URL}" style="display:none">
+            <span class="label">Multi-room <small>Play in step on several devices</small></span>
+            <span class="value" aria-hidden="true">›</span>
+          </a>
         </div>
       </div>
 
@@ -228,6 +233,11 @@ export function mountSettings(root, ctx) {
   // The player learns whether the server keeps a queue a few seconds after load:
   // this view may already be up by then.
   Player.on('queuesync', ({ supported }) => { qsyncRow.style.display = supported === false ? 'none' : ''; });
+
+  // Multi-room (its own page): the row only while this server run serves it.
+  const mrRow = root.querySelector('#set-multiroom');
+  fetch('/api/ui-config').then((r) => (r.ok ? r.json() : null)).catch(() => null)
+    .then((cfg) => paintMultiroomEntries(multiroomOn(cfg), [mrRow]));
 
   async function refresh() {
     try {

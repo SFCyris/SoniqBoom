@@ -146,7 +146,8 @@ def test_image_carries_third_party_licence_texts():
                  "libopenmpt/LICENSE.BSL-1.0.txt", "libopenmpt/TinyFFT-NOTICE",
                  "libkss/MGSDRV-NOTICE.txt", "goattracker/COPYING", "sunvox/LICENSE.txt",
                  "sunvox/lib_sunvox-LICENSE", "furnace/LICENSE", "libxmp/libxmp-LICENSE",
-                 "sawteethrender/NostalgicPlayer-LICENSE", "libadlmidi/LICENSE",
+                 "sawteethrender/NostalgicPlayer-LICENSE",
+                 "soundmonrender/NostalgicPlayer-LICENSE", "libadlmidi/LICENSE",
                  "libadlmidi/NOTICE", "libopnmidi/LICENSE", "libopnmidi/NOTICE",
                  "munt/COPYING.LESSER.txt"):
         assert f"{doc}/{path}" in gate, path
@@ -161,10 +162,14 @@ def test_vendored_code_ships_its_licence():
     hvl = (ROOT / "soniqboom" / "native" / "hvl" / "LICENSE").read_text()
     assert "BSD 3-Clause" in hvl and "Pete Gordon" in hvl
     assert (ROOT / "soniqboom" / "native" / "stsound" / "LICENSE").is_file()
-    np_lic = (ROOT / "soniqboom" / "native" / "sawteethrender" / "NostalgicPlayer-LICENSE").read_text()
-    assert "MIT" in np_lic and "Thomas Neumann" in np_lic
-    assert "NostalgicPlayer-LICENSE" in (ROOT / "soniqboom" / "native" / "sawteethrender"
-                                         / "sawteethrender.c").read_text()
+    for port in ("sawteethrender", "soundmonrender"):
+        np_lic = (ROOT / "soniqboom" / "native" / port / "NostalgicPlayer-LICENSE").read_text()
+        assert "MIT" in np_lic and "Thomas Neumann" in np_lic, port
+        assert "NostalgicPlayer-LICENSE" in (ROOT / "soniqboom" / "native" / port
+                                             / f"{port}.c").read_text(), port
+        assert "LICENSE_DIR" in (ROOT / "soniqboom" / "native" / port / "build.sh").read_text()
+    # (the SoundMon port names NostalgicPlayer's MIT licence in the licence table)
+    assert "NostalgicPlayer SoundMon player" in (ROOT / "THIRD-PARTY-LICENSES.md").read_text()
 
 
 def test_sid_wasm_corresponds_to_its_committed_source():

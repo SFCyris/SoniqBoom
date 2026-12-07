@@ -50,9 +50,13 @@ Each track returns a DIDL-Lite ``<item>`` whose ``<res>`` URLs point
 at the existing ``/cast/{token}/<filename>.<ext>`` anonymous byte
 server — same tokens the Cast / DLNA / AirPlay sender uses for its
 outgoing direction.  Browse-time URLs use the user-less anonymous
-token form (no ``uid`` claim, ``origin="dlna"``) and a shorter
-15-minute TTL so the exposure window is bounded.  Covers come from
-``/dlna/art/<track id>.jpg`` (``upnp:albumArtURI``).
+token form (no ``uid`` claim, ``origin="dlna"``) living the admin's cast-link
+cap (``cast_link_max_hours``, default 24 h).  Covers come from ``/dlna/art/<track id>.jpg``
+(``upnp:albumArtURI``).
+
+Every ``/dlna/*`` route, and the ``/cast/`` links it hands out, answer only a
+peer on the local network (``api.users.is_lan_request``: loopback, private or
+link-local, no proxy-forwarding header) — 403 here, the links' 404 there.
 """
 from __future__ import annotations
 
@@ -63,7 +67,7 @@ import urllib.parse
 from typing import Any
 from xml.etree import ElementTree as ET
 
-from fastapi import APIRouter, HTTPException, Request, Response
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from fastapi.responses import PlainTextResponse, Response as FResponse
 
 log = logging.getLogger(__name__)
@@ -78,8 +82,15 @@ def _dlna_store():
     return subsonic_store(get_store())
 
 
+def _lan_only(request: Request) -> None:
+    """Refuse a peer outside the local network, or one behind a proxy."""
+    from soniqboom.api.users import is_lan_request
+    if not is_lan_request(request):
+        raise HTTPException(403, "The DLNA Media Server answers the local network only.")
+
+
 # Mounted at app root in main.py
-router = APIRouter(tags=["dlna"])
+router = APIRouter(tags=["dlna"], dependencies=[Depends(_lan_only)])
 
 
 # ── Cached state ──────────────────────────────────────────────────────────
@@ -385,11 +396,11 @@ _DIDL_NS_BOILERPLATE = (
 # plays the first its renderer takes.
 _TRANSCODE_RES = (("flac", None), ("mp3", 320))
 
-# Browse / Search links live a day: a control point queues a whole album or
-# playlist with the links it browsed, and plays and seeks in them for hours.
-# (Anyone on the network may browse for fresh ones — the Media Server is
-# anonymous — so a short life protects nothing.)
-_LINK_TTL_S = 24 * 3600
+# Browse / Search links live the admin's cast-link cap (conf
+# ``cast_link_max_hours``, default a day — ``cast_tokens.max_link_seconds``,
+# read live per link): a control point queues a whole album or playlist with
+# the links it browsed, and plays and seeks in them for hours.  A link keeps
+# the life it was made with; a control point re-browses for fresh ones.
 
 
 def _native_ext(track: dict) -> str:
@@ -422,7 +433,7 @@ def _res(track: dict, base_url: str, *, codec: "str | None", ext: str, mime: str
         codec=codec,
         bitrate_kbps=bitrate,
         subsong=subsong,
-        ttl_seconds=_LINK_TTL_S,
+        ttl_seconds=cast_tokens.max_link_seconds(),
         origin="dlna",
     )
     filename = cast_tokens.safe_filename(track, ext)
@@ -684,7 +695,7 @@ async def _do_search(args: dict[str, str], request: Request) -> FResponse:
     filt = _parse_search_criteria(crit)
     if filt is None:
         # Match everything — same as browsing music/all.
-        total = await asyncio.to_thread(store.track_count)
+        total = store.track_count()
         rows = await _list_track_items(store, {}, start, req_cnt, base_url, container)
     else:
         # Search result sets are small in practice; fetch a bounded match set,
@@ -811,9 +822,84 @@ def _agg_count(rows: "list[dict]", key: str, name: str, *, fold: bool = False) -
     return 0
 
 
+def _album_count(store, album_artist: "str | None", album: str) -> int:
+    """How many visible tracks album ``album`` (of ``album_artist``, else of
+    the whole library) has — from the store's maintained per-album counters
+    (``_agg_albums`` / ``_agg_albums_by_album_artist``, what
+    ``aggregate_albums`` counts with), O(1); with a hidden catalogue, the
+    album's members less the hidden ones (set arithmetic on its tag bucket,
+    as ``SubsonicStoreView.aggregate_albums`` counts), never a scan of the
+    album list.  A stub store without the counters: the aggregate list."""
+    from soniqboom.core.catalogue_view import hidden_ids
+    s = getattr(store, "_s", store)                # (the view's real store)
+    counters = getattr(s, "_agg_albums", None)
+    if counters is None:
+        rows = (store.aggregate_albums() if album_artist is None
+                else store.aggregate_albums(None, album_artist))
+        return _agg_count(rows, "album", album)
+    key = (album or "").strip().lower()
+    if not key:
+        return 0
+    if album_artist is None:
+        n = counters.get(key, 0)
+        scope = None
+    else:
+        aa = (album_artist or "").lower()
+        n = (s._agg_albums_by_album_artist.get(aa) or {}).get(key, 0)
+        scope = s._tag_album_artist.get(aa) or set()
+    tids = s._tag_album.get(key)
+    if not n or not tids:
+        return 0
+    h = hidden_ids(store)
+    if not h:
+        return int(n)
+    members = tids if scope is None else (tids & scope)
+    return len(members) - len(members & h)
+
+
+# Per Browse call (a label): the aggregate memo keys (``store._agg_cache``)
+# its last worker-thread build read — when all are current, the call runs
+# on the loop as O(page) memo hits.  Bounded: cleared past _AGG_KEYS_MAX.
+_AGG_KEYS: "dict[tuple, list[str]]" = {}
+_AGG_KEYS_MAX = 4096
+
+
+async def _aggregated(store, label: tuple, fn):
+    """``fn()`` (blocking aggregate reads — ``aggregate_*``, ``_child_count``)
+    without stalling the loop on a cold build.  Warm (every memo key ``fn``
+    read last time is current): on the loop, O(page).  Cold: in a worker
+    thread, its new memo entries filed on the loop only if ``_browse_seq``
+    has not moved since the build began (``store.agg_cache_put``) — any
+    track write meanwhile, e.g. a running scan's commit, drops them.  A
+    worker that tripped over a write mid-iteration (RuntimeError) is run
+    again on the loop."""
+    label = (id(store), *label)             # (a view per hidden set: its own keys)
+    keys = _AGG_KEYS.get(label)
+    get = getattr(store, "_agg_cache_get", None)
+    if get is None or not hasattr(store, "agg_capture"):
+        return fn()                                 # (a stub store)
+    if keys is not None and all(get(k) is not None for k in keys):
+        return fn()
+    seq = store._browse_seq
+    try:
+        value, read, entries = await asyncio.to_thread(store.agg_capture, fn)
+    except RuntimeError:                            # (dict changed size …)
+        return fn()
+    if store.agg_cache_put(entries, seq):
+        if len(_AGG_KEYS) >= _AGG_KEYS_MAX:
+            _AGG_KEYS.clear()
+        _AGG_KEYS[label] = list(dict.fromkeys(read))
+    return value
+
+
 def _child_count(store, obj_id: str) -> int:
-    """How many children Browse lists for ``obj_id`` (blocking).  A folder's
-    subfolders count once each, an album artist's albums once each."""
+    """How many children Browse lists for ``obj_id`` (blocking).  A count
+    that reads an aggregate is called through ``_aggregated`` (warm: on the
+    event loop, where the store's browse memos apply; cold: a worker
+    thread); the O(1) ``al:`` / ``aa:`` counts may be read on the loop; a
+    ``fo:`` folder / ``pl:`` playlist, whose listing has no store memo, is
+    counted in a worker thread.  A folder's subfolders count once each, an
+    album artist's albums once each."""
     if obj_id == "0":
         return 1
     if obj_id == "music":
@@ -831,10 +917,10 @@ def _child_count(store, obj_id: str) -> int:
     if obj_id == "music/playlists":
         return len(_shared_playlists())
     if obj_id.startswith("al:"):
-        return _agg_count(store.aggregate_albums(), "album", _dec_name(obj_id[3:]))
+        return _album_count(store, None, _dec_name(obj_id[3:]))
     if obj_id.startswith("aa:"):
         artist, album = _split_aa(obj_id)
-        return _agg_count(store.aggregate_albums(None, artist), "album", album)
+        return _album_count(store, artist, album)
     if obj_id.startswith("ar:"):
         return len(store.aggregate_albums(None, _dec_name(obj_id[3:])))
     if obj_id.startswith("ge:"):
@@ -858,7 +944,7 @@ async def _browse_metadata(obj_id: str, base_url: str) -> dict[str, str]:
     store = _dlna_store()
     if obj_id in _FIXED:
         parent, title = _FIXED[obj_id]
-        n = await asyncio.to_thread(_child_count, store, obj_id)
+        n = await _aggregated(store, ("count", obj_id), lambda: _child_count(store, obj_id))
         return _didl([_container(obj_id, parent, title, n)], 1, 1)
     if obj_id.startswith(("al:", "ar:", "aa:", "ge:")):
         if obj_id.startswith("aa:"):
@@ -874,7 +960,7 @@ async def _browse_metadata(obj_id: str, base_url: str) -> dict[str, str]:
         else:  # ar:
             title, parent, cls = (_dec_name(obj_id[3:]) or "[No Album Artist]",
                                   "music/artists", _ARTIST_CLS)
-        n = await asyncio.to_thread(_child_count, store, obj_id)
+        n = await _aggregated(store, ("count", obj_id), lambda: _child_count(store, obj_id))
         return _didl([_container(obj_id, parent, title, n, cls)], 1, 1)
     if obj_id.startswith("fo:"):
         def _folder_meta() -> "str | None":
@@ -1193,14 +1279,18 @@ def _dec_name(token: str) -> str:
 
 async def _list_track_items(store, filt: dict, start: int, count: int, base_url: str,
                             parent_id: str = "music") -> list[str]:
-    """Paginated DIDL-Lite ``<item>`` rows for tracks matching ``filt``."""
-    def _fetch() -> list[dict]:
-        try:
-            return store.filter_tracks(limit=count, offset=start, **filt)
-        except TypeError:                   # older store: no ``offset`` kwarg
-            allt = store.filter_tracks(limit=start + count, **filt)
-            return allt[start:start + count]
-    tracks = await asyncio.to_thread(_fetch)
+    """Paginated DIDL-Lite ``<item>`` rows for tracks matching ``filt``.
+
+    The page is fetched on the event loop — the store's sort-index walks and
+    the hidden-catalogue order (``_excluded_order``) are memoised only there
+    (``store._memo_ok``), so a deep page is an O(page) slice, not a walk
+    from the start (a full music/all traversal of 170k visible tracks beside
+    100k hidden ones: 24 s in a worker thread).  Only the rendering (a token
+    mint per row) runs in a thread."""
+    try:
+        tracks = store.filter_tracks(limit=count, offset=start, **filt)
+    except TypeError:                       # older store: no ``offset`` kwarg
+        tracks = store.filter_tracks(limit=start + count, **filt)[start:start + count]
 
     def _render() -> list[str]:
         return [_track_to_didl_item(t, base_url, parent_id) for t in tracks]
@@ -1222,9 +1312,11 @@ def _num(v) -> int:
 async def _album_items(store, filt: dict, start: int, count: int, base_url: str,
                        parent_id: str) -> "tuple[int, list[str]]":
     """``(total, items)`` of an album in disc and track order (the order
-    Subsonic lists it in), paginated."""
+    Subsonic lists it in), paginated.  The query on the loop (its memos),
+    the sort and the rendering in a thread."""
+    rows = store.filter_tracks(limit=_ALBUM_SORT_MAX + 1, **filt)
+
     def _album() -> "tuple[int, list[str]] | None":
-        rows = store.filter_tracks(limit=_ALBUM_SORT_MAX + 1, **filt)
         if len(rows) > _ALBUM_SORT_MAX:
             return None
         rows.sort(key=lambda t: (_num(t.get("disc_number")), _num(t.get("track_number")),
@@ -1234,7 +1326,7 @@ async def _album_items(store, filt: dict, start: int, count: int, base_url: str,
     got = await asyncio.to_thread(_album)
     if got is not None:
         return got
-    total = await asyncio.to_thread(_child_count, store, parent_id)
+    total = _child_count(store, parent_id)
     return total, await _list_track_items(store, filt, start, count, base_url, parent_id)
 
 
@@ -1258,49 +1350,51 @@ async def _browse_children(
         # Music → All / Albums / Artists / Genres / Folders / Playlists.  Real
         # child counts so a controller doesn't render one as "0 items" and
         # refuse to descend.
-        children = await asyncio.to_thread(
-            lambda: [(cid, _child_count(store, cid)) for cid in _MUSIC_CHILDREN])
+        # (Cold aggregates built in a worker thread, ``_aggregated``.)
+        children = await _aggregated(store, ("music",), lambda: [
+            (cid, _child_count(store, cid)) for cid in _MUSIC_CHILDREN])
         total = len(children)
         for cid, ccount in _page(children):
             parts.append(_container(cid, "music", _FIXED[cid][1], ccount))
     elif obj_id == "music/all":
-        # Flat list of every track — paginated.  store.filter_tracks
-        # is synchronous and on a 270 K-track library walks the in-memory
-        # sorted index; that's a 30-200 ms scan on the dev box and
-        # blocks the asyncio loop for every other request landing
-        # during the Browse window.  Push it (and the row rendering — a
-        # token mint per row) to the default executor so concurrent
-        # /cast/{token}/ streams don't stall.
-        total = await asyncio.to_thread(store.track_count)
+        # Flat list of every track — paginated.  The page comes off the
+        # store's sorted index on the loop, where its walks are memoised
+        # (an O(page) slice at any depth, ``_list_track_items``); the row
+        # rendering — a token mint per row — runs in the default executor
+        # so concurrent /cast/{token}/ streams don't stall.
+        total = store.track_count()
         parts += await _list_track_items(store, {}, start, count, base_url, "music/all")
     elif obj_id == "music/albums":
-        # One container per album → ``al:<base64(album)>``.
-        def _albums() -> tuple[int, list[str]]:
-            rows = store.aggregate_albums()
-            return len(rows), [
+        # One container per album → ``al:<base64(album)>``.  The aggregate
+        # memoised per browse sequence (a cold one built in a worker thread,
+        # ``_aggregated``), the page's rendering (cover lookups) in a thread.
+        albums = await _aggregated(store, ("albums",), store.aggregate_albums)
+        total, page = len(albums), _page(albums)
+
+        def _albums() -> list[str]:
+            return [
                 _container("al:" + _enc_name(d.get("album") or ""), "music/albums",
                            d.get("album") or "[Unknown Album]", int(d.get("count", 0) or 0),
                            _ALBUM_CLS, _album_art(store, d.get("track_id"), base_url))
-                for d in _page(rows)]
-        total, rows = await asyncio.to_thread(_albums)
-        parts += rows
+                for d in page]
+        parts += await asyncio.to_thread(_albums)
     elif obj_id == "music/artists":
         # One container per album-artist → ``ar:<base64(album_artist)>``;
         # its children are its albums.
-        def _artists() -> tuple[int, list[str]]:
+        # (Aggregates and counts memoised; cold ones built in a worker
+        # thread, ``_aggregated``.)
+        def _artists() -> "tuple[int, list]":
             rows = store.aggregate_album_artists()
-            out = []
-            for d in _page(rows):
-                name = d.get("album_artist") or ""
-                cid = "ar:" + _enc_name(name)
-                out.append(_container(cid, "music/artists", name or "[No Album Artist]",
-                                      _child_count(store, cid), _ARTIST_CLS))
-            return len(rows), out
-        total, rows = await asyncio.to_thread(_artists)
-        parts += rows
+            return len(rows), [(d.get("album_artist") or "",
+                                _child_count(store, "ar:" + _enc_name(d.get("album_artist") or "")))
+                               for d in _page(rows)]
+        total, named = await _aggregated(store, ("artists", start, count), _artists)
+        for name, n in named:
+            parts.append(_container("ar:" + _enc_name(name), "music/artists",
+                                    name or "[No Album Artist]", n, _ARTIST_CLS))
     elif obj_id == "music/genres":
         # One container per genre → ``ge:<base64(genre)>``.
-        rows = await asyncio.to_thread(store.aggregate_genres)
+        rows = await _aggregated(store, ("genres",), store.aggregate_genres)
         total = len(rows)
         for d in _page(rows):
             name = d.get("genre") or ""
@@ -1331,16 +1425,18 @@ async def _browse_children(
         # Artist → that album-artist's ALBUMS (containers ``aa:<artist>:<album>``).
         artist = _dec_name(obj_id[3:])
 
-        def _artist_albums() -> tuple[int, list[str]]:
-            rows = store.aggregate_albums(None, artist)
-            return len(rows), [
+        albums = await _aggregated(store, ("ar", artist),
+                                   lambda: store.aggregate_albums(None, artist))
+        total, page = len(albums), _page(albums)
+
+        def _artist_albums() -> list[str]:
+            return [
                 _container("aa:" + _enc_name(artist) + ":" + _enc_name(d.get("album") or ""),
                            obj_id, d.get("album") or "[Unknown Album]",
                            int(d.get("count", 0) or 0), _ALBUM_CLS,
                            _album_art(store, d.get("track_id"), base_url))
-                for d in _page(rows)]
-        total, rows = await asyncio.to_thread(_artist_albums)
-        parts += rows
+                for d in page]
+        parts += await asyncio.to_thread(_artist_albums)
     elif obj_id.startswith("aa:"):
         # Artist + album → tracks (disambiguated, so same-named albums by
         # different artists don't bleed together), in disc and track order.
@@ -1357,7 +1453,7 @@ async def _browse_children(
     elif obj_id.startswith("ge:"):
         # Genre → its tracks.
         genre = _dec_name(obj_id[3:])
-        total = await asyncio.to_thread(_child_count, store, obj_id)
+        total = await _aggregated(store, ("count", obj_id), lambda: _child_count(store, obj_id))
         parts += await _list_track_items(store, _name_filter("genre", genre),
                                          start, count, base_url, obj_id)
         total = total or start + len(parts)

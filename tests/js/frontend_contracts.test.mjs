@@ -382,7 +382,10 @@ test('the phone shell is always Retro hi-fi: the desktop Style never reaches it'
     for (const [k, v] of saved) { if (v === undefined) delete globalThis[k]; else globalThis[k] = v; }
   }
 
-  const mcss = read('soniqboom/frontend/css/mobile.css').replace(/\/\*[\s\S]*?\*\//g, '');
+  // (the cassette's reels: css/np-medium.css, shared with the desktop's Retro bar —
+  // which shows them only in Retro, by its own .m-np: no data-ui-style in the sheet)
+  const mcss = read('soniqboom/frontend/css/np-medium.css').replace(/\/\*[\s\S]*?\*\//g, '');
+  assert.doesNotMatch(mcss, /data-ui-style/);
   assert.match(mcss, /\.m-np-reel i \{[^}]*animation-play-state: paused;/);
   assert.match(mcss, /\.m-np\[data-state="playing"\] \.m-np-reel i \{ animation-play-state: running; \}/);
   assert.match(mcss, /@media \(prefers-reduced-motion: reduce\) \{\s*\.m-np-reel i \{ animation: none; \}/);

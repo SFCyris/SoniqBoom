@@ -18,7 +18,9 @@ listener clicks still plays.
   with the same file checksum (``set_mark``).  A registry in the store config
   (``REG_KEY``) keeps every mark by the file's checksum and by its track id,
   so a file that went away and came back unchanged — or a copy added later —
-  gets its mark again (``restore``); a changed file doesn't.
+  gets its mark again (``restore``); a changed file doesn't.  A limited
+  account's mark (``core/access.py``) reaches only the copies it sees and is
+  kept by their ids alone (``set_mark``).
 * **Short tunes** (GitHub #37): the server-wide setting "Skip short tunes"
   (store config ``skip_short_tunes``: 0 = off, else seconds) passes by a tune
   of a retro format (``is_tune_file`` — not ordinary audio) whose own length
@@ -486,8 +488,22 @@ def set_mark(store, tid: str, state: str | None, note: str | None = None,
              by: str | None = None, renderer: str | None = None) -> list[str]:
     """Mark ``tid`` (and its identical copies) broken / glitched, or clear the
     mark (``state`` None) — on the tracks and in the registry.  Returns the
-    ids written."""
-    ids = copies(store, tid)
+    ids written.
+
+    Made for a limited account (``access.current()`` — the binding of the
+    request that reports it), a mark or a clear reaches only the copies that
+    account sees, and the registry keeps it by those tracks' ids, never by
+    the file's checksum: a copy it doesn't see — there now, or added or
+    stamped later (``restore``) — is never marked or cleared by it, so with
+    "Tracks that can't be played: Hide" a limited account can't hide a copy
+    from the others (owner decision 2026-12-02).  Its clear drops the file's
+    checksum entry only when no copy it doesn't see still carries a mark.
+    Unbound (an unrestricted account, an admin, a library-wide job): every
+    copy, by checksum and by id."""
+    from soniqboom.core import access
+    acc = access.current()
+    every = copies(store, tid)
+    ids = every if acc is None else [i for i in every if acc.allows_id(i, store)]
     fields = mark_fields(state, note, by, renderer)
     reg = dict(store.get_config(REG_KEY) or {})
     for i in ids:
@@ -499,12 +515,21 @@ def set_mark(store, tid: str, state: str | None, note: str | None = None,
             f = {**fields, **{k: t.get(k) for k in ("health_by", "health_at", "health_renderer")
                                if t.get(k) is not None}}
         for k in reg_keys(t):
+            if acc is not None and not k.startswith("id:"):
+                continue                    # (a limited account's mark: by track id only)
             if f["health"]:
                 # (with the checksums the mark was made on — ``restore``)
                 reg[k] = {**f, "file_md5": t.get("file_md5"), "sid_md5": t.get("sid_md5")}
             else:
                 reg.pop(k, None)
         store.update_track_fields(i, f)
+    if acc is not None and not fields["health"]:
+        written = set(ids)
+        if not any((store.get_track(i) or {}).get("health") for i in every if i not in written):
+            for i in ids:
+                for k in reg_keys(store.get_track(i) or {"id": i}):
+                    if not k.startswith("id:"):
+                        reg.pop(k, None)
     store.set_config(REG_KEY, reg)
     bump()
     return ids

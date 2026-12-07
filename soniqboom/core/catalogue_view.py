@@ -17,6 +17,12 @@ and a catalogue id answers "not found" — also for stream / download.
 mapping, the per-name / per-folder id indexes, the id lookups and the
 filtered queries, and forwards everything else (writes included) unchanged.
 ``api/subsonic.py`` and ``api/dlna_upnp.py`` bind their ``get_store`` to it.
+
+The same view also hides what the signed-in account doesn't see (its library
+access, ``core/access.py`` — bound by ``subsonic._require_user``): its hidden
+ids join the hidden set, every ``_tag_*`` index is filtered, and only the
+scan roots it sees are music folders.  One view per (store, hidden roots,
+allowlist).  DLNA serves no account: it gets no allowlist.
 """
 from __future__ import annotations
 
@@ -110,9 +116,10 @@ class SubsonicStoreView:
     keyed on the store object's identity.  The hidden ids are read live from
     the store's per-root index on every use."""
 
-    def __init__(self, store, roots) -> None:
+    def __init__(self, store, roots, acc=None) -> None:
         import hashlib
         object.__setattr__(self, "_s", store)
+        object.__setattr__(self, "_acc", acc)       # an account's library access
         # (compared without a trailing "/"; hashed as spelled — a share at a
         # server's root, ``ftp://host/``, files its tracks under that spelling)
         object.__setattr__(self, "_roots", frozenset(r.rstrip("/") for r in roots))
@@ -120,15 +127,30 @@ class SubsonicStoreView:
                            tuple(hashlib.sha256(r.encode()).hexdigest()[:16] for r in roots))
 
     def __getattr__(self, name: str) -> Any:
-        return getattr(self._s, name)
+        val = getattr(self._s, name)
+        if (name.startswith("_tag_") and self.__dict__.get("_acc") is not None
+                and isinstance(val, dict)):
+            return _VisibleIndex(val, self._h)      # (any per-tag index of an account's view)
+        return val
 
     def __setattr__(self, name: str, value) -> None:
         setattr(self._s, name, value)
 
     @property
+    def _vtok(self) -> str:
+        """Part of this view's cache keys: the account's allowlist version."""
+        acc = self.__dict__.get("_acc")
+        return "" if acc is None else acc.token(self._s)
+
+    @property
     def _h(self):
         idx = self._s._tag_scan_root_hash
         sets = [s for h in self._root_hashes if (s := idx.get(h))]
+        acc = self.__dict__.get("_acc")
+        if acc is not None:
+            hid = acc.hidden_ids(self._s)
+            if hid:
+                sets.append(hid)
         if not sets:
             return frozenset()
         if len(sets) == 1:
@@ -169,12 +191,16 @@ class SubsonicStoreView:
 
     @property
     def _scan_dirs(self):
+        acc = self.__dict__.get("_acc")
         return {p: sd for p, sd in self._s._scan_dirs.items()
-                if p.rstrip("/") not in self._roots}
+                if p.rstrip("/") not in self._roots
+                and (acc is None or acc.allows_root(p, self._s))}
 
     def list_scan_dirs(self) -> list[dict]:
+        acc = self.__dict__.get("_acc")
         return [d for d in self._s.list_scan_dirs()
-                if (d.get("path") or "").rstrip("/") not in self._roots]
+                if (d.get("path") or "").rstrip("/") not in self._roots
+                and (acc is None or acc.allows_root(d.get("path") or "", self._s))]
 
     def get_track(self, tid):
         if tid in self._h:
@@ -214,7 +240,7 @@ class SubsonicStoreView:
         arithmetic on the genre index; memoised on the store's browse
         sequence, ``_browse_seq``)."""
         s = self._s
-        key = f"subsonic_visible_genres:{primary_only}:{len(self._h)}"
+        key = f"subsonic_visible_genres:{primary_only}:{len(self._h)}:{self._vtok}"
         cached = s._agg_cache_get(key)
         if cached is not None:
             return cached
@@ -234,7 +260,7 @@ class SubsonicStoreView:
     def aggregate_album_artists(self, primary_only: bool = False) -> list[dict]:
         """``store.aggregate_album_artists`` over the visible tracks."""
         s, h = self._s, self._h
-        key = f"subsonic_visible_album_artists:{primary_only}:{len(h)}"
+        key = f"subsonic_visible_album_artists:{primary_only}:{len(h)}:{self._vtok}"
         cached = s._agg_cache_get(key)
         if cached is not None:
             return cached
@@ -260,7 +286,7 @@ class SubsonicStoreView:
         """``store.aggregate_albums`` over the visible tracks."""
         s, h = self._s, self._h
         key = (f"subsonic_visible_albums:{(artist or '').lower()}:"
-               f"{(album_artist or '').lower()}:{primary_only}:{len(h)}")
+               f"{(album_artist or '').lower()}:{primary_only}:{len(h)}:{self._vtok}")
         cached = s._agg_cache_get(key)
         if cached is not None:
             return cached
@@ -293,6 +319,7 @@ class SubsonicStoreView:
 
 
 _VIEWS: dict = {}
+_VIEWS_MAX = 16
 
 
 def hidden_ids(store):
@@ -303,16 +330,18 @@ def hidden_ids(store):
 
 def subsonic_store(store):
     """``store`` as Subsonic / DLNA clients may see it: the store itself when
-    no catalogue is hidden from them and no music folder is being removed
-    (``core/removals``), else the (cached, stable) ``SubsonicStoreView`` of
-    it."""
-    from soniqboom.core import catalogue, removals
+    no catalogue is hidden from them, no music folder is being removed
+    (``core/removals``) and the signed-in account sees the whole library,
+    else the (cached, stable) ``SubsonicStoreView`` of it."""
+    from soniqboom.core import access, catalogue, removals
     roots = set(catalogue.hidden_roots()) | set(removals.registry(store))
-    if not roots:
+    acc = access.current()
+    if not roots and acc is None:
         return store
-    key = (id(store), tuple(sorted(roots)))
+    key = (id(store), tuple(sorted(roots)), acc.key if acc is not None else None)
     v = _VIEWS.get(key)
     if v is None or v._s is not store:
-        _VIEWS.clear()
-        v = _VIEWS[key] = SubsonicStoreView(store, roots)
+        if v is not None or len(_VIEWS) >= _VIEWS_MAX:
+            _VIEWS.clear()          # (another store, or many allowlists: start over)
+        v = _VIEWS[key] = SubsonicStoreView(store, roots, acc)
     return v

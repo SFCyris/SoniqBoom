@@ -239,11 +239,17 @@ def _norm_abs(path: str) -> str:
 
 def _local_roots() -> list[str]:
     """The registered LOCAL scan roots, normalised (read on the event loop:
-    the store's scan-dir map is not for worker threads to iterate)."""
+    the store's scan-dir map is not for worker threads to iterate) — for an
+    account that doesn't see the whole library (library access,
+    core/access.py) only the roots it sees whole, so every folder outside
+    them is the same 403 as a folder outside the library."""
+    from soniqboom.core import access
     from soniqboom.core.store import get_store
+    acc = access.current()
     return [_norm_abs(str(sd["path"])) for sd in get_store().list_scan_dirs()
             if sd.get("path") and not _is_remote(sd["path"])
-            and str(sd["path"]).startswith("/")]
+            and str(sd["path"]).startswith("/")
+            and (acc is None or acc.allows_path(str(sd["path"])))]
 
 
 def _local_root_hashes(store, path: str) -> "tuple[list[str], list[str]]":
@@ -378,6 +384,9 @@ def _confine_remote(path: str) -> None:
             rest = path[len(root):]
             if any(seg in (".", "..") for seg in rest.replace("\\", "/").split("/")):
                 raise _outside()
+            from soniqboom.core import access
+            if not access.allows_path(path):
+                raise _outside()        # (a folder the account doesn't see — core/access.py)
             return
     raise _outside()
 
@@ -2157,6 +2166,9 @@ async def tracks_with_meta(
         ),
     ),
     playable: bool = False,
+    fields: str | None = Query(
+        None, description="'list': rows without the fields no list reads "
+                          "(``search_sets.LIST_DROP``)."),
 ):
     """Hybrid listing: filesystem for file discovery, store for metadata.
 
@@ -2206,13 +2218,21 @@ async def tracks_with_meta(
     never deals them, and ``playable=1`` (the play queue's ordered pages, with
     ``limit``) answers ``{tracks, next_offset, ended}`` without them, each row
     carrying its listing position as ``_pos`` (Mark / Hide; ``core.availability``).
+
+    ``fields=list``: the rows (every shape above) without the fields no list
+    reads (``search_sets.LIST_DROP``) — copies; the cached listing is kept whole.
     """
     from soniqboom.core import availability
     if filter_duplicates is None:
         from soniqboom.core.data import folder_dedup_enabled
         filter_duplicates = await folder_dedup_enabled()
 
+    from soniqboom.core.search_sets import for_fields
+
     async def _page(res: list[dict], stable: bool = True):
+        return for_fields(await _paged(res, stable), fields)
+
+    async def _paged(res: list[dict], stable: bool = True):
         """Paginate ``res`` — in seeded shuffle order when ``shuffle_seed`` is set.
 
         The reorder is O(listing) per page (plus a hash+sort on the first page of
@@ -2261,8 +2281,8 @@ async def tracks_with_meta(
         _confine_remote(path)
         from soniqboom.core import catalogue
         if catalogue.is_catalogue_path(path):
-            return await _catalogue_tracks_with_meta(path, recursive, offset, limit,
-                                                     shuffle_seed, playable)
+            return for_fields(await _catalogue_tracks_with_meta(
+                path, recursive, offset, limit, shuffle_seed, playable), fields)
         result = await _remote_tracks_with_meta(path, recursive)
         if filter_duplicates:
             from soniqboom.core import availability

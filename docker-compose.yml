@@ -33,6 +33,10 @@ services:
       # - SONIQBOOM_SOUNDFONTS=yes      # generaluser, fluidr3, musescore, timgm6mb
       # - SONIQBOOM_GAME_TITLES=yes     # tosec, redump (the TOSEC pack: ~100 MB download)
       # - TZ=Europe/Berlin
+    # A stop saves the library before the server exits. Its steps are time-
+    # limited (about 83 s in all at most); Docker's default of 10 s could kill
+    # it part-way. Docker waits only as long as the stop takes.
+    stop_grace_period: 90s
     restart: unless-stopped
 
 volumes:

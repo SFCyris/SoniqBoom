@@ -23,14 +23,13 @@
  *   dial.layout()                   dial.selected  dial.current
  */
 import { reducedMotion } from './live.js';
+import { esc } from '../utils.js';
 
 const SETTLE_MS = 450;
 const PAD = 56;               // px kept free at each end of the scale
 const WHEEL_STEP_PX = 50;
 const F_LO = 87.5, F_HI = 108;
 
-const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g,
-  (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
 export function createDial(host, { onTune }) {
   host.innerHTML = `

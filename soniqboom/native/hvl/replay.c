@@ -21,6 +21,11 @@
 
 #include "replay.h"
 
+/* SoniqBoom (2026-12-05): see replay.h. */
+uint32 hvl_MuteMask = 0;
+FILE  *hvl_StepLog  = NULL;
+uint32 hvl_LogFrame = 0;
+
 int32 stereopan_left[]  = { 128,  96,  64,  32,   0 };
 int32 stereopan_right[] = { 128, 160, 193, 225, 255 };
 
@@ -1110,6 +1115,13 @@ void hvl_process_step( struct hvl_tune *ht, struct hvl_voice *voice )
 
   // --------- 1.6: to here --------------
 
+  /* SoniqBoom: the step as it is played (a delayed note when its delay is up) */
+  if( hvl_StepLog && ( Note || Instr ) )
+    fprintf( hvl_StepLog, "step %lu %d %d %d %d %d %d %d %d\n", (unsigned long)hvl_LogFrame,
+             (int)voice->vc_VoiceNum, (int)Note, (int)Instr, (int)voice->vc_Transpose,
+             (int)(Step->stp_FX&0xf), (int)Step->stp_FXParam, (int)(Step->stp_FXb&0xf),
+             (int)Step->stp_FXbParam );
+
   if( Note ) voice->vc_OverrideTranspose = 1000; // 1.5
 
   hvl_process_stepfx_1( ht, voice, Step->stp_FX&0xf,  Step->stp_FXParam );  
@@ -1889,6 +1901,11 @@ void hvl_play_irq( struct hvl_tune *ht )
       }
       ht->ht_GetNewPosition = 0;
     }
+
+    /* SoniqBoom: a row starts */
+    if( hvl_StepLog )
+      fprintf( hvl_StepLog, "row %lu %d %d %d\n", (unsigned long)hvl_LogFrame, (int)ht->ht_PosNr,
+               (int)ht->ht_NoteNr, (int)ht->ht_Tempo );
     
     for( i=0; i<ht->ht_Channels; i++ )
       hvl_process_step( ht, &ht->ht_Voices[i] );
@@ -1954,7 +1971,7 @@ void hvl_mixchunk( struct hvl_tune *ht, uint32 samples, int8 *buf1, int8 *buf2, 
   for( i=0; i<chans; i++ )
   {
     delta[i] = ht->ht_Voices[i].vc_Delta;
-    vol[i]   = ht->ht_Voices[i].vc_VoiceVolume;
+    vol[i]   = ( hvl_MuteMask >> i ) & 1 ? 0 : ht->ht_Voices[i].vc_VoiceVolume;   /* SoniqBoom */
     pos[i]   = ht->ht_Voices[i].vc_SamplePos;
     src[i]   = ht->ht_Voices[i].vc_MixSource;
     panl[i]  = ht->ht_Voices[i].vc_PanMultLeft;
@@ -2048,6 +2065,7 @@ void hvl_DecodeFrame( struct hvl_tune *ht, int8 *buf1, int8 *buf2, int32 bufmod 
   {
     hvl_play_irq( ht );
     hvl_mixchunk( ht, samples, buf1, buf2, bufmod );
+    hvl_LogFrame += samples;                              /* SoniqBoom */
     buf1 += samples * bufmod;
     buf2 += samples * bufmod;
     loops--;

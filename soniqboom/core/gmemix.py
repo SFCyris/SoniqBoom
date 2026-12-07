@@ -119,8 +119,10 @@ def _lines(fd: int, pending: bytearray, timeout: "float | None") -> "list[str] |
 
 
 class _Run:
-    def __init__(self, render, total: int, every: int):
+    def __init__(self, render, total: int, every: int, rate: int = RATE):
         self.render = render
+        self.rate = int(rate)                           # (frames per checkpoint second)
+        self.pace = None                                # (a branch's pacing: fn(path, frame))
         self.total = int(total)
         self.every = max(1, int(every))
         self.frame = 0
@@ -136,7 +138,9 @@ class _Run:
             os._exit(1)
         self.render.set_audible(mask)
         while frame < self.total:
-            k = min(RATE, self.total - frame)
+            if self.pace is not None:
+                self.pace(path, frame)
+            k = min(self.rate, self.total - frame)
             wrote = _write_all(fd, self.render.read(k))
             if wrote is not True:
                 try:
@@ -261,7 +265,7 @@ class _Run:
             open_ = self.commands(0)
             if not open_:
                 break
-            k = min(RATE, self.total - self.frame)
+            k = min(self.rate, self.total - self.frame)
             self.render.advance(k)
             self.frame += k
             sec += 1

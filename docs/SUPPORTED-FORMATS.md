@@ -25,7 +25,7 @@ from Homebrew or the Linux distribution.
 | sidplayfp (libsidplayfp with reSIDfp) | sidplayfp 3.2.3, libsidplayfp 3.1.2, libresidfp 1.3.0 | C64 SID tunes, C64 Sidplayer songs, GoatTracker songs (after `gt2reloc`) | Included |
 | `gt2reloc` (GoatTracker's packer) | GoatTracker 2.77 | Converts GoatTracker songs to SID tunes | Included |
 | FluidSynth | Debian package, with the FluidR3 General MIDI SoundFont | Standard MIDI files (the default synth) | Included |
-| `midirender` (libADLMIDI, libOPNMIDI, libmt32emu) | midirender 1.0, libADLMIDI 1.6.2.1, libOPNMIDI 1.6.2, libmt32emu 2.8.6 (munt 2.8.4) | Game MIDI formats (XMI, DMX MUS, HMI / HMP, GMF, KLM); any MIDI song on OPL3 FM, OPN2 FM or a Roland MT-32 (with your own ROMs) | Included (no MT-32 ROMs) |
+| `midirender` (libADLMIDI, libOPNMIDI, libmt32emu) | midirender 1.2, libADLMIDI 1.6.2.1 (one change: `soniqboom/native/midirender/README.md`), libOPNMIDI 1.6.2, libmt32emu 2.8.6 (munt 2.8.4) | Game MIDI formats (XMI, DMX MUS, HMI / HMP, GMF, KLM); any MIDI song on OPL3 FM, OPN2 FM or a Roland MT-32 (with your own ROMs) | Included (no MT-32 ROMs) |
 | libopenmpt / `openmpt123` | 0.8.10 | Tracker modules | Included |
 | `xmprender` (libxmp) | xmprender 1.0, libxmp 4.7.4 | The modules only libxmp reads, and packed modules SoniqBoom converts | Included |
 | UADE (`uade123`) | 3.05 | AHX and the Amiga custom-player formats | Not in a `SLIM=1` build (heavy source build) |
@@ -35,14 +35,16 @@ from Homebrew or the Linux distribution.
 | libgme (Game Music Emu) | 0.6.5 | Console chiptunes | Included |
 | `kssrender` (libkss + MGSDRV) | kssrender 1.2, libkss `2ed9588` | MSX / Sega Master System KSS, MSX MGSDRV songs | Included |
 | ZXTune (`zxtune123`) | r5112 | ZX Spectrum (SAM Coupé, Amstrad CPC) tracker modules, PSF family, S98, Farbrausch V2, MED 2–4, VGM with chips libgme lacks (left out by `install.sh --slim`) | Included |
-| `dsfrender` (Highly Theoretical + psflib) | Highly Theoretical `2998a4b`, psflib `95509e0` | Dreamcast / Naomi DSF rips | Included |
+| `dsfrender` (Highly Theoretical + psflib) | dsfrender 1.4, Highly Theoretical `2998a4b`, psflib `95509e0` | Dreamcast / Naomi DSF rips; the instruments and notes of a Saturn SSF rip's Logic Pro export (SSF rips play through ZXTune, whose Saturn emulation is the same Highly Theoretical) | Included |
 | `mdxrender` (portable_mdx) | portable_mdx `dc50b06` | Sharp X68000 MDX (+ PDX) | Included |
 | `sunvoxrender` (SunVox Library) | 2.1.4d | SunVox projects | Included |
 | Furnace (`furnace-headless`) | 0.6.8.3 | Furnace, FamiTracker and DefleMask modules | Included |
 | `sawteethrender` (NostalgicPlayer's Sawteeth player, ported to C) | sawteethrender 1.1, NostalgicPlayer `c6eb0c5` | Sawteeth songs | Included |
+| `soundmonrender` (NostalgicPlayer's SoundMon player, ported to C) | soundmonrender 1.0, NostalgicPlayer 3.6.0 (`18072a5`) | SoundMon 1.0 modules (UADE refuses them) | Included |
 | psgplay | `6f1c39f` | Atari ST SNDH | Included |
 | `ym2wav` (ST-Sound) | bundled with SoniqBoom | Atari ST YM register dumps | Included |
 | sc68 | 2.2.1 | Atari ST / Amiga SC68 disks | Not in a `SLIM=1` build (heavy source build) |
+| `sc68render` (sc68's libraries) | sc68render 1.0, sc68 2.2.1 | The voices and notes of an `.sc68` file's Logic Pro export | Not in a `SLIM=1` build (built with sc68) |
 | AdPlug (`adplay`) | Debian package | AdLib / OPL FM formats | Included |
 
 gear → **Renderers → Renderer Status** shows which of these an install has and
@@ -97,10 +99,10 @@ with the control and PCM ROMs you provide (*MT-32 ROMs* below).
 |---|---|---|
 | Standard MIDI file | `.mid`, `.midi`, `.kar` (karaoke) | FluidSynth; `midirender` on OPL3 / OPN2 / MT-32 |
 | RIFF MIDI | `.rmi` | FluidSynth; `midirender` on OPL3 / OPN2 / MT-32 |
-| Miles Sound System XMIDI (AIL games) | `.xmi` (its first song) | `midirender`: OPL3 with AIL's instruments, OPN2 or MT-32 |
+| Miles Sound System XMIDI (AIL games) | `.xmi` (a file with several songs: each song that plays a note is a tune of its own) | `midirender`: OPL3 with AIL's instruments, OPN2 or MT-32 |
 | DMX MUS (Doom and other games on its sound library) | `.mus` (`MUS` header) | `midirender`: OPL3 with the DMXOPL3 instruments (a free remake of Doom's; the original bank isn't included), OPN2 or MT-32 |
-| HMI SOS (Descent and others) | `.hmi`, `.hmp` | `midirender`: OPL3 with HMI's instruments, OPN2 or MT-32 |
-| Creative GMF | `.gmf` | `midirender`: OPL3, OPN2 or MT-32 |
+| HMI SOS (Descent and others; HMI or HMP by the file's header) | `.hmi`, `.hmp` | `midirender`: OPL3 with HMI's instruments, OPN2 or MT-32 |
+| GMF (Adventure Soft: Simon the Sorcerer) | `.gmf`, `.mus` (`GMF` header) | `midirender`: OPL3, OPN2 or MT-32 |
 | KLM (Wacky Wheels) | `.klm` | `midirender`: OPL3 |
 
 OPL3 plays through the Nuked OPL3 emulator, OPN2 through Nuked OPN2 (a
@@ -200,6 +202,7 @@ SoniqBoom turns these back into ProTracker modules, which `xmprender` plays.
 | AHX | `.ahx`, `.thx` | UADE (the song end from `hvl2wav`) |
 | HivelyTracker | `.hvl` | `hvl2wav` |
 | Musicline Editor | `.ml` | UADE; `mlrender` for a tune UADE renders only as silence |
+| SoundMon 1.0 | a SoundMon name (`.bp`, `.bp1`, `.bp2`, `.bp3`, `.sndmon`, `bp.*`, `bp3.*`, `sndmon.*`) holding a 1.0 module (`BPSM` at byte 26; XPK-SQSH or PowerPacker packed too) | `soundmonrender` (the later SoundMon versions: UADE) |
 | TFMX | `mdat.*` + `smpl.*`, or `.tfx` + `.sam` | UADE |
 
 ## Amiga custom players (UADE)
@@ -212,7 +215,9 @@ non-music suffix. Names after "also" are other suffixes the player's
 modules are saved under; they are staged under the player's own name for
 UADE; one marked "(suffix only)" has its prefix form played by another
 engine. ProWizard's packers are the PTK-Prowiz row. An `mdat.` module the
-TFMX player refuses plays with the TFMX ST player.
+TFMX player refuses plays with the TFMX ST player. A SoundMon module of
+version 1.0, which UADE's SoundMon players refuse, plays with
+`soundmonrender` (*Other Amiga engines* above).
 
 <!-- uade-table:begin (scripts/supported_formats_doc.py) -->
 | Player | Suffix (`song.<x>`) and prefix (`<x>.song`) names | Prefix name only (`<x>.song`) |
@@ -353,7 +358,7 @@ TFMX player refuses plays with the TFMX ST player.
 | Sound Master | `sm`, `sm1`, `sm2`, `sm3`, `smpro` | — |
 | Sound Player | `sjs` | — |
 | Sound Programming Language | `spl` | — |
-| SoundMon | `bp`, `sndmon`; also `bp2` | — |
+| SoundMon | `bp`, `sndmon`; also `bp1`, `bp2` | — |
 | SoundMon | `bp3` | — |
 | Soundtracker IV | `mod15_st-iv` | — |
 | Special FX | `jd` | — |
@@ -387,6 +392,8 @@ TFMX player refuses plays with the TFMX ST player.
 | YM 2149 | `ymst` | `ym` |
 | Zound Monitor | `sng` | — |
 <!-- uade-table:end -->
+
+The Tronic player's format is Delta Packer (`.dp`: Delta Music 2.0 songs packed for demos): its modules are listed as "Delta Packer" and play until all four voices have started over, as a Delta Music 2 song does.
 
 ## Atari ST
 
@@ -529,11 +536,12 @@ depends on the installed AdPlug's version (AdPlug 2.4 reads them all):
 | `.imf` | Imago Orpheus: libopenmpt · id Software IMF: AdPlug |
 | `.ftm` | FamiTracker: Furnace · Face The Music: libopenmpt |
 | `.sng` | GoatTracker: `gt2reloc` → sidplayfp · ZoundMonitor / Richard Joseph: UADE · SNGPlay / Faust Music Creator / AdLib Tracker (a file UADE refuses): AdPlug |
-| `.mus` | C64 Sidplayer: sidplayfp · DMX MUS (`MUS` header): `midirender` · Amiga UFO: UADE · AdLib MUS (a file UADE refuses): AdPlug |
+| `.mus` | C64 Sidplayer: sidplayfp · DMX MUS (`MUS` header) and GMF (`GMF` header): `midirender` · Amiga UFO: UADE · AdLib MUS (a file UADE refuses): AdPlug |
 | `.ims` | Images Music System: UADE · AdLib IMPlay (a file UADE refuses): AdPlug |
 | `.stp`, `.sqt` | StarTrekker packer, Quartet PSG: UADE · ZX Spectrum Sound Tracker Pro, SQ-Tracker (a file UADE refuses): ZXTune |
 | `.str` | ZX Spectrum Sample Tracker: ZXTune · the second SID of a Stereo Sidplayer song (played with its `.mus`): not listed |
 | `.st` | Sawteeth: `sawteethrender` · an Amiga module under a UADE prefix name (`jam.title.st`): UADE; any other `.st` is not listed |
+| `.bp`, `.bp1`, `.bp2`, `.bp3`, `.sndmon`, `bp.`, `bp3.`, `sndmon.` | SoundMon 1.1 – 2.2 (`V.2` / `V.3` at byte 26): UADE · SoundMon 1.0 (`BPSM`): `soundmonrender` |
 | `.ksm` | Ken Silverman's AdLib music: AdPlug · Kefrens Sound Machine: UADE |
 | `.fred` | Fred Editor modules: UADE · songs saved in the Fred Editor's own format (`Fred Editor ` header): not listed |
 | `.dsm` | early DSIK (`DSM\x10`): `milkyrender` · RIFF DSIK: libopenmpt |
@@ -559,5 +567,5 @@ These hold tunes; the tunes inside play through the players above.
 
 | Build | Left out | Formats that don't play |
 |---|---|---|
-| Docker `--build-arg SLIM=1` | UADE, sc68 | AHX, the Amiga custom players, `.sc68` |
+| Docker `--build-arg SLIM=1` | UADE, sc68, sc68render | AHX, the Amiga custom players (SoundMon 1.0 modules too: UADE's player names find them), `.sc68` |
 | `install.sh --slim` | ZXTune | PSF family (except Dreamcast rips `dsfrender` plays), S98, Farbrausch V2, the ZX Spectrum trackers, MED 2–4, VGM using chips libgme lacks |

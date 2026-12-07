@@ -352,7 +352,7 @@ test('a page: only its new rows join the list, the whole page counts, each row k
   assert.deepEqual(p.appended, [['a', 'b', 'c'], ['d']]);
   assert.equal(p.state().offset, 6);                      // (the server's rows, not the list's)
   assert.deepEqual(p.tracks.map(p.pos), [0, 1, 2, 4]);    // ('d' is the list's 4th row and the server's 5th)
-  assert.deepEqual(p.urls, ['/api/tracks?limit=3&offset=0', '/api/tracks?limit=3&offset=3']);
+  assert.deepEqual(p.urls, ['/api/tracks?limit=3&offset=0&fields=list', '/api/tracks?limit=3&offset=3&fields=list']);
 });
 
 test('a page of rows the list holds already is followed by the next one, with no scroll', async () => {
@@ -361,7 +361,7 @@ test('a page of rows the list holds already is followed by the next one, with no
   } });
   await p.load(); await p.settle();
   await p.load(); await p.settle();                       // (one call: the pages at 3, 6 and 9)
-  assert.deepEqual(p.urls.map(u => Number(u.split('offset=')[1])), [0, 3, 6, 9]);
+  assert.deepEqual(p.urls.map(u => Number(new URL(u, 'http://x').searchParams.get('offset'))), [0, 3, 6, 9]);
   assert.deepEqual(ids(p.tracks), ['a', 'b', 'c', 'd', 'e', 'f']);
   assert.deepEqual(p.tracks.map(p.pos), [0, 1, 2, 9, 10, 11]);
   assert.deepEqual(p.state(), { offset: 12, exhausted: false, busy: false });

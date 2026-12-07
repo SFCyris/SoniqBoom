@@ -72,32 +72,89 @@ _RESPONDS_TO_ST = {
 
 # ── Stable UDN ─────────────────────────────────────────────────────────────
 # Each MediaServer must advertise a stable UUID so controllers can remember
-# us across restarts.  Derive from the server-local credential key so the
-# UDN is deterministic per host, distinct across hosts, and never leaves
-# this machine.
+# us across restarts.  It is kept in ``<data dir>/dlna_udn``, written by the
+# first server start (``main.startup`` → ``_derive_udn``, whether or not the
+# Media Server is on — before anything creates a credential key file).  That
+# first start writes the UDN earlier releases computed — the SHA-1 of the
+# credential key they used: the key file named by
+# ``SONIQBOOM_CREDENTIAL_KEY_FILE`` when it already exists (Docker), else the
+# key derived from the machine identity — so TVs and control points keep
+# recognising the server.  A Docker install whose key file doesn't exist yet
+# gets a random UDN.  Nothing here reads the data dir's own ``credential.key``.
+
+_UDN_FILE = "dlna_udn"
+
+
+class _Unreadable(Exception):
+    """The earlier UDN's key file exists but can't be read right now."""
+
+
+def _legacy_udn() -> str | None:
+    """The UDN earlier releases advertised on this install, or None (none was
+    ever advertised).  Raises ``_Unreadable`` when it can't be told now."""
+    import hashlib
+    import os
+    from pathlib import Path
+    from soniqboom.core import credentials
+    env = os.environ.get(credentials._KEY_FILE_ENV, "")
+    if env:
+        try:
+            seed = Path(env).read_bytes().strip()
+        except FileNotFoundError:
+            return None
+        except OSError as exc:
+            raise _Unreadable(str(exc)) from exc
+        if not credentials._valid_key(seed):
+            return None
+    else:
+        seed = credentials._machine_key()
+    digest = hashlib.sha1(seed).digest()
+    return f"uuid:{_uuid.UUID(bytes=digest[:16], version=5)}"
+
+
+def _udn_file():
+    """``<data dir>/dlna_udn``, or None when the data dir can't be had."""
+    try:
+        from soniqboom.config import get_data_dir
+        return get_data_dir() / _UDN_FILE
+    except Exception:                                   # noqa: BLE001
+        return None
+
 
 def _derive_udn() -> str:
-    """Return a UPnP-compatible ``uuid:...`` Unique Device Name.
-
-    Deterministic per host — survives restarts — but never collides with
-    another SoniqBoom instance on a different machine (because the
-    credential-store key is machine-identity-derived).
-    """
+    """Return the UPnP ``uuid:...`` Unique Device Name kept in the data dir
+    (written on the first call — see above).  When the file can't be read or
+    written, or the earlier key file can't be read now, the value is used for
+    this run only (logged)."""
+    f = _udn_file()
+    if f is not None:
+        try:
+            have = f.read_text().strip()
+            if have.startswith("uuid:"):
+                return f"uuid:{_uuid.UUID(have[5:])}"
+        except (OSError, ValueError):
+            pass
+    keep = f is not None
     try:
-        from soniqboom.core.credentials import _derive_key
-        import hashlib
-        seed = _derive_key()
-        digest = hashlib.sha1(seed.encode() if isinstance(seed, str) else seed).digest()
-        # RFC 4122 UUID v5-ish — derive from seed
-        u = _uuid.UUID(bytes=digest[:16], version=5)
-        return f"uuid:{u}"
+        udn = _legacy_udn()
+    except _Unreadable as exc:
+        log.warning("dlna_server: the credential key file can't be read (%s) — "
+                    "the UDN is not kept this run", exc)
+        udn, keep = None, False
     except Exception:
-        # Fallback for early-boot scenarios.  Stable within a process
-        # but not across restarts in this branch; the announcer logs a
-        # warning so the operator notices.
-        log.warning("dlna_server: UDN falling back to per-process random — "
-                    "controllers will rediscover SoniqBoom after each restart")
-        return f"uuid:{_uuid.uuid4()}"
+        log.exception("dlna_server: the earlier UDN could not be computed")
+        udn = None
+    udn = udn or f"uuid:{_uuid.uuid4()}"
+    if keep:
+        try:
+            from soniqboom.core.durable import atomic_write_bytes
+            atomic_write_bytes(f, (udn + "\n").encode(), mode=0o644)
+            return udn
+        except OSError as exc:
+            log.warning("dlna_server: cannot save %s (%s)", f, exc)
+    log.warning("dlna_server: UDN %s is not saved — controllers may rediscover "
+                "SoniqBoom after a restart", udn)
+    return udn
 
 
 # ── Server class ──────────────────────────────────────────────────────────

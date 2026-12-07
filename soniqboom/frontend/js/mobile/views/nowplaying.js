@@ -15,6 +15,7 @@ import { healthBadge } from '../../health.js';
 import { mountNpVisuals } from './np_visuals.js';
 import { vuExpectedVoices } from '../../vu/vumr.js';
 import { attachSeekGesture } from '../seek_gesture.js';
+import { mediumFor, mediumMarkup, mediumArtBox, mediumGlyph, CASSETTE } from '../np_medium.js';
 
 export function mountNowPlaying(root, ctx) {
   // A portable cassette player's face (Retro hi-fi, the phone's only look —
@@ -27,7 +28,9 @@ export function mountNowPlaying(root, ctx) {
   // np_visuals.js (css/mobile-visuals.css).  The cast key (#m-np-cast) shows
   // only where the mini player — which has the other one — steps aside while
   // Now Playing is open (a phone, css/mobile.css); it works the mini player's
-  // (#btn-cast, cast_picker.js) and mirrors its state.
+  // (#btn-cast, cast_picker.js) and mirrors its state.  Retro music shows
+  // its machine's medium in the cassette's place (np_medium.js: a 5¼" or a
+  // 3½" floppy, a 3" disk, a cartridge, a CD — .m-npd, data-medium on .m-np).
   root.innerHTML = `
     <div class="m-np" data-state="stop">
       <div class="m-np-deck">
@@ -37,6 +40,7 @@ export function mountNowPlaying(root, ctx) {
             <span class="m-np-reel"><i></i></span>
             <span class="m-np-reel"><i></i></span>
           </div>
+          <div class="m-npd" id="m-npd" aria-hidden="true"></div>
         </div>
         <div class="m-npm" id="m-npm" data-mode="meter" data-viz="on">
           <div class="m-npm-legend" role="group" aria-label="Meter display picker">
@@ -112,6 +116,8 @@ export function mountNowPlaying(root, ctx) {
   const tunesEl  = root.querySelector('#m-np-tunes');
   const tuneCountEl = root.querySelector('#m-np-tunes-count');
   const tuneList = root.querySelector('#m-np-tune-list');
+  const stage    = root.querySelector('.m-np-cassette');
+  const npd      = root.querySelector('#m-npd');
 
   let _scrubbing = false;
   const _onAir = () => MobileRadio.status === 'live' || MobileRadio.status === 'paused';
@@ -169,6 +175,34 @@ export function mountNowPlaying(root, ctx) {
     if (radio) np.dataset.src = 'radio'; else delete np.dataset.src;
   }
 
+  // The medium in the deck (np_medium.js): the cassette for a station, for
+  // nothing loaded and for ordinary music; for retro music its machine's —
+  // drawn once per kind, the cover moved onto its label, the deck's caption
+  // and counter its (mobile-visuals.css, np_visuals.js).  A floppy's label
+  // has the title written on it.
+  let _medShown = CASSETTE;           // (one frozen object per kind: np_medium.js)
+  function paintMedium(t) {
+    const m = (MobileRadio.active || !t) ? CASSETTE : mediumFor(t);
+    if (m !== _medShown) {
+      _medShown = m;
+      npd.innerHTML = mediumMarkup(m);
+      const b = mediumArtBox(m);
+      for (const [k, v] of [['--npd-al', b && b.left], ['--npd-at', b && b.top], ['--npd-aw', b && b.width],
+                            ['--npd-ah', b && b.height], ['--npd-op', b && b.op], ['--npd-gs', b && b.gs]]) {
+        if (v) stage.style.setProperty(k, v); else stage.style.removeProperty(k);
+      }
+      if (m.medium === 'cassette') { delete np.dataset.medium; delete np.dataset.variant; }
+      else { np.dataset.medium = m.medium; np.dataset.variant = m.variant; }
+      if (visuals) visuals.position(Number(scrub.value) / 100);     // (its counter)
+    }
+    const label = npd.querySelector('.m-npd-title');
+    if (label) {
+      const txt = (t && t.title) || '';
+      if (label.textContent !== txt) label.textContent = txt;
+    }
+    return m;
+  }
+
   // A station: its name and its logo on the cassette label — and, while it
   // says what it plays (MobileRadio.now: a station played through the relay),
   // the song with the artist and the station under it, and the song's cover
@@ -180,6 +214,7 @@ export function mountNowPlaying(root, ctx) {
     titleEl.textContent  = lines.title;
     artistEl.textContent = lines.sub;
     art.__artSrc = null;
+    paintMedium(null);
     paintStationArt(art, { logo: (st && st.favicon) || '', cover: (now && now.cover) || '' });
     // Live stream — no seekable position.  "● LIVE" only while it is on the
     // air (or paused there): tuning in / recovering shows no live signal.
@@ -214,6 +249,7 @@ export function mountNowPlaying(root, ctx) {
     }
     _shownCuedKey = cued ? `${cued.id}~${cued.subsong ?? ''}` : null;
     paintSource(t);
+    const medium = paintMedium(t).medium;
     if (!t) {
       titleEl.textContent  = 'No track playing';
       artistEl.textContent = '';
@@ -241,7 +277,8 @@ export function mountNowPlaying(root, ctx) {
     forgetStationArt(art);
     art.innerHTML = '';
     const span = document.createElement('span');
-    span.textContent = artPlaceholderEmoji(t);
+    // (on a disk or a cartridge the generic glyphs give way to its medium's — np_medium.js)
+    span.textContent = mediumGlyph(medium, artPlaceholderEmoji(t));
     art.appendChild(span);
     const artSrc = freshArt(t.id ? `/api/art/${t.id}/lg.jpg?fallback=none` : staticArtUrl(t.cover_art));
     art.__artSrc = artSrc;     // (asked again when the cover changes — _common.js)

@@ -786,6 +786,29 @@ def rows(store, ids, *, slim: bool = False) -> list[dict]:
     return out
 
 
+def for_fields(out, fields):
+    """A list route's reply for ``fields=list`` (else ``out`` itself): its rows
+    — ``out`` a list of them, or a page dict with ``tracks`` — as copies
+    without ``LIST_DROP``.  Cached and stored rows are never touched."""
+    if fields != "list":
+        return out
+
+    def cut(rows):
+        res = []
+        for r in rows:
+            if isinstance(r, dict):
+                r = dict(r)                     # (a C copy + a few pops: ~1 µs a row)
+                for k in LIST_DROP:
+                    r.pop(k, None)
+            res.append(r)
+        return res
+    if isinstance(out, list):
+        return cut(out)
+    if isinstance(out, dict) and isinstance(out.get("tracks"), list):
+        return {**out, "tracks": cut(out["tracks"])}
+    return out
+
+
 def head(store, preds: dict, limit: int) -> tuple[ResultSet, list[str]]:
     """The set of a search and the first ``limit`` ids of its default order
     (Best match, or newest first for a search without free text)."""

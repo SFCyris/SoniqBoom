@@ -7,6 +7,7 @@ synthesized DSF, its library chain and the library-path rules."""
 from __future__ import annotations
 
 import array
+import math
 import importlib.util
 import os
 import shutil
@@ -18,6 +19,7 @@ from pathlib import Path
 import pytest
 
 from soniqboom.core import dsf_render
+from soniqboom.core.daw import dsfkeys
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -399,7 +401,16 @@ def test_what_it_refuses(tmp_path):
     assert r.returncode == 1 and "not a Dreamcast DSF" in r.stderr
     ssf = tmp_path / "a.minissf"
     ssf.write_bytes(_psf(b"\0" * 8, version=0x11))
-    assert _run(ssf, tmp_path / "o.wav").returncode == 1
+    # (a Saturn rip: played since 1.4 — this one is a 68000 running zeros: silence)
+    r = _run("-m", "0.5", ssf, tmp_path / "o.wav")
+    if _version(_binary()) < (1, 4):
+        assert r.returncode == 1
+    else:
+        assert r.returncode == 0 and not any(_pcm(tmp_path / "o.wav"))
+    psx = tmp_path / "a.minipsf"
+    psx.write_bytes(_psf(b"\0" * 8, version=0x01))
+    r = _run(psx, tmp_path / "o.wav")
+    assert r.returncode == 1 and "not a Dreamcast DSF" in r.stderr
     good = tmp_path / "t.dsf"
     good.write_bytes(_psf(_tune_section()))
     for bad in (["-r", "48000"], ["-m", "0"], ["-m", "4000"], ["-m", "3600.01"], ["-f", "-1"],
@@ -411,6 +422,144 @@ def test_what_it_refuses(tmp_path):
     assert r.returncode == 1 and "nothing rendered" in r.stderr
     v = _run("--version")
     assert v.returncode == 0 and v.stdout.startswith("dsfrender ")
+
+
+# ── Instruments and the key log (1.2: -n, -s, -k) ───────────────────────────
+# (real rips from internal/testdata; ``SB_DSFRENDER_OLD``, else a dsfrender
+# 1.1 on PATH, is the build whose output 1.2's must be, byte for byte)
+
+JAMBO = ROOT / "internal" / "testdata" / "psf" / "dsf" / "jambo_002_0C_00_22.dsf"
+
+
+def _version(binary) -> "tuple[int, int]":
+    import re
+    if not binary or not os.path.isfile(binary):
+        return (0, 0)
+    try:
+        out = subprocess.run([binary, "--version"], capture_output=True, text=True,
+                             timeout=10).stdout
+    except (OSError, subprocess.SubprocessError):
+        return (0, 0)
+    m = re.match(r"dsfrender (\d+)\.(\d+)", out)
+    return (int(m.group(1)), int(m.group(2))) if m else (0, 0)
+
+
+OLD = next((c for c in (os.environ.get("SB_DSFRENDER_OLD"), shutil.which("dsfrender"),
+                        str(ROOT / "internal" / "daw-prototype" / "dsfrender-1.1.bak"))
+            if _version(c) == (1, 1)), None)
+needs_12 = pytest.mark.skipif(_version(_binary()) < (1, 2), reason="no dsfrender 1.2 built here")
+
+
+def _need_jambo() -> Path:
+    if not JAMBO.is_file():
+        pytest.skip("no jambo_002_0C_00_22.dsf in internal/testdata")
+    return JAMBO
+
+
+@needs_12
+def test_the_plays_render_is_the_same_bytes_with_and_without_the_new_options(tmp_path):
+    src = _need_jambo()
+    plain, logged = tmp_path / "plain.wav", tmp_path / "logged.wav"
+    (tmp_path / "inst").mkdir()
+    play = ["-r", "44100", "-m", "8.0", "-f", "2000.0"]
+    assert _run(*play, src, plain).returncode == 0
+    r = _run(*play, "-n", tmp_path / "keys.txt", "-s", tmp_path / "inst", src, logged)
+    assert r.returncode == 0, r.stderr
+    assert plain.read_bytes() == logged.read_bytes() and plain.stat().st_size == 44 + 8 * 44100 * 4
+    if OLD:
+        old = tmp_path / "old.wav"
+        assert subprocess.run([OLD, *play, str(src), str(old)], timeout=600).returncode == 0
+        assert old.read_bytes() == plain.read_bytes()
+        print(f"dsfrender {_version(OLD)} and {_version(_binary())}: the same "
+              f"{old.stat().st_size} bytes")
+
+
+@needs_12
+def test_each_instruments_file_is_its_slots_alone_and_they_add_up_to_the_mix(tmp_path):
+    src = _need_jambo()
+    mix, inst, keys = tmp_path / "mix.wav", tmp_path / "inst", tmp_path / "keys.txt"
+    inst.mkdir()
+    r = _run("-m", "10", "-f", "1000", "-n", keys, "-s", inst, src, mix)
+    assert r.returncode == 0, r.stderr
+    log = dsfkeys.parse(keys.read_text())
+    files = sorted(inst.glob("*.wav"))
+    assert len(files) == len(log.insts) >= 10 and log.frames == 441000
+    assert [f.name for f in files] == [f"{n:03d}.wav" for n in range(len(files))]
+    m = _pcm(mix)
+    parts = [_pcm(f) for f in files]
+    assert all(len(p) == len(m) == 2 * 441000 for p in parts)
+    assert [max(map(abs, p)) for p in parts] == [p for _sa, _f, p in log.insts]
+    # added up they are the mix but for the DSP's rounding (the tool's measure, and ours)
+    assert -60 < log.residual_db < -35 and log.residual_db <= log.worst_db < -30
+    n = 2 * 44100 * 4
+    tot = [sum(v) for v in zip(*(p[:n] for p in parts))]
+    res = sum((a - b) ** 2 for a, b in zip(tot, m[:n]))
+    pw = sum(x * x for x in m[:n])
+    assert 10 * math.log10(res / pw) < -35
+    # (and through the fade: the last second, faded as the mix is)
+    tail = [sum(v) for v in zip(*(p[-2 * 44100:] for p in parts))]
+    res = sum((a - b) ** 2 for a, b in zip(tail, m[-2 * 44100:]))
+    assert 10 * math.log10(res / sum(x * x for x in m[-2 * 44100:])) < -30
+    # nothing of an instrument before its first key-on (to the sample: no offset)
+    first = {}
+    for k in log.ons:
+        first.setdefault(k.inst, k.frame)
+    for i, p in enumerate(parts):
+        lead = next(j for j in range(0, len(p), 2) if p[j] or p[j + 1]) // 2
+        assert first[i] <= lead < first[i] + 64, (i, first[i], lead)
+    # each note's sound starts at it: its instrument's file is louder just after it
+    heard = total = 0
+    for k in log.ons[:300]:
+        p = parts[k.inst]
+        before = sum(abs(p[j]) for j in range(2 * max(0, k.frame - 220), 2 * k.frame))
+        after = sum(abs(p[j]) for j in range(2 * k.frame, 2 * (k.frame + 220)))
+        total += 1
+        heard += after > before
+    assert heard / total > 0.9, (heard, total)
+    print(f"jambo 10 s: {len(files)} instruments, sum vs mix {log.residual_db} dB, "
+          f"{len(log.ons)} key-ons, {heard}/{total} heard")
+
+
+@needs_12
+def test_too_many_instruments_and_a_bad_cap_are_refused(tmp_path):
+    src = _need_jambo()
+    (tmp_path / "inst").mkdir()
+    r = _run("-m", "10", "-s", tmp_path / "inst", "-k", "3", src, tmp_path / "m.wav")
+    assert r.returncode == 1 and "more than 3 instruments" in r.stderr
+    for bad in (["-k", "3"], ["-s", tmp_path / "inst", "-k", "0"], ["-s", tmp_path / "inst", "-k", "2.5"],
+                ["-n", ""]):
+        assert _run("-m", "1", *bad, src, tmp_path / "m.wav").returncode == 2, bad
+
+
+needs_13 = pytest.mark.skipif(_version(_binary()) < (1, 3), reason="no dsfrender 1.3 built here")
+
+
+@needs_13
+def test_dry_instruments_and_the_effects_file_add_up_to_the_mix_exactly(tmp_path):
+    src = _need_jambo()
+    mix, inst, keys = tmp_path / "mix.wav", tmp_path / "inst", tmp_path / "keys.txt"
+    inst.mkdir()
+    r = _run("-m", "8", "-f", "2000", "-n", keys, "-s", inst, "-D", src, mix)
+    assert r.returncode == 0, r.stderr
+    log = dsfkeys.parse(keys.read_text())
+    assert log.effects is not None and log.effects[0] == 0 and log.effects[1] > 1000
+    # the dry instruments against the mix's own direct output (same run)
+    assert log.residual_db < -50 and log.worst_db < -40
+    m = _pcm(mix)
+    parts = [_pcm(f) for f in sorted(inst.glob("[0-9][0-9][0-9].wav"))]
+    fx = _pcm(inst / "effects.wav")
+    assert len(parts) == len(log.insts) and all(len(p) == len(m) for p in parts + [fx])
+    assert all(sum(v) + e == x for *v, e, x in zip(*parts, fx, m))       # (every sample, faded too)
+    # the same emulation as without -D: the key-ons and the mix
+    plain = tmp_path / "plain.wav"
+    (tmp_path / "wet").mkdir()
+    assert _run("-m", "8", "-f", "2000", "-n", tmp_path / "k2.txt", "-s", tmp_path / "wet", src,
+                plain).returncode == 0
+    assert plain.read_bytes() == mix.read_bytes()
+    k2 = dsfkeys.parse((tmp_path / "k2.txt").read_text())
+    assert k2.ons == log.ons and k2.offs == log.offs and k2.effects is None
+    # -D needs -s
+    assert _run("-m", "1", "-D", src, tmp_path / "x.wav").returncode == 2
 
 
 # ── Through the stream endpoint (in-process; a throw-away cache and store) ──
@@ -504,3 +653,89 @@ async def test_an_archived_minidsf_renders_with_its_library_extracted_beside_it(
         assert len(a) == 2 * 44100 and max(map(abs, a)) == 12000
     finally:
         out.unlink(missing_ok=True)
+
+
+# ── Sega Saturn SSF (1.4): the play's emulation, the same key log ───────────
+# (an SSF plays through zxtune123, whose Saturn is Highly Theoretical's SCSP
+# and C68K: 1.4 builds the same, and its render must be zxtune123's, sample
+# for sample)
+
+SSF_DIR = ROOT / "internal" / "testdata" / "psf" / "ssf"
+needs_14 = pytest.mark.skipif(_version(_binary()) < (1, 4), reason="no dsfrender 1.4 built here")
+ZXTUNE = shutil.which("zxtune123")
+
+
+def _need_ssf(name: str) -> Path:
+    p = SSF_DIR / name
+    if not p.is_file():
+        pytest.skip(f"no {name} in internal/testdata")
+    return p
+
+
+@needs_14
+@pytest.mark.skipif(not ZXTUNE, reason="no zxtune123")
+@pytest.mark.parametrize("name, seconds", [("BGM04.ssf", 53.6), ("BGM05.ssf", 7.0)])
+def test_a_saturn_rip_renders_as_zxtune123_plays_it(tmp_path, name, seconds):
+    src = _need_ssf(name)
+    zx, ours = tmp_path / "zx.wav", tmp_path / "ours.wav"
+    subprocess.run([ZXTUNE, "--silent", "--wav", f"filename={zx}", str(src)], check=True,
+                   capture_output=True, timeout=300)
+    assert _run("-r", "44100", "-m", repr(seconds), "-f", "0.0", src, ours).returncode == 0
+    a = _pcm(ours)
+    data = zx.read_bytes()                      # (zxtune123's header has more chunks)
+    i = data.index(b"data")
+    b = array.array("h")
+    b.frombytes(data[i + 8:i + 8 + struct.unpack("<I", data[i + 4:i + 8])[0]])
+    assert len(a) == len(b) == 2 * round(seconds * 44100) and a == b
+
+
+@needs_14
+def test_a_saturn_rips_key_log_and_instruments_add_up_to_the_mix(tmp_path):
+    src = _need_ssf("BGM04.ssf")
+    plain, mix, inst = tmp_path / "plain.wav", tmp_path / "mix.wav", tmp_path / "inst"
+    inst.mkdir()
+    play = ["-r", "44100", "-m", "12.0", "-f", "0.0"]
+    assert _run(*play, src, plain).returncode == 0
+    r = _run(*play, "-n", tmp_path / "keys.txt", "-s", inst, src, mix)
+    assert r.returncode == 0, r.stderr
+    assert plain.read_bytes() == mix.read_bytes()
+    log = dsfkeys.parse((tmp_path / "keys.txt").read_text())
+    assert log.version >= (1, 4) and len(log.ons) > 30 and len(log.insts) >= 5
+    assert all(k.slot < 32 and k.pcms in (0, 1) for k in log.ons)      # (the SCSP's 32 slots)
+    assert log.residual_db == -200.0                                     # (no effects: exact)
+    files = [_pcm(inst / f"{n:03d}.wav") for n in range(len(log.insts))]
+    m = _pcm(mix)
+    assert all(sum(v) == x for *v, x in zip(*files, m))
+
+
+# (the dsfrender before 1.4 — ``SB_DSFRENDER_OLD``, else the one on PATH: its
+# Dreamcast output, instruments included, must be 1.4's byte for byte)
+OLD_DC = next((c for c in (os.environ.get("SB_DSFRENDER_OLD"), shutil.which("dsfrender"))
+               if (1, 2) <= _version(c) < (1, 4)), None)
+DSF_RIPS = [ROOT / "internal" / "testdata" / "psf" / "dsf" / n
+            for n in ("jambo_002_0C_00_22.dsf", "jambo_003_09_00_00.dsf", "adgpp-play-00-00.minidsf")]
+
+
+@needs_14
+@pytest.mark.skipif(not OLD_DC, reason="no dsfrender 1.2/1.3 to compare with (SB_DSFRENDER_OLD)")
+@pytest.mark.parametrize("src", DSF_RIPS, ids=lambda p: p.name)
+@pytest.mark.parametrize("opts", [[], ["-s"], ["-s", "-D"]], ids=["play", "instruments", "dry"])
+def test_a_dreamcast_rip_is_what_the_dsfrender_before_14_made(tmp_path, src, opts):
+    if not src.is_file():
+        pytest.skip(f"no {src.name}")
+    outs = {}
+    for who, binary in (("old", OLD_DC), ("new", _binary())):
+        d = tmp_path / who
+        d.mkdir()
+        extra = []
+        if opts:
+            extra = ["-n", str(d / "keys.txt"), "-s", str(d)] + opts[1:]
+        cmd = [binary, "-r", "44100", "-m", "20.0", "-f", "2000.0", *extra, str(src), str(d / "mix.wav")]
+        assert subprocess.run(cmd, capture_output=True, timeout=600).returncode == 0, who
+        outs[who] = {f.name: f.read_bytes() for f in sorted(d.iterdir()) if f.suffix == ".wav"}
+        if opts:
+            # (the key log: the same but for its header line's version)
+            outs[who]["keys"] = (d / "keys.txt").read_text().split("\n", 1)[1]
+    assert outs["old"].keys() == outs["new"].keys() and len(outs["new"]) >= 1
+    assert all(outs["old"][k] == outs["new"][k] for k in outs["new"]), \
+        [k for k in outs["new"] if outs["old"][k] != outs["new"][k]]

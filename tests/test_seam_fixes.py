@@ -764,11 +764,13 @@ def test_user_admin_writes_run_off_the_event_loop(tmp_path, monkeypatch):
             for req in (c.patch(f"/api/users/{uid}", json={"display_name": "Bob"}),
                         c.post(f"/api/users/{uid}/password", json={"new_password": "pw-other-horse"}),
                         c.put("/api/me/tokens", json={"listenbrainz_token": "x"}),
-                        c.put("/api/me/subsonic-password", json={"password": "app-pw-1"}),
+                        c.put("/api/me/subsonic-password",
+                              json={"password": "app-pw-1", "current_password": "pw-correct-horse"}),
                         c.delete(f"/api/users/{uid}")):
                 r = await req
                 assert r.status_code == 200, r.text
-            k = await c.post("/api/me/api-keys", json={"name": "app"})
+            k = await c.post("/api/me/api-keys",
+                             json={"name": "app", "current_password": "pw-correct-horse"})
             assert k.status_code == 200, k.text
             for req in (c.delete(f"/api/me/api-keys/{k.json()['id']}"),):
                 r = await req

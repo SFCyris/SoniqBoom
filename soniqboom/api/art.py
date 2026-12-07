@@ -25,7 +25,11 @@ from soniqboom.core.store import get_store
 
 log = logging.getLogger(__name__)
 
-router = APIRouter(prefix="/art", tags=["art"])
+from fastapi import Depends as _GateDepends  # noqa: E402
+from soniqboom.api.access_gate import visible_track as _visible_track  # noqa: E402
+
+# (library access: a track id the account can't see is a 404 — api/access_gate.py)
+router = APIRouter(prefix="/art", tags=["art"], dependencies=[_GateDepends(_visible_track)])
 
 _FOLDER_ART_NAMES = frozenset({
     "folder.jpg", "cover.jpg", "front.jpg", "album.jpg",
@@ -1019,8 +1023,15 @@ async def _resolve_full_art(track_id: str, *, wait_folder: float = 0.0,
         # against, so it's a plain sentinel.  (The old ``_is_art_absent_persisted``
         # pre-check here was dead once that helper started returning False for a
         # None mtime — this is the same outcome without the dead branch.)
-        get_store().mark_art_absent(track_id)
-        _mark_art_absent_persisted(track_id)
+        # The mark is shared by every account: only for a track the whole
+        # library lacks — one this request's account can't see answers the
+        # same, unmarked (library-wide decision, core/access.py).
+        from soniqboom.core import access as _access
+        with _access.unrestricted():
+            gone = await get_track(track_id) is None
+        if gone:
+            get_store().mark_art_absent(track_id)
+            _mark_art_absent_persisted(track_id)
         return None, None
 
     path_str = track.path

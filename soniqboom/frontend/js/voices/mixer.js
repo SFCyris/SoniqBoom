@@ -19,10 +19,13 @@
  *     mixer.attach(track, info)   the voices of the playing tune (GET …/voices)
  *     mixer.setAudible(mask)      the voices heard (bit v = voice v); all → reference
  *   audibleMask(n, muted, soloed) → the voices heard for these Mute / Solo keys
+ *   (a mask is a Number up to 32 voices, a BigInt beyond — a tracker module
+ *   has up to 127 channels: voiceBit / hasVoice / noVoices)
  *     mixer.state                 'off' | 'preparing' | 'on' | 'error'
  *     mixer.scopeWindow(v, n, out) → out[0…n) = voice v's last n scope samples (−1…1), or false
  *     mixer.scopeReady(n)         'none' | 'partial' | 'full': those samples of every voice in?
  *     mixer.wantScopes(on)        fetch scope data while a scope view shows
+ *     mixer.setScopeFocus(lo, hi) the voices a view shows (their scopes come first — a tracker's)
  *     mixer.onChange(fn)          state / mask changes
  *     mixer.detach()
  */
@@ -43,22 +46,47 @@ export const RAMP_S = 0.005;         // gate / render swaps ramp over this
 const SCOPE_BACKOFF_MS = 4000;       // after a failed scope fetch
 const SCOPE_PARTIAL_MS = 500;        // a chunk not every voice had reached: asked again
 
-export function allMask(n) { return n >= 32 ? 0xFFFFFFFF : ((1 << n) >>> 0) - 1; }
+export function allMask(n) {
+  if (n > 32) return (1n << BigInt(n)) - 1n;
+  return n >= 32 ? 0xFFFFFFFF : ((1 << n) >>> 0) - 1;
+}
+/** The empty mask of ``n`` voices (0, or 0n past 32). */
+export function noVoices(n) { return n > 32 ? 0n : 0; }
+/** Voice ``v``'s bit in a mask of ``n`` voices. */
+export function voiceBit(n, v) { return n > 32 ? 1n << BigInt(v) : ((1 << v) >>> 0); }
+/** Is voice ``v`` in ``mask``? */
+export function hasVoice(mask, v) {
+  return typeof mask === 'bigint' ? ((mask >> BigInt(v)) & 1n) === 1n : ((mask >>> v) & 1) === 1;
+}
+/** A mask as the server's ``mask`` parameter (decimal). */
+export function maskParam(mask) { return typeof mask === 'bigint' ? mask.toString() : String(mask >>> 0); }
 
 /** Mute / solo → the voices heard (bit v = voice v): the soloed ones (all
  *  when none is), less the muted. */
 export function audibleMask(n, muted, soloed) {
+  if (n > 32) {
+    const all = allMask(n);
+    const s = BigInt(soloed || 0), m = BigInt(muted || 0);
+    return (s ? (s & all) : all) & ~m & all;
+  }
   const all = allMask(n);
   const base = soloed ? ((soloed & all) >>> 0) : all;
   return (base & ~(muted || 0)) >>> 0;
 }
 
-/** int16 little-endian interleaved → one Float32Array per channel. */
-export function pcmToChannels(buf, channels, frames) {
+/** int16 (or, ``fmt`` 'f32', 32-bit float — a tracker's mix, as its
+ *  reference) little-endian interleaved → one Float32Array per channel. */
+export function pcmToChannels(buf, channels, frames, fmt = 's16') {
   const dv = new DataView(buf);
   const out = [];
   for (let c = 0; c < channels; c++) out.push(new Float32Array(frames));
   let o = 0;
+  if (fmt === 'f32') {
+    for (let f = 0; f < frames; f++) {
+      for (let c = 0; c < channels; c++, o += 4) out[c][f] = dv.getFloat32(o, true);
+    }
+    return out;
+  }
   for (let f = 0; f < frames; f++) {
     for (let c = 0; c < channels; c++, o += 2) out[c][f] = dv.getInt16(o, true) / 32768;
   }
@@ -75,6 +103,7 @@ export function createVoiceMixer({ player, fetchImpl = (...a) => fetch(...a) }) 
   const listeners = new Set();
   // scopes: chunk start (scope frames) → Float32Array per voice
   let scopeOn = false, scopeChunks = new Map(), scopeInflight = false, scopeGen = 0;
+  let scopeVis = null;                 // [lo, hi]: the voices a view shows
 
   const emitChange = () => { for (const fn of listeners) { try { fn(); } catch (_) {} } };
   const setState = (s) => { if (s !== state) { state = s; emitChange(); } };
@@ -212,7 +241,7 @@ export function createVoiceMixer({ player, fetchImpl = (...a) => fetch(...a) }) 
     const rate = info.rate || 44100;
     let res;
     try {
-      res = await fetchImpl(url('mix', { mask: String(audible >>> 0), start: String(frame),
+      res = await fetchImpl(url('mix', { mask: maskParam(audible), start: String(frame),
                                          count: String(Math.round(seconds * rate)) }),
                             { credentials: 'include' });
     } catch (_) { return 'retry'; }
@@ -223,9 +252,10 @@ export function createVoiceMixer({ player, fetchImpl = (...a) => fetch(...a) }) 
     const ch = parseInt(res.headers.get('X-Voices-Channels') || '2', 10) || 2;
     const frames = parseInt(res.headers.get('X-Voices-Frames') || '0', 10) || 0;
     const total = parseInt(res.headers.get('X-Voices-Total') || '0', 10) || 0;
+    const fmt = res.headers.get('X-Voices-Format') === 'f32' ? 'f32' : 's16';
     const buf = await res.arrayBuffer();
     if (my !== gen) return null;
-    return { frames, ch, data: pcmToChannels(buf, ch, frames),
+    return { frames, ch, data: pcmToChannels(buf, ch, frames, fmt),
              end: total > 0 && frame + frames >= total };
   }
 
@@ -304,7 +334,9 @@ export function createVoiceMixer({ player, fetchImpl = (...a) => fetch(...a) }) 
     const my = scopeGen;
     try {
       const k = want[0];
-      const res = await fetchImpl(url('scope', { start: String(k), count: String(size) }),
+      const q = { start: String(k), count: String(size) };
+      if (scopeVis) q.vis = `${scopeVis[0]}-${scopeVis[1]}`;
+      const res = await fetchImpl(url('scope', q),
                                   { credentials: 'include' });
       if (my !== scopeGen) return;
       if (res.status === 200) {
@@ -377,6 +409,16 @@ export function createVoiceMixer({ player, fetchImpl = (...a) => fetch(...a) }) 
     return !any ? 'none' : all ? 'full' : 'partial';
   }
 
+  /** The voices a view shows (``lo``…``hi``): the server renders their
+   *  scopes first; a change asks again at once for what isn't in. */
+  function setScopeFocus(lo, hi) {
+    const v = Number.isInteger(lo) && Number.isInteger(hi) && hi >= lo ? [lo, hi] : null;
+    if ((v && scopeVis && v[0] === scopeVis[0] && v[1] === scopeVis[1]) || v === scopeVis) return;
+    scopeVis = v;
+    for (const c of scopeChunks.values()) if (c.partial) c.at = 0;
+    if (scopeOn) scopeFetch();
+  }
+
   let scopeTimer = null;
   function wantScopes(on) {
     scopeOn = !!on;
@@ -418,6 +460,7 @@ export function createVoiceMixer({ player, fetchImpl = (...a) => fetch(...a) }) 
     track = null; info = null; n = 0; audible = 0;
     scopeChunks.clear(); scopeGen++; scopeInflight = false;
     scopeWait = 0;                   // (a back-off of the last tune's fetches is not this one's)
+    scopeVis = null;
     state = 'off';
   }
 
@@ -428,7 +471,7 @@ export function createVoiceMixer({ player, fetchImpl = (...a) => fetch(...a) }) 
 
   function setAudible(mask) {
     if (!track || !n) return;
-    const m = (mask >>> 0) & allMask(n);
+    const m = n > 32 ? BigInt(mask) & allMask(n) : ((mask >>> 0) & allMask(n)) >>> 0;
     if (m === audible) return;
     audible = m;
     emitChange();
@@ -436,7 +479,8 @@ export function createVoiceMixer({ player, fetchImpl = (...a) => fetch(...a) }) 
   }
 
   return {
-    attach, detach, setAudible, wantScopes, scopeWindow, scopeReady,
+    attach, detach, setAudible, wantScopes, scopeWindow, scopeReady, setScopeFocus,
+    get scopeFocus() { return scopeVis; },
     onChange(fn) { listeners.add(fn); return () => listeners.delete(fn); },
     get state() { return state; },
     get audible() { return audible; },

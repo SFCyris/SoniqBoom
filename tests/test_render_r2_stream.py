@@ -537,6 +537,11 @@ async def test_uade_probe_obeys_render_prewarm_and_sits_at_the_cold_end(
     from soniqboom.config import settings
     from soniqboom.core import store as store_mod
     monkeypatch.setattr(settings, "conversion_cache_dir", str(tmp_path / "conv"))
+    # Room for the probe to keep its render (``stream._uade_probe_can_keep``):
+    # the cache's byte count is the process's and still holds what earlier
+    # tests in this worker stored.
+    monkeypatch.setattr(settings, "conversion_cache_max_bytes", 4 * 1024 ** 3)
+    monkeypatch.setattr(conversion_cache, "_total_bytes", 0)
     tid = f"pr-{prewarm_on}"
     t = _T(tid, tmp_path / "tune.dw", 0.0)
     fs = FakeStore({tid: t})

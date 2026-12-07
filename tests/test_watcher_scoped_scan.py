@@ -644,11 +644,14 @@ async def test_real_observer_reads_never_scan_and_a_new_file_scans_scoped(librar
     root, store, _ = library
     await scanner._run_scan([str(root)])
     calls: list = []
+    started: list = []                               # the scan task each call queued
     real_start = scanner.start_scan
 
     async def spy(dirs, on_progress=None, *, scope=None, rescan_if_running=False, light=False):
         calls.append((sorted(dirs), scope))
-        return await real_start(dirs, on_progress, scope=scope, rescan_if_running=rescan_if_running, light=light)
+        t = await real_start(dirs, on_progress, scope=scope, rescan_if_running=rescan_if_running, light=light)
+        started.append(t)
+        return t
     monkeypatch.setattr(scanner, "start_scan", spy)
     monkeypatch.setattr(scanner, "_spawn_scene_autoapply", lambda *a, **k: None)
     monkeypatch.setattr(watcher, "_QUIET_SEC", 0.4)
@@ -665,12 +668,75 @@ async def test_real_observer_reads_never_scan_and_a_new_file_scans_scoped(librar
         assert calls == [], f"reading files triggered a rescan: {calls}"
 
         make_mod(root / "B" / "new.mod")
+        # Wait for the scan the watcher queued — not for "no scan task running":
+        # ``start_scan`` resolves its paths in a worker thread before it sets
+        # ``_scan_task``, and under a loaded full run that hop outlasts a poll,
+        # so the previous (done) task would end the wait before this scan began.
         for _ in range(300):                         # (up to 30 s: FSEvents under a loaded full run)
             await asyncio.sleep(0.1)
-            if calls and (scanner._scan_task is None or scanner._scan_task.done()):
+            if started and all(t is None or t.done() for t in started):
                 break
         assert calls and calls[0][1] is not None, f"expected a scoped scan, got {calls}"
         assert "B/new.mod" in _paths(store)
+    finally:
+        await watcher.stop()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cut", [64, 1084])
+async def test_a_file_scanned_half_written_is_read_again_once_complete(library, monkeypatch, tmp_path, cut):
+    """A copy that pauses longer than the quiet period is scanned half written
+    (64 bytes: not yet a module, left out; 1084: the header alone, listed);
+    the rest arriving is a new event, and its scoped scan reads the file again
+    — it ends up as the whole file reads, not as the first scan saw it."""
+    from soniqboom.core import metadata
+    root, store, _ = library
+    await scanner._run_scan([str(root)])
+    started: list = []
+    real_start = scanner.start_scan
+
+    async def spy(dirs, on_progress=None, *, scope=None, rescan_if_running=False, light=False):
+        t = await real_start(dirs, on_progress, scope=scope, rescan_if_running=rescan_if_running, light=light)
+        started.append(t)
+        return t
+    monkeypatch.setattr(scanner, "start_scan", spy)
+    monkeypatch.setattr(scanner, "_spawn_scene_autoapply", lambda *a, **k: None)
+    monkeypatch.setattr(watcher, "_QUIET_SEC", 0.4)
+    for attr, val in (("enabled", False), ("observer", None), ("watches", {}),
+                      ("pending", {}), ("debounce_task", None), ("loop", None)):
+        monkeypatch.setattr(watcher._state, attr, val)
+    data = make_mod(tmp_path / "whole.mod", title=b"slowcopy").read_bytes()
+    whole = metadata.extract(tmp_path / "whole.mod", "w")
+
+    def rec():
+        return next((t for t in store._tracks.values() if t["path"].endswith("B/new.mod")), None)
+
+    async def scans_done(n: int) -> None:
+        for _ in range(300):                         # (up to 30 s: FSEvents under a loaded full run)
+            await asyncio.sleep(0.1)
+            if len(started) >= n and all(t is None or t.done() for t in started):
+                return
+        raise AssertionError(f"waited for {n} scan(s), saw {len(started)}")
+
+    await watcher.start([str(root)])
+    try:
+        await asyncio.sleep(0.5)
+        dst = root / "B" / "new.mod"
+        with open(dst, "wb") as fh:                  # the first part, then a pause
+            fh.write(data[:cut])
+        await scans_done(1)
+        first = rec()
+        if cut == 64:
+            assert first is None                     # (not a module yet)
+        else:
+            assert first is not None and first["file_size"] == cut
+        with open(dst, "ab") as fh:                  # the rest arrives
+            fh.write(data[cut:])
+        await scans_done(len(started) + 1)
+        t = rec()
+        assert t is not None and t["file_size"] == len(data)
+        assert (t["format"], t["title"]) == (whole.format, whole.title)
+        assert t["duration"] == pytest.approx(whole.duration, abs=0.01)
     finally:
         await watcher.stop()
 
@@ -1274,9 +1340,12 @@ async def test_sort_yielding_equals_sorted():
 
 
 def test_bucket0_is_a_numeric_test():
-    for d, want in ((0, True), (None, True), (4.99, True), (5.0, False), (180.0, False),
-                    (float("nan"), True), (float("inf"), True), ("abc", True), (-3, True)):
-        assert scanner._in_bucket0({"duration": d}) is want, d
+    """The duration bucket a track is filed under is read from the duration
+    index's key (no title normalised): bucket 0 is everything under 5 s and
+    every unknown / broken length."""
+    for d, want in ((0, 0), (None, 0), (4.99, 0), (5.0, 1), (180.0, 36),
+                    (float("nan"), 0), (float("inf"), 0), ("abc", 0), (-3, 0), ("212", 42)):
+        assert scanner._span_bucket({"duration": d}) == want, d
 
 
 

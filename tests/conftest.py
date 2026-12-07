@@ -57,6 +57,35 @@ if "SONIQBOOM_CONF" not in os.environ:
 # still refuses any internet host.
 os.environ.setdefault("SONIQBOOM_OFFLINE", "1")
 
+# ── Credential key ─────────────────────────────────────────────────────────
+# ``core.credentials`` creates ``credential.key`` in the data dir on first use;
+# a test that encrypts without ``tmp_data_dir`` would make one in this
+# machine's data dir.  Point it at a throw-away file instead (tests of the
+# key file itself set or clear the variable).
+if "SONIQBOOM_CREDENTIAL_KEY_FILE" not in os.environ:
+    import tempfile
+    os.environ["SONIQBOOM_CREDENTIAL_KEY_FILE"] = str(
+        Path(tempfile.mkdtemp(prefix="soniqboom-test-key-")) / "credential.key")
+
+
+@pytest.fixture(autouse=True)
+def _isolate_dlna_udn(tmp_path_factory, monkeypatch):
+    """``dlna_server._derive_udn`` keeps the UDN in the data dir: a test
+    without ``tmp_data_dir`` (a ``DLNAServer`` built with no ``udn``) gets a
+    throw-away file instead of this machine's."""
+    from soniqboom.core import dlna_server
+    real = dlna_server._udn_file
+    base = str(tmp_path_factory.getbasetemp())
+    spare = tmp_path_factory.getbasetemp() / "dlna_udn-spare" / "dlna_udn"
+
+    def _udn_file():
+        f = real()
+        if f is not None and str(f).startswith(base):
+            return f
+        spare.parent.mkdir(exist_ok=True)
+        return spare
+    monkeypatch.setattr(dlna_server, "_udn_file", _udn_file)
+
 
 # ── Path bootstrap ─────────────────────────────────────────────────────────
 

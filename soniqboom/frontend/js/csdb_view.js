@@ -14,12 +14,9 @@
 //
 // Pure (no DOM): trackinfo.js puts the string in place, then wires the
 // screenshot's load/error (``.ti-csdb-shot``).
+import { esc as _esc } from './utils.js';
 
 export const CSDB_SHOWN = 8;     // releases listed before "N more on CSDb"
-
-const _esc = (s) => String(s == null ? '' : s)
-  .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
-  .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
 
 const _csdbUrl = (u) => (/^https:\/\/csdb\.dk\/[a-z]+\/\?id=\d+$/.test(String(u || '')) ? String(u) : '');
 const _shotUrl = (u) => (/^\/api\/scene\/csdb\/shot\/\d+\.png$/.test(String(u || '')) ? String(u) : '');

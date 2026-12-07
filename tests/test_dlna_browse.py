@@ -64,7 +64,7 @@ def browse(store):
     from soniqboom.api import dlna_upnp
     app = FastAPI()
     app.include_router(dlna_upnp.router)
-    c = TestClient(app)
+    c = TestClient(app, client=("192.168.1.20", 40000))
 
     def call(obj, flag="BrowseDirectChildren", start=0, count=0):
         env = ('<?xml version="1.0"?><s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/">'
@@ -223,7 +223,7 @@ def test_cover_route_serves_a_shown_tracks_cover(store, monkeypatch, path, expec
         seen.append((tid, bucket, resolve))
         return b"\xff\xd8jpeg" if tid != "flac1" else None
     monkeypatch.setattr(art, "cover_thumb", thumb)
-    c = TestClient(_app(dlna_upnp))
+    c = TestClient(_app(dlna_upnp), client=("192.168.1.20", 40000))
     tid = "mp31" if path.endswith(".mp3") else "sid1"
     r = c.get(f"/dlna/art/{tid}.jpg")
     assert (r.status_code, r.headers["content-type"], r.content) == (200, "image/jpeg", b"\xff\xd8jpeg")

@@ -24,7 +24,7 @@
  */
 import { MobileRadio, metersOn } from '../radio-player.js';
 import { esc } from './_common.js';
-import { createStationLookup, stationQueryKey } from '../../station_lookup.js';
+import { createStationLookup, stationQueryKey, STATIONS_LOAD_ERROR } from '../../station_lookup.js';
 
 const _probe = document.createElement('audio');
 
@@ -167,11 +167,11 @@ export function mountRadio(root, ctx) {
   // A failed load says so, with a Retry (not "No stations found").
   function showError(retry) {
     listEl.innerHTML = '';
-    emptyEl.innerHTML = `Couldn’t load stations. <button type="button" class="m-retry">Retry</button>`;
+    emptyEl.innerHTML = `${STATIONS_LOAD_ERROR} <button type="button" class="m-retry">Retry</button>`;
     emptyEl.dataset.kind = 'error';
     emptyEl.querySelector('.m-retry').addEventListener('click', () => { announce(''); retry(); });
     emptyEl.classList.remove('hidden');
-    announce('Couldn’t load stations. Retry is below.');
+    announce(`${STATIONS_LOAD_ERROR} Retry is below.`);
   }
 
   function search() {

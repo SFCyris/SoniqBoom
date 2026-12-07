@@ -4,9 +4,11 @@
 /**
  * _common.js — Shared row builder + helpers for mobile views.
  */
-import { artPlaceholderEmoji, staticArtUrl } from '../../utils.js';
+import { artPlaceholderEmoji, staticArtUrl, Toast } from '../../utils.js';
 import { offlineKind, offlineBadge } from '../../offline.js';
 import { healthBadge, canReport, mark as healthMark, isUnplayable } from '../../health.js';
+import { playNow, playNext, addToEnd } from '../queue_ops.js';
+import { canShare, quickShare, shareItems } from '../../share_link.js';
 
 // "1 track", "2 tracks", "1,234 tracks" — a count with its noun.
 export function countNoun(n, one, many = `${one}s`) {
@@ -14,10 +16,7 @@ export function countNoun(n, one, many = `${one}s`) {
   return `${k.toLocaleString()} ${k === 1 ? one : many}`;
 }
 
-export function esc(s) {
-  return String(s ?? '')
-    .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
-}
+export { esc, fmtDur } from '../../utils.js';
 
 // Lazy cover-art loader.  The library rows carry ``content-visibility:auto``
 // (see mobile.css), which is the browser's own viewport-based deferral — it
@@ -242,31 +241,47 @@ export function buildTrackRow(track, opts = {}) {
   return row;
 }
 
-export function fmtDur(sec) {
-  if (!sec || !isFinite(sec)) return '';
-  const m = Math.floor(sec / 60);
-  const s = Math.floor(sec % 60).toString().padStart(2, '0');
-  return `${m}:${s}`;
+
+/** The phone's offer toast: a message with one key ("Undo") and a ×, the
+ *  shared Toast.action (utils.js; mobile.css styles it as a display with keys
+ *  and lets it take taps).  ``onAction`` runs once.  Returns the toast, for
+ *  ``actionToast.dismiss`` (withdraw it once it no longer applies). */
+export function actionToast(msg, label, onAction, ms = 5000) {
+  return Toast.action(msg, label, onAction, ms);
 }
+actionToast.dismiss = (el) => { if (el) Toast.dismiss(el); };
 
 /** Standard long-press action sheet for a track row.
  *  Deliberately NO tag-editing on mobile — playback + playlist actions only,
- *  and (edit rights) reporting a playback problem, which is no tag edit. */
+ *  and (edit rights) reporting a playback problem, which is no tag edit.
+ *  The queue actions keep the queue (queue_ops.js): "Play now" plays the track
+ *  right after the current one, "Play next" / "Add to end of queue" offer an
+ *  Undo. */
 export function trackActions(track, ctx) {
   // (Not for a track that doesn't play at all — health.js isUnplayable —
   // unless a report is on it to clear.)
   const report = canReport() && (!isUnplayable(track) || track.health) ? [
     { label: '⚠︎ Report a problem…', onSelect: () => reportSheet(track, ctx) },
   ] : [];
+  const name = `\u201c${track.title || 'track'}\u201d`;
   return [
-    { label: '\u25B6\uFE0E Play Now', onSelect: () => {
-      ctx.player.setQueue([track], 0);
+    { label: '\u25B6\uFE0E Play now', onSelect: () => { playNow(ctx.player, track); } },
+    { label: '\u21AA\uFE0E Play next', onSelect: () => {
+      const op = playNext(ctx.player, track);
+      if (op && op.started) Toast.info(`Playing ${name}.`);
+      else if (op) actionToast(`Playing ${name} next.`, 'Undo', op.undo);
     }},
-    { label: '+ Add to Queue', onSelect: () => {
-      ctx.player.addToQueue(track);
-      ctx.toast(`Added "${track.title || 'track'}" to queue`);
+    { label: '+ Add to end of queue', onSelect: () => {
+      const op = addToEnd(ctx.player, track);
+      if (op) actionToast(`Added ${name} to the end of the queue.`, 'Undo', op.undo);
     }},
     { label: '♫ Add to Playlist…', onSelect: () => addToPlaylistSheet(track, ctx) },
+    // A public link (Settings › Services › Public share links; admin / edit):
+    // the system share sheet, else the clipboard (share_link.js).
+    ...(canShare() ? [{ label: '↗︎ Share…', onSelect: () => {
+      const item = shareItems(track);
+      if (item) quickShare([item], track.title || '');
+    } }] : []),
     ...report,
   ];
 }

@@ -36,6 +36,16 @@
  *         the first of MACHINE_ORDER the folder has both ROMs for).  The
  *         MIDI events come from libADLMIDI's sequencer (so every format it
  *         reads plays on the MT-32, SysEx included).
+ *   midi: no synthesizer — the song as a Standard MIDI File (OUT.mid): the
+ *         MIDI events libADLMIDI's sequencer plays, at the times it plays
+ *         them (the song once, its loop not repeated), so a DMX MUS, XMIDI,
+ *         HMI / HMP or GMF song becomes a file any MIDI program reads.  Type
+ *         1: a first track with the song's title, 120 BPM (960 ticks a
+ *         quarter note: a tick is 1/1920 s — the file keeps the song's
+ *         times, not its bars) and its SysEx messages, then a track per MIDI
+ *         channel that plays.  Notes still sounding at the end are closed.
+ *         Exit status 1 for a song without a note (a KLM file's OPL
+ *         register writes are no MIDI events).
  * The WAV is written as it renders (a 44-byte header first, its sizes
  * patched at the end), flushed after every block, so a reader can follow it.
  * -i loads the song and prints "seconds=" (its length — the render adds the
@@ -69,7 +79,7 @@
 #endif
 
 #ifndef MIDIRENDER_VERSION
-#define MIDIRENDER_VERSION "1.0"
+#define MIDIRENDER_VERSION "1.2"
 #endif
 
 #define BLOCK_FRAMES 1024
@@ -116,6 +126,7 @@ static int usage(void) {
           "usage: midirender [-s opl3|opn2|mt32] [-b bank] [-e emulator] [-c chips] [-n song]\n"
           "                  [-r rate] [-m max_seconds] [-f fade_ms] [-R rom_dir] [-M machine]\n"
           "                  FILE OUT.wav\n"
+          "       midirender -s midi [-n song] [-m max_seconds] FILE OUT.mid\n"
           "       midirender -i [-n song] FILE\n"
           "       midirender -L\n"
           "       midirender -V rom_dir [-M machine]\n"
@@ -561,6 +572,220 @@ done:
 }
 #endif
 
+/* ── The song as a Standard MIDI File (-s midi) ──────────────────────────── */
+
+#define SMF_PPQ 960
+#define SMF_TICKS_PER_S 1920.0     /* 960 ticks a quarter note at 120 BPM */
+
+typedef struct {
+  unsigned char *p;
+  size_t n, cap;
+  uint32_t last;                   /* the tick of its last event */
+  int failed;
+} SmfTrack;
+
+typedef struct {
+  SmfTrack tr[17];                 /* 0: title, tempo, SysEx; 1..16: the channels */
+  double now;                      /* the song's time, seconds */
+  unsigned char held[16][128];     /* notes sounding */
+  unsigned long notes;
+  unsigned long played[16];        /* a channel's notes: one without any has no track */
+} Smf;
+
+static void smf_put(SmfTrack *t, const unsigned char *b, size_t n) {
+  if (t->failed || n == 0)
+    return;
+  if (t->n + n > t->cap) {
+    size_t cap = t->cap ? t->cap * 2 : 1024;
+    while (cap < t->n + n)
+      cap *= 2;
+    unsigned char *q = (unsigned char *)realloc(t->p, cap);
+    if (!q) {
+      t->failed = 1;
+      return;
+    }
+    t->p = q;
+    t->cap = cap;
+  }
+  memcpy(t->p + t->n, b, n);
+  t->n += n;
+}
+
+static void smf_varlen(SmfTrack *t, uint32_t v) {
+  unsigned char b[5];
+  int i = 5;
+  b[--i] = (unsigned char)(v & 0x7F);
+  while ((v >>= 7) != 0)
+    b[--i] = (unsigned char)(0x80 | (v & 0x7F));
+  smf_put(t, b + i, (size_t)(5 - i));
+}
+
+/* The delta time of an event at `tick` on a track (ticks never go back). */
+static void smf_at(SmfTrack *t, uint32_t tick) {
+  if (tick < t->last)
+    tick = t->last;
+  smf_varlen(t, tick - t->last);
+  t->last = tick;
+}
+
+static uint32_t smf_tick(double seconds) {
+  double v = seconds * SMF_TICKS_PER_S;
+  return v <= 0 ? 0 : (v >= 4294967040.0 ? 4294967040u : (uint32_t)llround(v));
+}
+
+static void smf_meta(SmfTrack *t, uint32_t tick, unsigned char type, const unsigned char *d,
+                     size_t len) {
+  unsigned char h[2] = {0xFF, type};
+  smf_at(t, tick);
+  smf_put(t, h, 2);
+  smf_varlen(t, (uint32_t)len);
+  smf_put(t, d, len);
+}
+
+/* The MIDI events libADLMIDI's sequencer plays, written down as it reaches them. */
+static void smf_event(void *ud, ADL_UInt8 type, ADL_UInt8 subtype, ADL_UInt8 channel,
+                      const ADL_UInt8 *data, size_t len) {
+  Smf *m = (Smf *)ud;
+  uint32_t tick = smf_tick(m->now);
+  if (type >= 0x08 && type <= 0x0E) {
+    unsigned ch = channel & 0x0F;
+    int two = type != 0x0C && type != 0x0D;
+    unsigned char ev[3];
+    ev[0] = (unsigned char)((type << 4) | ch);
+    ev[1] = (unsigned char)(len > 0 ? data[0] & 0x7F : 0);
+    ev[2] = (unsigned char)(len > 1 ? data[1] & 0x7F : 0);
+    if (type == 0x09 && ev[2] != 0) {
+      if (m->held[ch][ev[1]] < 255)
+        m->held[ch][ev[1]]++;
+      m->notes++;
+      m->played[ch]++;
+    } else if (type == 0x08 || type == 0x09) {
+      if (m->held[ch][ev[1]] > 0)
+        m->held[ch][ev[1]]--;
+    }
+    smf_at(&m->tr[1 + ch], tick);
+    smf_put(&m->tr[1 + ch], ev, two ? 3 : 2);
+  } else if (type == 0xF0 && len > 1 && len < 65536 && data[0] == 0xF0) {
+    /* (a complete message: F0 … F7) */
+    unsigned char f0 = 0xF0;
+    smf_at(&m->tr[0], tick);
+    smf_put(&m->tr[0], &f0, 1);
+    smf_varlen(&m->tr[0], (uint32_t)(len - 1));
+    smf_put(&m->tr[0], data + 1, len - 1);
+  } else if (type == 0xFF && subtype >= 0x01 && subtype <= 0x07 && subtype != 0x03
+             && subtype != 0x04 && len > 0 && len < 4096) {
+    /* (texts, copyright, lyrics, markers, cue points — not the source's own
+     * track and instrument names: every track's would land here) */
+    while (len > 0 && data[len - 1] == 0)
+      len--;
+    if (len > 0)
+      smf_meta(&m->tr[0], tick, subtype, data, len);
+  }
+}
+
+static int smf_chunk(FILE *fp, const char *id, const unsigned char *p, size_t n) {
+  unsigned char h[8];
+  memcpy(h, id, 4);
+  h[4] = (unsigned char)(n >> 24);
+  h[5] = (unsigned char)(n >> 16);
+  h[6] = (unsigned char)(n >> 8);
+  h[7] = (unsigned char)n;
+  return fwrite(h, 1, 8, fp) == 8 && (n == 0 || fwrite(p, 1, n, fp) == n);
+}
+
+static int render_smf(const char *in, const char *out_path, int song, long max_s) {
+  static Smf m;                    /* (zeroed) */
+  int rc = 1;
+  struct ADL_MIDIPlayer *seq = adl_init(44100);
+  if (!seq) {
+    fprintf(stderr, "midirender: %s\n", adl_errorString());
+    return 1;
+  }
+  adl_setLoopEnabled(seq, 0);
+  adl_setRawEventHook(seq, smf_event, &m);
+  if (load_song(seq, in, song) != 0)
+    goto done;
+  {
+    /* the first track: the title, 120 BPM, 4/4 */
+    const char *t = adl_metaMusicTitle(seq);
+    static const unsigned char tempo[3] = {0x07, 0xA1, 0x20};      /* 500000 us a quarter note */
+    static const unsigned char meter[4] = {4, 2, 24, 8};
+    if (t && *t)
+      smf_meta(&m.tr[0], 0, 0x03, (const unsigned char *)t, strlen(t) > 250 ? 250 : strlen(t));
+    smf_meta(&m.tr[0], 0, 0x51, tempo, 3);
+    smf_meta(&m.tr[0], 0, 0x58, meter, 4);
+  }
+  double due = 0.0;
+  double delay = adl_tickEvents(seq, 0.0, 0.0005);
+  while (delay > 0.0 && due < (double)max_s) {
+    due += delay;
+    m.now = due;
+    delay = adl_tickEvents(seq, delay, 0.0005);
+  }
+  if (delay < 0.0) {
+    fprintf(stderr, "midirender: the song stopped with an error: %s\n", adl_errorInfo(seq));
+    goto done;
+  }
+  if (m.notes == 0) {
+    fprintf(stderr, "midirender: the song played no MIDI note\n");
+    goto done;
+  }
+  {
+    uint32_t end = smf_tick(due);
+    int tracks = 1;
+    for (int ch = 0; ch < 16; ch++) {
+      SmfTrack *t = &m.tr[1 + ch];
+      if (m.played[ch] == 0)
+        continue;
+      tracks++;
+      for (int key = 0; key < 128; key++)                /* (notes the song left sounding) */
+        while (m.held[ch][key] > 0) {
+          unsigned char off[3] = {(unsigned char)(0x80 | ch), (unsigned char)key, 0};
+          smf_at(t, end);
+          smf_put(t, off, 3);
+          m.held[ch][key]--;
+        }
+    }
+    FILE *fp = fopen(out_path, "wb");
+    if (!fp) {
+      fprintf(stderr, "midirender: can't write %s\n", out_path);
+      goto done;
+    }
+    unsigned char head[6] = {0, 1, 0, (unsigned char)tracks, SMF_PPQ >> 8, SMF_PPQ & 0xFF};
+    int ok = smf_chunk(fp, "MThd", head, 6);
+    for (int i = 0; i < 17 && ok; i++) {
+      SmfTrack *t = &m.tr[i];
+      if (i > 0 && m.played[i - 1] == 0)
+        continue;
+      /* a channel's track: its name first; every track: its end */
+      SmfTrack w = {0};
+      if (i > 0) {
+        char name[32];
+        snprintf(name, sizeof name, i == 10 ? "Channel 10 (drums)" : "Channel %d", i);
+        smf_meta(&w, 0, 0x03, (const unsigned char *)name, strlen(name));
+      }
+      smf_put(&w, t->p, t->n);
+      w.last = t->last;
+      smf_meta(&w, end, 0x2F, NULL, 0);
+      ok = !w.failed && !t->failed && smf_chunk(fp, "MTrk", w.p, w.n);
+      free(w.p);
+    }
+    if (fclose(fp) != 0)
+      ok = 0;
+    if (!ok) {
+      fprintf(stderr, "midirender: write failed: %s\n", out_path);
+      remove(out_path);
+      goto done;
+    }
+    rc = 0;
+  }
+done:
+  for (int i = 0; i < 17; i++)
+    free(m.tr[i].p);
+  adl_close(seq);
+  return rc;
+}
+
 static int info(const char *in, int song) {
   struct ADL_MIDIPlayer *adl = adl_init(44100);
   if (!adl) {
@@ -599,7 +824,7 @@ static int list(void) {
 #ifdef HAVE_MT32EMU
   printf(",mt32");
 #endif
-  printf("\n");
+  printf(",midi\n");               /* (-s midi: the song as a Standard MIDI File) */
   int n = adl_getBanksCount();
   const char *const *names = adl_getBankNames();
   for (int i = 0; i < n && names; i++)
@@ -675,6 +900,9 @@ int main(int argc, char **argv) {
     return usage();
   if (info_mode)
     return info(in, (int)song);
+
+  if (!strcmp(synth, "midi"))
+    return render_smf(in, out, (int)song, max_s);
 
   Out o = {0};
   o.rate = rate;

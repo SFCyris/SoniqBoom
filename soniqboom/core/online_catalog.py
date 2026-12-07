@@ -2730,11 +2730,15 @@ def _local_census(local, opened: set, inner_names: dict) -> dict | None:
                 pass
 
 
-def gone_reason(track_id: str) -> str | None:
+def gone_reason(track_id: str, acc=None) -> str | None:
     """Why ``track_id`` is not in the library when it was a package of an
-    online collection that held nothing playable; None for any other id."""
+    online collection that held nothing playable; None for any other id.
+    ``acc`` (an account's library access, core/access.py): only the
+    collections it sees answer."""
     for cat in REGISTRY.values():
         if not cat.packaged:
+            continue
+        if acc is not None and not acc.allows_path(cat.root):
             continue
         try:
             why = cat.gone_reason(track_id)

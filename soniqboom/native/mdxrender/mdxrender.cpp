@@ -7,7 +7,7 @@
  * conversion) driving m_puusan's X68Sound OPM + ADPCM emulation.
  *
  *   mdxrender [-r rate] [-l loops] [-m max_seconds] [-f fade_ms] [-p PDX]
- *             FILE OUT.wav
+ *             [-M heard] [-n NOTES.txt] FILE OUT.wav
  *   mdxrender -i [-l loops] FILE
  *   mdxrender --version
  *
@@ -30,7 +30,26 @@
  * The WAV is written as it renders (a 44-byte header first, its sizes
  * patched at the end), in 0.1-second blocks flushed as they are made, so a
  * reader can follow it.  Exit status 0 with audio written, 1 on a bad file or
- * a failed write, 2 on usage, 3 when the PDX the song needs isn't found. */
+ * a failed write, 2 on usage, 3 when the PDX the song needs isn't found.
+ *
+ * -M heard (1.2): only the channels whose bits are set are heard — bits 0-7
+ * the YM2151's FM channels 1-8, bits 8-15 the PCM channels 1-8 (PCM8's; PCM
+ * channel 1 is the song's ADPCM channel).  The song plays exactly as without
+ * it — every channel sequenced, every register written at the same time —
+ * and X68Sound leaves the other channels' outputs out of its mix
+ * (X68Sound_ChannelMask, patches/x68sound-channel-mask.patch), so the
+ * channels rendered one by one add up to the full render.  Default 0xffff:
+ * every channel, the same bytes as without it.
+ *
+ * -n NOTES.txt (1.2): also write what the song plays, frame by frame (the
+ * output frame, at the rate, in which it happens): a first line "mdx RATE",
+ * then "FRAME REG VAL" for every register write MXDRV makes to the YM2151
+ * (hex; MXDRV_SetOpmWriteCallback — X68Sound applies a write within about a
+ * millisecond, as its command buffer drains), "FRAME voice CH N" before a
+ * key-on of FM channel CH (0-7) whose MXDRV voice is @N, "FRAME pcm CH
+ * SAMPLE VOL" where PCM channel CH (0-7) starts sample SAMPLE of the PDX
+ * (its bank × 96 + its note) at MXDRV's volume VOL (hex: 0-15, or 0x80 + an
+ * attenuation), and a last "end FRAMES".  The audio is the same. */
 
 #include <dirent.h>
 #include <iconv.h>
@@ -43,9 +62,14 @@
 #include <mdx_util.h>
 #include <mxdrv.h>
 #include <mxdrv_context.h>
+#include <x68sound.h>
+/* (the X68Sound context the MXDRV context drives, its memory pool: from
+   portable_mdx's own internal header, included as it is) */
+#include "mxdrv_context.internal.h"
 
 #ifndef MDXRENDER_VERSION
-#define MDXRENDER_VERSION "1.1"   /* 1.1: Shift-JIS PDX names, big PDX files, -i reads no PDX */
+#define MDXRENDER_VERSION "1.2"   /* 1.2: -M channels heard, -n notes; 1.1: Shift-JIS PDX names,
+                                    big PDX files, -i reads no PDX */
 #endif
 #ifndef PORTABLE_MDX_COMMIT
 #define PORTABLE_MDX_COMMIT "unknown"
@@ -78,7 +102,7 @@ static void wav_header(unsigned char *h, uint32_t rate, uint32_t data_bytes) {
 
 static int usage(void) {
   fprintf(stderr, "usage: mdxrender [-r rate] [-l loops] [-m max_seconds] [-f fade_ms] "
-                  "[-p PDX] FILE OUT.wav\n"
+                  "[-p PDX] [-M heard] [-n NOTES.txt] FILE OUT.wav\n"
                   "       mdxrender -i [-l loops] FILE\n");
   return 2;
 }
@@ -176,7 +200,44 @@ static int g_loops = 2;
 static bool g_fading = false;
 static volatile MXWORK_GLOBAL *g_work = NULL;
 
+/* -n: the log, and the output frame being made (the render makes one frame
+   at a time then, so that a write's frame is known). */
+static FILE *g_notes = NULL;
+static uint64_t g_frame = 0;
+
+static void on_opmwrite(MxdrvContext *context, uint8_t reg, uint8_t data) {
+  if (!g_notes) return;
+  if (reg == 0x08 && (data & 0x78)) {
+    /* (the channel's voice: MXDRV keeps a pointer just past its number) */
+    const volatile MXWORK_CH *ch = &context->m_impl->m_MXWORK_CHBUF_FM[data & 7];
+    if (ch->S0004 > 0 && ch->S0004 < (uint32_t)context->m_impl->m_memoryPoolSizeInBytes)
+      fprintf(g_notes, "%llu voice %d %d\n", (unsigned long long)g_frame, data & 7,
+              MxdrvContext_ToPtr(context, ch->S0004 - 1)[0]);
+  }
+  fprintf(g_notes, "%llu %02x %02x\n", (unsigned long long)g_frame, reg, data);
+}
+
+/* The PCM channels keyed on in this interrupt (-n). */
+static void log_pcm(MxdrvContext *context) {
+  for (int c = 0; c < 8; c++) {
+    bool on = false;
+    if (!MxdrvContext_GetPcmKeyOn(context, (uint8_t)c, &on) || !on) continue;
+    /* (the channel's work: the ADPCM channel's, then PCM8's seven more —
+       whose PCM8 channel is the low bits of its number) */
+    const volatile MXWORK_CH *w = NULL;
+    for (int i = 0; i < 8 && !w; i++) {
+      const volatile MXWORK_CH *x = i ? &context->m_impl->m_MXWORK_CHBUF_PCM[i - 1]
+                                      : &context->m_impl->m_MXWORK_CHBUF_FM[8];
+      if ((x->S0018 & 0x80) && (x->S0018 & 7) == c) w = x;
+    }
+    if (w)
+      fprintf(g_notes, "%llu pcm %d %d %02x\n", (unsigned long long)g_frame, c,
+              (int)(w->S0012 >> 6) + 96 * (int)w->S0004_b, w->S0022);
+  }
+}
+
 static void on_opmint(MxdrvContext *context) {
+  if (g_notes) log_pcm(context);
   if (g_fading || g_work == NULL) return;
   uint16_t loops = g_work->L002246;
   if (loops != 65535 && loops >= g_loops) {
@@ -186,9 +247,9 @@ static void on_opmint(MxdrvContext *context) {
 }
 
 int main(int argc, char **argv) {
-  long rate = 44100, max_s = 180, fade_ms = 8000, loops = 2;
-  int info = 0;
-  const char *in = NULL, *out = NULL, *pdx_arg = NULL;
+  long rate = 44100, max_s = 180, fade_ms = 8000, loops = 2, heard = 0xffff;
+  int info = 0, masked = 0;
+  const char *in = NULL, *out = NULL, *pdx_arg = NULL, *notes_arg = NULL;
   if (argc == 2 && strcmp(argv[1], "--version") == 0) {
     printf("mdxrender %s (portable_mdx %s)\n", MDXRENDER_VERSION, PORTABLE_MDX_COMMIT);
     return 0;
@@ -197,18 +258,28 @@ int main(int argc, char **argv) {
     if (strcmp(argv[i], "-i") == 0) {
       info = 1;
     } else if (argv[i][0] == '-' && argv[i][1] && argv[i][2] == '\0'
-               && strchr("rlmfp", argv[i][1]) && i + 1 < argc) {
+               && strchr("rlmfpMn", argv[i][1]) && i + 1 < argc) {
       if (argv[i][1] == 'p') {
         pdx_arg = argv[i + 1];
+      } else if (argv[i][1] == 'n') {
+        notes_arg = argv[i + 1];
       } else {
         char *end = NULL;
-        long v = strtol(argv[i + 1], &end, 10);
-        if (!end || *end != '\0') return usage();
+        /* (-M: decimal, or hex after 0x) */
+        const char *num = argv[i + 1];
+        int base = 10;
+        if (argv[i][1] == 'M' && num[0] == '0' && (num[1] == 'x' || num[1] == 'X')) {
+          num += 2;
+          base = 16;
+        }
+        long v = strtol(num, &end, base);
+        if (!end || end == num || *end != '\0' || *num == '-' || *num == '+') return usage();
         switch (argv[i][1]) {
           case 'r': rate = v; break;
           case 'l': loops = v; break;
           case 'm': max_s = v; break;
           case 'f': fade_ms = v; break;
+          case 'M': heard = v; masked = 1; break;
         }
       }
       i++;
@@ -225,7 +296,8 @@ int main(int argc, char **argv) {
   if (!in || (!info && !out) || (info && out)
       || (rate != 44100 && rate != 48000 && rate != 96000)
       || loops < 1 || loops > 16 || max_s < 1 || max_s > 3600
-      || fade_ms < 0 || fade_ms > 60000)
+      || fade_ms < 0 || fade_ms > 60000 || heard < 0 || heard > 0xffff
+      || (info && (masked || notes_arg)))
     return usage();
 
   uint32_t mdx_size = 0;
@@ -349,6 +421,19 @@ int main(int argc, char **argv) {
     free(mdx_buf); free(pdx_buf);
     return 1;
   }
+  if (notes_arg) {
+    g_notes = fopen(notes_arg, "w");
+    if (!g_notes) {
+      fprintf(stderr, "mdxrender: can't write %s\n", notes_arg);
+      fclose(fp);
+      MXDRV_End(&context);
+      MxdrvContext_Terminate(&context);
+      free(mdx_buf); free(pdx_buf);
+      return 1;
+    }
+    setvbuf(g_notes, NULL, _IOFBF, 1 << 16);
+    fprintf(g_notes, "mdx %ld\n", rate);
+  }
   unsigned char h[44];
   wav_header(h, (uint32_t)rate, 0);
   int failed = fwrite(h, 1, sizeof h, fp) != sizeof h || fflush(fp) != 0;
@@ -365,6 +450,10 @@ int main(int argc, char **argv) {
   g_fading = false;
   g_work = (volatile MXWORK_GLOBAL *)MXDRV_GetWork(&context, MXDRV_WORK_GLOBAL);
   *(void (**)(MxdrvContext *))MXDRV_GetWork(&context, MXDRV_CALLBACK_OPMINT) = on_opmint;
+  if (g_notes) MXDRV_SetOpmWriteCallback(&context, on_opmwrite);
+  /* (-M: X68Sound's mask is of the channels NOT heard) */
+  if (masked)
+    X68Sound_ChannelMask(&context.m_impl->m_x68SoundContext, (int)(~heard & 0xffff));
   MXDRV_Play2(&context);
 
   const uint32_t block = (uint32_t)rate / 10;              /* 0.1 s */
@@ -378,7 +467,16 @@ int main(int argc, char **argv) {
   const uint64_t fade_from = total - fade_frames;
   while (!failed && frames < total) {
     uint32_t n = (uint32_t)((total - frames) < block ? (total - frames) : block);
-    MXDRV_GetPCM(&context, buf, (int)n);
+    if (g_notes) {
+      /* (a frame at a time: the frame a write is made in is known — the
+         same audio as a block at once, X68Sound making it frame by frame) */
+      for (uint32_t i = 0; i < n; i++) {
+        g_frame = frames + i;
+        MXDRV_GetPCM(&context, buf + 2 * i, 1);
+      }
+    } else {
+      MXDRV_GetPCM(&context, buf, (int)n);
+    }
     for (uint32_t i = 0; i < n; i++) {
       uint64_t f = frames + i;
       for (int c = 0; c < 2; c++) {
@@ -403,6 +501,15 @@ int main(int argc, char **argv) {
     failed = 1;
   if (failed)
     fprintf(stderr, "mdxrender: can't write %s\n", out);
+  if (g_notes) {
+    MXDRV_SetOpmWriteCallback(&context, NULL);
+    fprintf(g_notes, "end %llu\n", (unsigned long long)frames);
+    if (ferror(g_notes) | (fclose(g_notes) != 0)) {
+      fprintf(stderr, "mdxrender: can't write %s\n", notes_arg);
+      failed = 1;
+    }
+    g_notes = NULL;
+  }
   free(le);
   free(buf);
   MXDRV_End(&context);

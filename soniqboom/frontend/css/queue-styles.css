@@ -106,6 +106,9 @@
 #queue-rows { flex: none; }
 #queue-status[hidden] { display: none; }
 #queue-rows .qx-row { padding: 6px 8px 6px 4px; gap: 8px; }
+/* The keyboard's row (a roving Tab stop): the ring inside the row, where the
+   scroller can't clip it. */
+#queue-rows .qx-row:focus-visible { outline-offset: -2px !important; }
 #queue-rows .qx-row .queue-row-art { width: 36px; height: 36px; border-radius: 5px; }
 #queue-rows .queue-track-titlerow { height: 16px; display: flex; align-items: center; gap: 0; min-width: 0; }
 #queue-rows .queue-track-title { line-height: 16px; flex: 0 1 auto; min-width: 0; }

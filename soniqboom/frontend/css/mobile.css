@@ -844,6 +844,33 @@ input, select, textarea { touch-action: manipulation; }
   color: var(--hx-ink-2);
 }
 
+/* Near matches shown (search_help.js): the line under the count, with the
+   "Only exact matches" key; no matches: what to try, then a field's keys. */
+#m-search-fix[hidden] { display: none; }
+.m-search-fix {
+  padding: 8px 16px 8px 14px;
+  border-left: 3px solid var(--hx-margin);
+  border-bottom: 1px solid var(--hx-rule);
+  background: var(--hx-card-2);
+  font: 600 13px/1.4 var(--hx-face);
+  color: var(--hx-ink-2);
+}
+.m-search-fix-exact {
+  min-height: 44px;
+  padding: 0 4px;
+  font: 700 13px/1.4 var(--hx-face);
+  color: var(--hx-ink);
+  text-decoration: underline;
+}
+.m-nomatch-ops { margin-top: 12px; text-shadow: none; }
+.m-key.m-hint-op {
+  margin: 0 6px 8px 0;
+  padding: 0 10px;
+  font: 600 13px/1 ui-monospace, 'SF Mono', Menlo, monospace;
+  letter-spacing: 0;
+  text-transform: none;
+}
+
 .m-search-bar {
   position: sticky; top: 0; z-index: 2;
   padding: 8px 12px;
@@ -1066,15 +1093,6 @@ input, select, textarea { touch-action: manipulation; }
   --np-amber: #ffb12b;
   --np-lamp-off: #3b1712;
   --np-groove: linear-gradient(180deg, #050506, #1b1c1f);
-  --np-shell: linear-gradient(180deg, #2a2a2e 0%, #1a1a1d 55%, #121214 100%);
-  --np-shell-2: #26262a;
-  --np-shell-edge: #000;
-  --np-screw: #7b7f86;
-  --np-label: #2b2620;                 /* a charcoal kraft label (no cover) */
-  --np-label-rule: rgba(241,231,207,0.07);
-  --np-window: rgba(6,6,8,0.80);
-  --np-tape: #4a2d18;
-  --np-hub: #ece7da;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -1134,105 +1152,9 @@ input, select, textarea { touch-action: manipulation; }
   overflow: hidden;
 }
 
-/* The cassette: shell with four screws, the label (cover), the reel window,
-   the head opening below; a glass sheen over it all */
-.m-np-cassette {
-  display: block;
-  position: relative;
-  width: 100%;
-  aspect-ratio: 1.6 / 1;           /* nothing in flow: WebKit sizes it by the ratio */
-  border-radius: 10px;
-  background:
-    radial-gradient(circle 5px at 3.4% 6%,  var(--np-screw) 0 2.5px, rgba(0,0,0,0.55) 3px 4px, transparent 4.5px),
-    radial-gradient(circle 5px at 96.6% 6%, var(--np-screw) 0 2.5px, rgba(0,0,0,0.55) 3px 4px, transparent 4.5px),
-    radial-gradient(circle 5px at 3.4% 94%, var(--np-screw) 0 2.5px, rgba(0,0,0,0.55) 3px 4px, transparent 4.5px),
-    radial-gradient(circle 5px at 96.6% 94%, var(--np-screw) 0 2.5px, rgba(0,0,0,0.55) 3px 4px, transparent 4.5px),
-    var(--np-shell);
-  box-shadow: 0 0 0 1px var(--np-shell-edge), 0 6px 14px rgba(0,0,0,0.45),
-              inset 0 1px 0 rgba(255,255,255,0.12);
-}
-.m-np-cassette::before {
-  content: "";
-  position: absolute;
-  inset: 0;
-  z-index: 2;
-  border-radius: inherit;
-  background: linear-gradient(155deg, rgba(255,255,255,0.12) 0%, transparent 38%);
-  pointer-events: none;
-}
-.m-np-cassette::after {
-  content: "";
-  position: absolute;
-  left: 22%; right: 22%; bottom: 0;
-  height: 11.5%;
-  background:
-    radial-gradient(circle 4px at 20% 58%, rgba(0,0,0,0.85) 0 3px, transparent 3.5px),
-    radial-gradient(circle 4px at 80% 58%, rgba(0,0,0,0.85) 0 3px, transparent 3.5px),
-    radial-gradient(circle 3px at 50% 62%, rgba(0,0,0,0.70) 0 2px, transparent 2.5px),
-    var(--np-shell-2);
-  clip-path: polygon(7% 0, 93% 0, 100% 100%, 0 100%);
-  box-shadow: inset 0 1px 0 rgba(255,255,255,0.10);
-}
-.m-np-art {
-  position: absolute;
-  left: 5.5%; right: 5.5%;
-  top: 10.4%; bottom: 19.2%;
-  overflow: hidden;
-  display: flex; align-items: center; justify-content: center;
-  border-radius: 5px;
-  font-size: 40px;
-  background:
-    repeating-linear-gradient(180deg, transparent 0 13px, var(--np-label-rule) 13px 14px),
-    var(--np-label);
-  box-shadow: inset 0 0 0 1px rgba(0,0,0,0.25);
-}
-.m-np-art img { object-position: 50% 30%; }
-/* The format glyph (no cover) sits on the label above the window */
-.m-np-art > span { bottom: 56%; }
-
-.m-np-tape {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  position: absolute;
-  z-index: 1;
-  left: 20%; right: 20%;
-  top: 40%; height: 34%;
-  padding: 0 4%;
-  border-radius: 14px;
-  background:
-    linear-gradient(180deg, transparent calc(80% - 1px), rgba(74,45,24,0.9) calc(80% - 1px) calc(80% + 1px), transparent calc(80% + 1px)),
-    var(--np-window);
-  box-shadow: inset 0 2px 6px rgba(0,0,0,0.8), 0 0 0 2px rgba(0,0,0,0.55), 0 0 0 3px rgba(255,255,255,0.10);
-}
-/* A reel: the tape pack (its radius follows --np-pos: full → empty on the
-   left, empty → full on the right; a station sits in the middle) round a hub */
-.m-np-reel {
-  --pos: var(--np-pos, 0);
-  --pack: calc(40% + 60% * (1 - var(--pos)));
-  position: relative;
-  height: 90%;
-  aspect-ratio: 1 / 1;
-  border-radius: 50%;
-  background: radial-gradient(closest-side, var(--np-tape) calc(var(--pack) - 2%), transparent var(--pack));
-}
-.m-np-reel + .m-np-reel { --pack: calc(40% + 60% * var(--pos)); }
-.m-np[data-src="radio"] .m-np-reel { --pos: 0.5; }
-.m-np-reel i {
-  position: absolute;
-  inset: 30%;
-  border-radius: 50%;
-  background: var(--np-hub);
-  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath fill-rule='evenodd' d='M0 12a12 12 0 1 0 24 0a12 12 0 1 0 -24 0z M4.5 12a7.5 7.5 0 1 0 15 0a7.5 7.5 0 1 0 -15 0z'/%3E%3Crect x='10.9' y='4' width='2.2' height='3.4'/%3E%3Crect x='10.9' y='4' width='2.2' height='3.4' transform='rotate(60 12 12)'/%3E%3Crect x='10.9' y='4' width='2.2' height='3.4' transform='rotate(120 12 12)'/%3E%3Crect x='10.9' y='4' width='2.2' height='3.4' transform='rotate(180 12 12)'/%3E%3Crect x='10.9' y='4' width='2.2' height='3.4' transform='rotate(240 12 12)'/%3E%3Crect x='10.9' y='4' width='2.2' height='3.4' transform='rotate(300 12 12)'/%3E%3C/svg%3E") center / contain no-repeat;
-          mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath fill-rule='evenodd' d='M0 12a12 12 0 1 0 24 0a12 12 0 1 0 -24 0z M4.5 12a7.5 7.5 0 1 0 15 0a7.5 7.5 0 1 0 -15 0z'/%3E%3Crect x='10.9' y='4' width='2.2' height='3.4'/%3E%3Crect x='10.9' y='4' width='2.2' height='3.4' transform='rotate(60 12 12)'/%3E%3Crect x='10.9' y='4' width='2.2' height='3.4' transform='rotate(120 12 12)'/%3E%3Crect x='10.9' y='4' width='2.2' height='3.4' transform='rotate(180 12 12)'/%3E%3Crect x='10.9' y='4' width='2.2' height='3.4' transform='rotate(240 12 12)'/%3E%3Crect x='10.9' y='4' width='2.2' height='3.4' transform='rotate(300 12 12)'/%3E%3C/svg%3E") center / contain no-repeat;
-  animation: m-np-reel 2.4s linear infinite;
-  animation-play-state: paused;
-}
-.m-np[data-state="playing"] .m-np-reel i { animation-play-state: running; }
-@keyframes m-np-reel { to { transform: rotate(360deg); } }
-@media (prefers-reduced-motion: reduce) {
-  .m-np-reel i { animation: none; }
-}
+/* The cassette — shell with four screws, the label (cover), the reel window,
+   the head opening, the reels — and its tokens: css/np-medium.css (shared
+   with the desktop's Retro player bar). */
 
 /* The VFD strip: PLAY / PAUSE / STOP + SHUF / RPT annunciators, title, artist */
 .m-np-vfd {
@@ -2606,6 +2528,18 @@ body.auth-blocked { overflow: hidden; }
   cursor: pointer;
   min-height: 44px; padding: 0 10px;
 }
+/* Single sign-on: the provider key above the form, an "or" rule between. */
+.auth-sso { display: flex; flex-direction: column; gap: 12px; margin-bottom: 16px; }
+.auth-sso .auth-sso-btn { margin-top: 0; width: 100%; }
+.auth-sso-note { font-size: 13px; color: var(--hx-print-2); line-height: 1.45; }
+.auth-sso .auth-error { margin-top: 0; }
+.auth-sso-or {
+  display: flex; align-items: center; gap: 10px;
+  font: 600 12px/1 var(--hx-face); color: var(--hx-print-2);
+  text-transform: uppercase; letter-spacing: 0.14em;
+}
+.auth-sso-or::before, .auth-sso-or::after { content: ''; flex: 1 1 0; height: 1px; background: var(--hx-edge); }
+#auth-pw-reveal { align-self: center; }
 .auth-bootstrap-hint {
   margin-top: 14px;
   padding: 12px;
@@ -2733,3 +2667,9 @@ body.auth-blocked { overflow: hidden; }
   .m-tab-label { font-size: 12px; }
   #m-topbar, .m-miniplayer { padding-left: 16px; }
 }
+
+/* Settings › Playback › Multi-room: a row that is a link (settings.js) */
+a.m-set-link { color: inherit; text-decoration: none; }
+a.m-set-link .label { flex-shrink: 1; min-width: 0; }
+a.m-set-link .label small { display: block; margin-top: 4px; font-size: 13px; line-height: 1.4; color: var(--hx-print-2); }
+a.m-set-link .value { font-size: 22px; color: var(--hx-print-2); }

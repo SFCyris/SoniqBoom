@@ -9,6 +9,7 @@ for the game formats FluidSynth can't read (`soniqboom/api/stream.py`,
 midirender -s opl3 -b "AIL (The Fat Man 2op set, default AIL)" -c 1 SONG.xmi OUT.wav
 midirender -s opn2 -c 2 SONG.mid OUT.wav
 midirender -s mt32 -R /path/to/rom/folder SONG.mid OUT.wav
+midirender -s midi SONG.xmi OUT.mid   # the song as a Standard MIDI File (1.1)
 midirender -i SONG.hmi          # seconds= loop_start= loop_end= songs= title= copyright=
 midirender -L                   # synths=opl3,opn2,mt32 and the embedded OPL3 banks
 midirender -V /path/to/rom/folder   # machine= control= pcm=, or error= (exit 3)
@@ -42,6 +43,19 @@ renders.
   MIDI events — SysEx included — come from libADLMIDI's sequencer
   (`adl_setRawEventHook`), so every format above plays on the MT-32 too.
 
+`-s midi` (1.1) uses no synth: it writes the MIDI events the sequencer plays,
+at the times it plays them (the song once, its loop not repeated), as a
+type-1 Standard MIDI File — a first track with the title, 120 BPM (960 ticks
+a quarter note: a tick is 1/1920 s, so the file keeps the song's times, not
+its bars) and the SysEx messages, then a track per MIDI channel that plays;
+notes still sounding at the end are closed.  It is how the server saves a
+DMX MUS, XMIDI, HMI / HMP or GMF song as a MIDI file and reads its notes for
+a Logic Pro project (`soniqboom/api/export_daw.py`).  `midirender -L` names
+`midi` among its synths.  Exit status 1 for a song without a MIDI note (a KLM
+file's OPL register writes).  From 1.2 an HMI song's notes are in the file
+(below: "Changes to libADLMIDI") and a channel that plays no note — one with
+controller or program changes alone — has no track.
+
 Exit status: 0 with audio written, 1 for a file that can't be loaded, a song
 that played nothing or a failed write, 2 for usage, 3 when the MT-32 ROMs are
 missing or not recognised, 4 for a synth not compiled in.
@@ -51,12 +65,26 @@ missing or not recognised, 4 for a synth not compiled in.
 `build.sh DEST_DIR` downloads the release archives of libADLMIDI, libOPNMIDI
 and munt at the versions pinned in the Dockerfile (`ARG ADLMIDI_VERSION`,
 `OPNMIDI_VERSION`, `MUNT_VERSION` with their `…_SHA256`), checks their
-SHA-256, builds each unmodified as a static library with CMake and links
-`midirender.c` against them.  `LICENSE_DIR=dir` copies their licence texts
+SHA-256, builds each as a static library with CMake — libOPNMIDI and munt
+unmodified, libADLMIDI with the patch below — and links `midirender.c`
+against them.  `LICENSE_DIR=dir` copies their licence texts
 into `dir/libadlmidi`, `dir/libopnmidi` and `dir/munt`.  It needs CMake, a C
-and a C++14 compiler and curl.  libADLMIDI is required; a library that fails
+and a C++14 compiler, patch and curl.  libADLMIDI is required; a library that fails
 to build leaves midirender without that synth (`midirender -L` says which it
 has).  `install.sh` and the Docker build both use it.
+
+## Changes to libADLMIDI
+
+`patches/libadlmidi-durated-notes.patch` (2026-12-05, made for libADLMIDI
+1.6.2.1; `src/midiseq/impl/process_impl.hpp`): an HMI song stores each note
+with its length, which the sequencer plays as an event of its own that the
+raw event hook (`adl_setRawEventHook`) is not told about — neither the note
+nor its end.  The patch reports both to the hook, as a Note On where the
+note starts and a Note Off where the sequencer ends it.  Without it an HMI
+song has no notes on the MT-32 and none in `-s midi`'s file; the OPL3 and
+OPN2 synths are not affected (they don't play from the hook).  It is made
+for a song played once: midirender turns the sequencer's looping off, and a
+loop jump would drop the notes still sounding without reporting their ends.
 
 ## Licences
 

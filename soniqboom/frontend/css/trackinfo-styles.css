@@ -208,6 +208,8 @@
   box-shadow: var(--ti-key-shadow);
 }
 :root[data-ui-style="retro"] #ti-panel :is(.ti-nav-btn, .ti-close):hover:not(:disabled) { background: var(--ti-key-bg-hover); color: var(--ti-key-text); }
+:root[data-ui-style="retro"] #ti-panel .ti-nav-btn.is-split { border-radius: 4px 0 0 4px; }
+:root[data-ui-style="retro"] #ti-panel .ti-nav-btn.ti-save-more { border-radius: 0 4px 4px 0; }
 :root[data-ui-style="retro"] #ti-panel :is(.ti-nav-btn, .ti-close):active:not(:disabled) {
   background: var(--ti-key-pressed); transform: translateY(1px);
   box-shadow: inset 0 2px 3px rgba(0,0,0,0.55);
@@ -726,7 +728,7 @@
 }
 :root[data-ui-style="retro"] #ti-panel .ti-voice-name { color: var(--ti-print); text-transform: uppercase; font-weight: 700; }
 :root[data-ui-style="retro"] #ti-panel :is(.ti-voice-n, .ti-voices-status, .ti-voices-note) { color: var(--ti-print-2); }
-:root[data-ui-style="retro"] #ti-panel :is(.ti-voice-btn, .ti-voices-reset) {
+:root[data-ui-style="retro"] #ti-panel :is(.ti-voice-btn, .ti-voices-reset, .ti-voices-play, .ti-voices-zip, .ti-voices-export-key) {
   display: inline-flex; align-items: center; justify-content: center; gap: 4px;
   border-radius: 4px;
   border: 1px solid var(--ti-key-edge);
@@ -736,13 +738,14 @@
   font-family: var(--ti-face); font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase;
 }
 :root[data-ui-style="retro"] #ti-panel .ti-voice-btn { width: 34px; }
-:root[data-ui-style="retro"] #ti-panel .ti-voice-btn::before {
+:root[data-ui-style="retro"] #ti-panel :is(.ti-voice-btn, .ti-voices-zip)::before {
   content: ''; flex: none;
   width: 6px; height: 6px; border-radius: 50%;
   background: var(--ti-lamp-off); box-shadow: var(--ti-lamp-off-shadow);
 }
-:root[data-ui-style="retro"] #ti-panel .ti-voice { grid-template-columns: 22px minmax(56px, 104px) minmax(0, 1fr) 34px 34px; }
-:root[data-ui-style="retro"] #ti-panel :is(.ti-voice-btn, .ti-voices-reset):hover {
+:root[data-ui-style="retro"] #ti-panel .ti-voice { grid-template-columns: 22px minmax(56px, 104px) minmax(0, 1fr) 34px 34px 34px; }
+:root[data-ui-style="retro"] #ti-panel :is(.ti-voices-play, .ti-voices-zip, .ti-voices-export-key)[hidden] { display: none; }
+:root[data-ui-style="retro"] #ti-panel :is(.ti-voice-btn, .ti-voices-reset, .ti-voices-play, .ti-voices-zip:not(:disabled), .ti-voices-export-key):hover {
   background: var(--ti-key-bg-hover); color: var(--ti-key-text); border-color: var(--ti-key-edge);
 }
 :root[data-ui-style="retro"] #ti-panel .ti-voice-btn[aria-pressed="true"] {
@@ -754,5 +757,58 @@
   box-shadow: 0 0 5px 1px color-mix(in srgb, var(--ti-lamp-hold) 55%, transparent);
 }
 :root[data-theme="light"][data-ui-style="retro"] #ti-panel .ti-voice-btn[aria-pressed="true"] { box-shadow: inset 0 2px 3px rgba(0,0,0,0.25); }
+/* Stems: the key that started an export lights its lamp amber (engaged) —
+   its legend keeps the key's ink (amber print on a light key can't be read). */
+:root[data-ui-style="retro"] #ti-panel :is(.ti-voice-save, .ti-voices-zip)[data-busy] {
+  opacity: 1; color: var(--ti-key-text); border: 1px solid var(--ti-key-edge);
+}
+:root[data-ui-style="retro"] #ti-panel :is(.ti-voice-save, .ti-voices-zip)[data-busy]::before {
+  background: var(--ti-lamp-hold);
+  box-shadow: 0 0 5px 1px color-mix(in srgb, var(--ti-lamp-hold) 55%, transparent);
+}
+:root[data-theme="light"][data-ui-style="retro"] #ti-panel :is(.ti-voice-save, .ti-voices-zip)[data-busy]::before {
+  box-shadow: 0 0 0 1px rgba(0,0,0,0.45);
+}
+:root[data-ui-style="retro"] #ti-panel .ti-voices-zip[data-busy] { padding: 3px 10px; }
+:root[data-ui-style="retro"] #ti-panel :is(.ti-voice-save, .ti-voices-zip):disabled:not([data-busy]) { opacity: 0.5; }
+:root[data-ui-style="retro"] #ti-panel .ti-voices-save-note { font-family: var(--ti-face); letter-spacing: 0.04em; color: var(--ti-ink-2); }
+:root[data-ui-style="retro"] #ti-panel .ti-voices-export { background: var(--ti-card); }
+:root[data-ui-style="retro"] #ti-panel .ti-voices-export-text { font-family: var(--ti-face); letter-spacing: 0.04em; color: var(--ti-ink-2); }
+:root[data-ui-style="retro"] #ti-panel .ti-voices-export-bar { accent-color: var(--ti-lamp-hold); }
+/* a failed export: the card's ink, and a red lamp (alert) before the words */
+:root[data-ui-style="retro"] #ti-panel .ti-voices-export-error .ti-voices-export-text { color: var(--ti-ink); }
+:root[data-ui-style="retro"] #ti-panel .ti-voices-export-error .ti-voices-export-text::before {
+  content: ''; display: inline-block; vertical-align: middle; margin: -2px 6px 0 0;
+  width: 6px; height: 6px; border-radius: 50%; background: var(--danger);
+  box-shadow: 0 0 5px 1px color-mix(in srgb, var(--danger) 55%, transparent);
+}
+:root[data-theme="light"][data-ui-style="retro"] #ti-panel .ti-voices-export-error .ti-voices-export-text::before {
+  background: #b3261e; box-shadow: 0 0 0 1px rgba(0,0,0,0.45);
+}
+/* Narrow panels (601–760 px windows): Modern's 30 px keys, and the names in
+   mixed case without tracking — "CHANNEL 10" in capitals needs 71 px, more
+   than the name keeps here (P1). */
+@media (max-width: 760px) {
+  :root[data-ui-style="retro"] #ti-panel .ti-voice { grid-template-columns: minmax(48px, 104px) minmax(40px, 1fr) 30px 30px 30px; }
+  :root[data-ui-style="retro"] #ti-panel .ti-voice-btn { width: 30px; }
+  :root[data-ui-style="retro"] #ti-panel .ti-voice-name { text-transform: none; letter-spacing: 0; }
+}
+/* … and below 610 px, where "Channel 10" still doesn't fit: a name that is
+   only the row's number ("Channel 10", "Voice 3" — voices_tab.js marks it
+   data-generic) shows the number; the name stays in its tooltip. */
+@media (max-width: 609px) {
+  :root[data-ui-style="retro"] #ti-panel .ti-voice[data-generic] .ti-voice-n { display: block; text-align: left; }
+  :root[data-ui-style="retro"] #ti-panel .ti-voice[data-generic] .ti-voice-name { display: none; }
+}
 :root[data-theme="light"][data-ui-style="retro"] #ti-panel .ti-voice-btn[aria-pressed="true"]::before { box-shadow: 0 0 0 1px rgba(0,0,0,0.45); }
+/* One instrument alone: the toggle a key without a lamp (opening a list isn't
+   "engaged"), the rows J-card lines, the keys the save keys' lamp */
+:root[data-ui-style="retro"] #ti-panel .ti-voices-inst-toggle {
+  border-radius: 4px; border: 1px solid var(--ti-key-edge);
+  background: var(--ti-key-bg); box-shadow: var(--ti-key-shadow); color: var(--ti-key-text);
+  font-family: var(--ti-face); font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase;
+}
+:root[data-ui-style="retro"] #ti-panel .ti-voices-inst-toggle:hover { background: var(--ti-key-bg-hover); color: var(--ti-key-text); border-color: var(--ti-key-edge); }
+:root[data-ui-style="retro"] #ti-panel .ti-inst { grid-template-columns: minmax(2.2em, auto) minmax(0, 1fr) 34px; }
+:root[data-ui-style="retro"] #ti-panel :is(.ti-inst-n, .ti-inst-name) { font-family: var(--ti-face); letter-spacing: 0.04em; color: var(--ti-ink-2); }
 

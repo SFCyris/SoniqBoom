@@ -38,6 +38,7 @@ import faulthandler
 import io
 import logging
 import os
+import re
 import sys
 import threading
 import time
@@ -63,6 +64,17 @@ _IGNORE_PREFIXES = (
     "/api/library/ws",
     "/api/admin/cache/conversion/stream",  # SSE
 )
+
+
+# A share link's audio and download (``/s/<token>/stream/<i>``, ``…/download/<i>``,
+# api/shares.py) are long bodies too; its token is the link's secret, so a
+# watched ``/s/`` path is logged with the token cut to its first 6 characters.
+_SHARE_LONG_RE = re.compile(r"/s/[^/]+/(stream|download)/")
+_SHARE_TOKEN_RE = re.compile(r"^(/s/[A-Za-z0-9_-]{6})[A-Za-z0-9_-]+")
+
+
+def _redact(path: str) -> str:
+    return _SHARE_TOKEN_RE.sub(r"\1…", path) if path.startswith("/s/") else path
 
 
 @dataclass
@@ -96,9 +108,11 @@ def begin_request(method: str, path: str, client: str = "") -> int | None:
     """
     if any(path.startswith(p) for p in _IGNORE_PREFIXES):
         return None
+    if path.startswith("/s/") and _SHARE_LONG_RE.match(path):
+        return None
     rid = _alloc_id()
     entry = _InflightEntry(
-        request_id=rid, path=path, method=method,
+        request_id=rid, path=_redact(path), method=method,
         start_ts=time.monotonic(), client=client,
     )
     with _inflight_lock:

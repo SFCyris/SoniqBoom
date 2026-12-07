@@ -10,6 +10,7 @@ import { enterSlave, leaveSlave } from './slave.js';
 import { Auth } from '../auth.js';
 import { Offline } from '../offline.js';
 import { Player } from '../player.js';
+import { esc as _esc } from '../utils.js';
 
 // A room plays the original files: its listeners join a track part-way in and
 // keep in step by seeking, which a converted stream (the streaming-quality
@@ -64,6 +65,8 @@ async function _boot() {
     const e = ev.detail;
     if (e.code === 'MASTER_LOCKED') {
       _toast('Room already has a master.');
+    } else if (e.code === 'TRACK_NOT_AVAILABLE') {
+      _toast(e.message || 'The room plays a track your account can\'t play.');
     } else if (e.code === 'ROOM_GONE') {
       _toast('That room no longer exists.');
       document.body.setAttribute('data-view', 'landing');
@@ -152,8 +155,3 @@ function _toast(msg) {
   _toast._t = setTimeout(() => el.classList.add('hidden'), 2600);
 }
 
-function _esc(s) {
-  return String(s ?? '').replace(/[&<>"']/g, c => ({
-    '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'
-  }[c]));
-}

@@ -77,8 +77,8 @@ Highlights:
 | **David Whittaker** (`.dw`) | The composer's own engine, 1980s | Whittaker scored 100+ games (*Shadow of the Beast*, *Xenon 2* ports…) using his private format | One of several "signature formats" that exist only because one prolific composer used them. |
 | **Rob Hubbard** (`.rh`) | The composer's own engine | The C64 legend's Amiga-era system (*Monty on the Run*'s composer) | |
 | **Jochen Hippel** (`.hip`, `.hipc`, `.hst`, `.soc`, `.ymst`) | The composer's own engines, Amiga + Atari ST | Hippel converted *Turrican*'s music for the Atari ST and the *Dragonflight* soundtrack | The COSO variant (`.hipc`) is his compressed format; `.hst` is the Atari ST flavour. A `.soc` module plays with UADE's Hippel ST player when it is an Atari ST COSO module, otherwise with the Amiga COSO player; a YM-ST module (`.ymst`) plays with the replay routine its folder holds. A COSO song that keeps its instruments in a file shared with other songs plays with that file; when that file isn't available yet, playback says so. |
-| **Delta Music 1/2** (`.dm`, `.dm2`) | Amiga, 1989–90 | Distinctive synth-heavy sound, popular in Danish/German demos | A Delta Music 2 song plays until all four voices have started over; SoniqBoom works that length out from the song itself. |
-| **SoundMon / BP SoundMon** (`.bp`) | Brian Postma, Amiga | Synthesis + samples hybrid, a demoscene staple | |
+| **Delta Music 1/2** (`.dm`, `.dm2`) | Amiga, 1989–90 | Distinctive synth-heavy sound, popular in Danish/German demos | A Delta Music 2 song plays until all four voices have started over; SoniqBoom works that length out from the song itself. A Delta Packer module (`.dp`, a Delta Music 2 song packed for a demo) plays with its own replayer for the same length. |
+| **SoundMon / BP SoundMon** (`.bp`, `.bp1`, `.bp2`, `.bp3`, `.sndmon`) | Brian Postma, Amiga | Synthesis + samples hybrid, a demoscene staple | UADE plays the modules of SoundMon 1.1 and later with Brian Postma's own 2.0 and 2.2 replayers. It refuses version 1.0 modules (marked `BPSM`): those play through soundmonrender (NostalgicPlayer's SoundMon player, ported to C), to the song's end, measured when the file is scanned; a module longer than 30 minutes is cut there with an 8 s fade. |
 | **Musicline Editor** (`.ml`) | Amiga, 1990s | A tracker with synthesis instruments and up to eight channels | uade plays it. A tune uade renders only as silence — or can't render at all — plays through mlrender (musicline_playback, a C++ port of the Musicline Editor 1.16 replayer): to its end, or until it loops and fades out, or until it falls silent, at most 10 minutes. |
 | **JamCracker, Sonic Arranger, Fred, Art of Noise, Ben Daglish, Dave Lowe, …** | Various Amiga eras | Each a small scene or a single composer's toolkit | UADE ships ~175 player engines; SoniqBoom routes every one it detects. |
 | **Forgotten Worlds** (`.fw`) | ARC Developments' replayer for the Amiga game | The music of the *Forgotten Worlds* Amiga game | Played with a corrected copy of UADE's Forgotten Worlds player, which SoniqBoom makes from the installed one. |
@@ -188,7 +188,7 @@ are searched too. Without its bank, a tune says so when played.
 | Format | Origin | Notable |
 |---|---|---|
 | **MIDI** (`.mid`, `.midi`, `.kar`, RIFF `.rmi`) | 1983 industry standard | Sheet music for synthesizers — SoniqBoom renders through FluidSynth with the active SoundFont (`.sf2` or `.sf3`). The Docker image includes the FluidR3 General MIDI bank; on a native install, upload one or pick one from **Download Known Soundfonts** under gear → **Renderers → Soundfonts** before MIDI plays. gear → **Renderers → MIDI synths** can play MIDI files on an OPL3 or OPN2 FM chip or a Roland MT-32 instead. |
-| **Game MIDI** (`.xmi`, DMX `.mus`, `.hmi`, `.hmp`, `.gmf`, `.klm`) | DOS games' sound libraries: Miles AIL (XMIDI), DMX (*Doom*), HMI SOS (*Descent*), Creative | The music of a generation of DOS games, written for an AdLib / Sound Blaster FM chip or a Roland MT-32 | Rendered by `midirender` on an emulated OPL3 (Nuked OPL3) with the instrument bank of the game's sound library — AIL's for XMIDI, HMI's for HMI / HMP, DMXOPL3 (a free remake of Doom's instruments; the original bank isn't included) for MUS — or, under gear → **Renderers → MIDI synths**, on OPN2 FM or an MT-32. The MT-32 plays with your own ROMs only (see *Supported formats*, MT-32 ROMs). Of an XMIDI file with several songs, the first plays. |
+| **Game MIDI** (`.xmi`, DMX `.mus`, `.hmi`, `.hmp`, `.gmf` — or `.mus`, as *Simon the Sorcerer* names its GMF songs —, `.klm`) | DOS games' sound libraries: Miles AIL (XMIDI), DMX (*Doom*), HMI SOS (*Descent*), Adventure Soft's GMF | The music of a generation of DOS games, written for an AdLib / Sound Blaster FM chip or a Roland MT-32 | Rendered by `midirender` on an emulated OPL3 (Nuked OPL3) with the instrument bank of the game's sound library — AIL's for XMIDI, HMI's for HMI / HMP, DMXOPL3 (a free remake of Doom's instruments; the original bank isn't included) for MUS — or, under gear → **Renderers → MIDI synths**, on OPN2 FM or an MT-32. The MT-32 plays with your own ROMs only (see *Supported formats*, MT-32 ROMs). An XMIDI file with several songs lists each song that plays a note as a tune of its own (a song without one, such as a game's silent first song, is left out). |
 | **FLAC / ALAC / WavPack** (`.flac`, `.m4a`, `.wv`) | 2001+ | Lossless everyday listening. FLAC plays directly in the browser; ALAC plays directly in Safari and is converted on the fly elsewhere; WavPack is converted on the fly. |
 | **WAV / AIFF** (`.wav`, `.aiff`, `.aif`) | 1988–1991 | Uncompressed PCM. WAV plays directly; AIFF is converted on the fly. |
 | **Amiga IFF samples** (`.8svx`, `.16sv`) | Electronic Arts' IFF, 1985 | 8-bit (also Fibonacci-delta packed) and 16-bit Amiga samples, mono or stereo; converted on the fly. Their name, author and annotation texts become the title, artist and comment. |
@@ -249,7 +249,7 @@ library once the tune has been rendered.
 |---|---|
 | **SID** | The tune's HVSC Songlengths entry; otherwise gear → **System → Settings → SID duration** (180 s by default; 5–1800 s). Changing it doesn't change SIDs already in the library: they keep the length they were scanned with. **SID tunes: fade-out** (gear → **Renderers → Amiga, stereo & endings**) fades out the last seconds of that length; the length stays the same. |
 | **Tracker modules** (libopenmpt) | The length libopenmpt reports when the file is scanned, with a 0.1 s fade; each subsong of a module with several is a tune of its own, with its own length. A one-subsong module whose last section repeats unchanged 8 or more times in a row (a loop count of 63 in a Face The Music module) ends where that section first repeats, with a short fade. **Tracker modules: play the song** plays a one-subsong module (or a picked subsong) twice, three, four or eight times — the repeats start where the song jumps back to — and **Tracker modules: fade-out** sets its fade (gear → **Renderers → Amiga, stereo & endings**); the library shows the new length after the next play. |
-| **Amiga player formats** (UADE) | Until the player reports the song end, or uade's limit of about 8½ minutes. An AHX tune stops at the song end the HivelyTracker replayer measures, where that replayer is available; a Delta Music 2 song plays until all four voices have started over; a Musicline tune mlrender plays runs to its end, or until it loops and fades out, or until it falls silent, at most 10 minutes. |
+| **Amiga player formats** (UADE) | Until the player reports the song end, or uade's limit of about 8½ minutes. An AHX tune stops at the song end the HivelyTracker replayer measures, where that replayer is available; a Delta Music 2 song or a Delta Packer module plays until all four voices have started over; a Musicline tune mlrender plays runs to its end, or until it loops and fades out, or until it falls silent, at most 10 minutes. |
 | **HivelyTracker** | To the song end, at most 10 minutes. |
 | **SNDH** | The length the file states (`FRMS` / `TIME`); 3 minutes when it states none. |
 | **YM** | Its frame count — from the header of a YM5 / YM6 file, from the size of a YM2 / YM3 one. MIX and YMT files play without a length shown in lists; YM4 files are marked **corrupt**. |
@@ -266,6 +266,7 @@ library once the tune has been rendered.
 | **libxmp modules and converted packed modules** (xmprender) | The module's first sequence to its end, measured when the file is scanned; a module longer than 30 minutes is cut there with an 8 s fade. |
 | **C64 Sidplayer** (sidplayfp) | To the song's end (it stops after 3 s of silence), at most 30 minutes; the library shows the length after the first play. |
 | **Sawteeth** (sawteethrender) | To the song's end, measured when the file is scanned; a song longer than 30 minutes is cut there with an 8 s fade. |
+| **SoundMon 1.0** (soundmonrender) | To the song's end — the first time it reaches a position it has played before — measured when the file is scanned; a module longer than 30 minutes is cut there with an 8 s fade. Positions the song never reaches are tunes of their own. |
 | **SunVox** (sunvoxrender) | The project's length, measured when the file is scanned; a project longer than 30 minutes is cut there with an 8 s fade. |
 | **MGSDRV** (kssrender) | Until the song has looped twice or stopped (or fallen silent for 3 s), then an 8 s fade — measured when the file is scanned; cut at the **SID duration** setting with an 8 s fade. After a change of that setting, the next play renders the song again and the library shows its new length. |
 | **AdLib / OPL** | To the song end; lists show 3:00 until the tune has been rendered. |
@@ -355,7 +356,8 @@ Tracker modules played by libopenmpt get a VU meter per channel (up to 32)
 and a pattern view in Track Info, from the first play. The packed Amiga modules
 SoniqBoom converts and Sawteeth songs get a VU meter per channel too (no
 pattern view). Amiga tunes played by UADE, AHX included,
-get per-voice meters when they are up to 7 minutes long (gear → **Renderers →
+get per-voice meters when they are up to 7 minutes long, and SoundMon 1.0
+modules (soundmonrender) at any length (gear → **Renderers →
 Playback preparation → Per-voice VU meters for Amiga modules**, on by
 default), and a C64 SID up to 10 minutes long gets a three-voice meter. Other
 formats show a spectrum.
@@ -369,8 +371,9 @@ measures where an AHX tune ends) and ST-Sound (`ym2wav`, for YM). The Docker
 image ships both ready to run; a native install compiles them on first play,
 which needs a C compiler (`cc`, `clang` or `gcc`) for HivelyTracker and a C++
 compiler (`c++`, `clang++` or `g++`) for ST-Sound. A Docker image built with
-`--build-arg SLIM=1` leaves out UADE and sc68, so AHX, the Amiga exotics and
-`.sc68` files don't play there; `install.sh --slim` leaves out ZXTune, so the
+`--build-arg SLIM=1` leaves out UADE and sc68, so AHX, the Amiga exotics
+(SoundMon 1.0 modules too: UADE's player names find them) and `.sc68` files
+don't play there; `install.sh --slim` leaves out ZXTune, so the
 PSF family (other than the Dreamcast rips dsfrender plays), S98 and
 Farbrausch V2 files, the ZX Spectrum tracker modules, MED 2–4 modules and VGM
 files that use other chips don't play.
@@ -378,7 +381,8 @@ files that use other chips don't play.
 To use a player that isn't on the `PATH`, enter its absolute path under gear
 → **Renderers → Renderer binaries** (`uade123`, `gme`, `adplay`, `psgplay`,
 `sc68`, `zxtune123`, `kssrender`, `dsfrender`, `milkyrender`, `mlrender`, `mdxrender`,
-`gt2reloc`, `sunvoxrender`, `furnace`, `xmprender`, `sawteethrender`, `midirender`);
+`gt2reloc`, `sunvoxrender`, `furnace`, `xmprender`, `sawteethrender`, `soundmonrender`,
+`midirender`);
 **Save paths** applies them at once. The `sidplayfp`, `fluidsynth` and
 `openmpt123` paths are set in SoniqBoom.conf (`sidplayfp_path`,
 `fluidsynth_path` and `openmpt123_path` in its `renderers` section). When ffmpeg is missing, or the ffmpeg in use lacks the DSD

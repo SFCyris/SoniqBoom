@@ -7,7 +7,8 @@ played by AdPlug's player through the Nuked OPL3 core that libadplug carries
 SoniqBoom's AdLib renderer.
 
 ```
-oplvoices [-s N] [-r RATE] [-m MASK] [-t MAXSECS] [-w OUT.wav] [-v OUT.vu] [-c OUT.raw] FILE
+oplvoices [-s N] [-r RATE] [-m MASK] [-t MAXSECS] [-w OUT.wav] [-v OUT.vu] [-c OUT.raw]
+          [-n OUT.txt] FILE
 oplvoices --serve [-s N] [-r RATE] -t SECS [--every=S] [--align=N] [--nice=N] FILE
 oplvoices --version
 ```
@@ -28,6 +29,16 @@ The results (`channels=` with `-v`, `frames=`, `seconds=`) are printed to
 standard output, or to standard error when the audio goes there.  Exit status
 0 on success, 1 when AdPlug can't read FILE or an output can't be written, 2
 on usage.
+
+- `-n OUT.txt` (1.2) — write every register the tune's player writes to the
+  chip: a first line `opl <rate>`, then `<frame> <register> <value>` per write
+  (register and value in hex; the frame is the output frame, at RATE, the
+  write is made at; a register of the second OPL3 set or the second chip is
+  0x100 + its number), and a last `end <frames>`.  It may be the only output.
+  SoniqBoom's Logic Pro export reads a tune's notes and instruments from it
+  (`soniqboom/core/daw/oplnotes.py`) — whatever the tune's format — and
+  records each instrument alone by playing a register file of its own (a
+  DOSBox OPL capture) with `-w`.
 
 ## Mixes from any point: `--serve`
 

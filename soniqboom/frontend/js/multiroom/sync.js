@@ -34,8 +34,16 @@ const POST_SEEK_COOLDOWN   = 1500;    // ms — skip further seeks right after o
 const HARD_SEEK_CONSECUTIVE = 2;      // consecutive out-of-band samples before seek
 const DRIFT_EWMA_ALPHA     = 0.2;     // smoothing factor (more inertia = less jumpy)
 const DRIFT_OUTLIER_MS     = 600;     // raw samples this far from EWMA are discarded
+const DRIFT_OUTLIER_RESEED = 3;       // ...unless this many in a row agree: a real step (a stall)
 const DRIFT_CAL_SAMPLES    = 3;       // first N samples after grace set the baseline
 const DRIFT_CAL_MAX_MS     = 1000;    // reject implausible baselines (real desync, not offset)
+// The server closes a socket with this code when a newer connection took its
+// client id: another tab sharing the id (a duplicated tab copies
+// sessionStorage), so this tab takes a fresh id before it reconnects.
+const CLOSE_REPLACED       = 4409;
+const CLIENT_ID_KEY        = 'sb_mr_client_id';
+const ID_CHANNEL           = 'sb_mr_client_ids';  // tabs ask each other about a copied id
+const ID_PROBE_MS          = 150;
 
 // iPadOS ≥ 13 masquerades as MacIntel — detect via touch points.
 const IS_MOBILE = /iPad|iPhone|iPod|Android/i.test(navigator.userAgent)
@@ -82,20 +90,33 @@ function newClientId() {
   return `c-${Math.random().toString(36).slice(2, 10)}-${Date.now()}`;
 }
 
-// Persist the clientId across reloads so reconnects rejoin under the
-// same identity — without this, every F5 leaks a ghost slave into the
-// room (Perf #2 flagged this for the 3-room load).
+// Keep the clientId across reloads so reconnects rejoin under the same
+// identity — without this, every F5 leaks a ghost slave into the room (Perf #2
+// flagged this for the 3-room load).  Per TAB (sessionStorage): two tabs are
+// two devices of the room; a shared id made each one's hello take the other's
+// slot.  An id older builds kept in localStorage moves to the first tab once.
 function persistentClientId() {
   try {
-    let id = localStorage.getItem('sb_mr_client_id');
+    let id = sessionStorage.getItem(CLIENT_ID_KEY);
     if (!id) {
-      id = newClientId();
-      localStorage.setItem('sb_mr_client_id', id);
+      let legacy = null;
+      try {
+        legacy = localStorage.getItem(CLIENT_ID_KEY);
+        if (legacy) localStorage.removeItem(CLIENT_ID_KEY);
+      } catch { /* ignore */ }
+      id = legacy || newClientId();
+      sessionStorage.setItem(CLIENT_ID_KEY, id);
     }
     return id;
   } catch {
     return newClientId();
   }
+}
+
+function renewClientId() {
+  const id = newClientId();
+  try { sessionStorage.setItem(CLIENT_ID_KEY, id); } catch { /* ignore */ }
+  return id;
 }
 
 function nowMs() { return Date.now(); }
@@ -124,6 +145,7 @@ class SyncEngine extends EventTarget {
 
     // Slave-only drift state
     this._ewmaDrift       = null;   // null means "no sample yet"
+    this._outlierRun      = [];     // consecutive rejected samples (re-seed on agreement)
     this._hardSeekStreak  = 0;
     this._graceUntil      = 0;      // skip drift eval while Date.now() < this
     this._cooldownUntil   = 0;      // skip further seeks while Date.now() < this
@@ -144,8 +166,34 @@ class SyncEngine extends EventTarget {
     // that would otherwise re-fetch last_state and restart the paused track.
     this._intentionalClose = false;
 
+    // A welcome came on this connect(): the next one is a rejoin.
+    this._hadWelcome = false;
+    this._idProbe = this._probeDuplicateId();
+
     // Expose live state for the console
     window.__mrDebug = this;
+  }
+
+  // A duplicated tab copies sessionStorage, and with it this tab's id.  Ask
+  // the other tabs once, at load, whether one of them already uses it; if so
+  // take a fresh one.  (The server hands a hello with a live member's id that
+  // member's slot — its master role too — which is right for a reconnect, not
+  // for a copy.)
+  _probeDuplicateId() {
+    let bc;
+    try { bc = new BroadcastChannel(ID_CHANNEL); } catch { return Promise.resolve(); }
+    let probing = true, taken = false;
+    bc.onmessage = (ev) => {
+      const m = (ev && ev.data) || {};
+      if (probing) { if (m.taken && m.taken === this.clientId) taken = true; }
+      else if (m.q && m.q === this.clientId) bc.postMessage({ taken: m.q });
+    };
+    try { bc.postMessage({ q: this.clientId }); } catch { return Promise.resolve(); }
+    return new Promise((resolve) => setTimeout(() => {
+      probing = false;
+      if (taken) this.clientId = renewClientId();
+      resolve();
+    }, ID_PROBE_MS));
   }
 
   async connect({ roomId, roomName, role, label }) {
@@ -157,6 +205,7 @@ class SyncEngine extends EventTarget {
 
     const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
     this._wsUrl = `${proto}//${location.host}/api/multiroom/ws`;
+    await this._idProbe;              // settled long before a click, normally
     await this._openSocket();
   }
 
@@ -175,6 +224,10 @@ class SyncEngine extends EventTarget {
           room_name:   this.roomName,
           role_wanted: this.role,
           label:       this.label,
+          // This build keeps its id per tab and takes a fresh one on a 4409
+          // close, so the server may hand it a live member's slot (its own
+          // older socket's).  Older builds share an id between tabs.
+          id_per_tab:  true,
         }));
         this._startPings();
         resolve();
@@ -182,8 +235,15 @@ class SyncEngine extends EventTarget {
 
       ws.addEventListener('message', (ev) => this._onMessage(ev));
 
-      ws.addEventListener('close', () => {
+      ws.addEventListener('close', (ev) => {
+        // A socket this engine already replaced with a newer one must not tear
+        // the live one down or reconnect (the server closes the older of two
+        // sockets that share an id: reconnecting it would close the newer).
+        if (this.ws && this.ws !== ws) return;
         this._stopPings();
+        if (ev && ev.code === CLOSE_REPLACED && !this._intentionalClose) {
+          this.clientId = renewClientId();
+        }
         this.dispatchEvent(new CustomEvent('disconnected'));
         if (!this._intentionalClose) this._scheduleReconnect();
       });
@@ -220,6 +280,7 @@ class SyncEngine extends EventTarget {
     this.ws = null;
     // Reset drift-correction state so a later rejoin doesn't inherit stale values.
     this._ewmaDrift          = null;
+    this._outlierRun         = [];
     this._hardSeekStreak     = 0;
     this._graceUntil         = 0;
     this._cooldownUntil      = 0;
@@ -228,6 +289,7 @@ class SyncEngine extends EventTarget {
     this._calibrationSamples = [];
     this.masterId            = null;
     this.clients             = [];
+    this._hadWelcome         = false;
     try { if (Player.audio.playbackRate !== 1) Player.audio.playbackRate = 1; } catch { /* ignore */ }
   }
 
@@ -297,6 +359,8 @@ class SyncEngine extends EventTarget {
     if (t === 'pong') { this._handlePong(msg); return; }
 
     if (t === 'welcome') {
+      const rejoined = this._hadWelcome;
+      this._hadWelcome = true;
       this.role      = msg.your_role;
       this.clientId  = msg.client_id || this.clientId;
       this.roomId    = msg.room_id;
@@ -309,6 +373,9 @@ class SyncEngine extends EventTarget {
         // Apply it after a short delay so the UI can render first.
         setTimeout(() => this._applyInitialState(msg.last_state), 50);
       }
+      // Back as master of a room that had lost its master (this device's link
+      // dropped, or the room dropped it for a stalled send) and paused.
+      if (rejoined && this.role === 'master' && msg.master_was_vacant) this._resumeRoom();
       return;
     }
 
@@ -478,6 +545,17 @@ class SyncEngine extends EventTarget {
     }, Math.max(0, delay));
   }
 
+  /** Restart the room's members where this (still playing) master is now. */
+  _resumeRoom() {
+    if (Player.stationMode || !Player.currentTrackId || Player.audio.paused) return;
+    const startEpoch = Date.now() + BARRIER_MARGIN_FALLBACK;
+    this._send({ type: 'play_at',
+                 serverEpochMs:   startEpoch,
+                 // where this device will be at the start instant
+                 positionAtStart: (Player.audio.currentTime || 0) + BARRIER_MARGIN_FALLBACK / 1000 });
+    this._emitStateUpdate();
+  }
+
   masterPlayPause() {
     if (this.role !== 'master') return;
     if (Player.audio.paused) {
@@ -624,6 +702,7 @@ class SyncEngine extends EventTarget {
       this._graceUntil        = Date.now() + POST_BARRIER_GRACE;
       this._cooldownUntil     = 0;
       this._ewmaDrift         = null;
+      this._outlierRun        = [];
       this._hardSeekStreak    = 0;
       this._driftBaseline     = null;
       this._calibrationSamples = [];
@@ -644,6 +723,7 @@ class SyncEngine extends EventTarget {
       // may no longer apply, so recalibrate.
       this._graceUntil         = Date.now() + POST_BARRIER_GRACE;
       this._ewmaDrift          = null;
+      this._outlierRun         = [];
       this._hardSeekStreak     = 0;
       this._driftBaseline      = null;
       this._calibrationSamples = [];
@@ -700,6 +780,7 @@ class SyncEngine extends EventTarget {
         this._graceUntil         = Date.now() + POST_BARRIER_GRACE;
         this._cooldownUntil      = 0;
         this._ewmaDrift          = null;
+        this._outlierRun         = [];
         this._hardSeekStreak     = 0;
         this._driftBaseline      = null;
         this._calibrationSamples = [];
@@ -745,12 +826,22 @@ class SyncEngine extends EventTarget {
       this.lastDrift = raw;
       this.dispatchEvent(new CustomEvent('drift', { detail: { driftMs: raw, calibrating: true } }));
       if (this._calibrationSamples.length >= DRIFT_CAL_SAMPLES) {
-        const mean = this._calibrationSamples.reduce((a, b) => a + b, 0)
-                     / this._calibrationSamples.length;
-        // Ignore implausibly large baselines — that's genuine desync we
-        // should correct, not a platform offset.
-        this._driftBaseline = Math.abs(mean) <= DRIFT_CAL_MAX_MS ? mean : 0;
-        this._ewmaDrift = 0;  // seed EWMA at the new zero-point
+        // The median, not the mean: one spike among the samples must neither
+        // become the baseline nor pass for desync.
+        const sorted = [...this._calibrationSamples].sort((a, b) => a - b);
+        const mid = sorted.length >> 1;
+        const centre = sorted.length % 2 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
+        if (Math.abs(centre) <= DRIFT_CAL_MAX_MS) {
+          this._driftBaseline = centre;
+          this._ewmaDrift = 0;      // seed EWMA at the new zero-point
+        } else {
+          // An implausibly large baseline is genuine desync to correct, not a
+          // platform offset: no baseline, and the EWMA starts AT that desync
+          // (seeding 0 made every later sample an outlier — never corrected).
+          this._driftBaseline = 0;
+          this._ewmaDrift = centre;
+        }
+        this._outlierRun = [];
       }
       return;
     }
@@ -760,13 +851,25 @@ class SyncEngine extends EventTarget {
     // EWMA-smooth to dampen noisy per-sample spikes from Wi-Fi / scheduler jitter.
     // Reject single-sample spikes more than DRIFT_OUTLIER_MS away from the
     // running estimate — they're almost always a GC pause or packet burst,
-    // not a real position change.
+    // not a real position change.  But DRIFT_OUTLIER_RESEED rejects in a row,
+    // each within DRIFT_OUTLIER_MS of the one before, are a real step (a stall
+    // left this device behind) or a runaway, so the EWMA jumps to it.
     if (this._ewmaDrift === null) {
       this._ewmaDrift = adjusted;
+      this._outlierRun = [];
     } else if (Math.abs(adjusted - this._ewmaDrift) <= DRIFT_OUTLIER_MS) {
       this._ewmaDrift = DRIFT_EWMA_ALPHA * adjusted + (1 - DRIFT_EWMA_ALPHA) * this._ewmaDrift;
+      this._outlierRun = [];
+    } else {
+      // Drop the sample (the EWMA keeps its value) unless the run agrees.
+      const run = this._outlierRun;
+      if (run.length && Math.abs(adjusted - run[run.length - 1]) > DRIFT_OUTLIER_MS) run.length = 0;
+      run.push(adjusted);
+      if (run.length >= DRIFT_OUTLIER_RESEED) {
+        this._ewmaDrift = adjusted;
+        this._outlierRun = [];
+      }
     }
-    // else: drop the sample; EWMA retains previous value.
 
     const driftMs = this._ewmaDrift;
     const abs     = Math.abs(driftMs);
@@ -823,7 +926,13 @@ class SyncEngine extends EventTarget {
   _hardSeek(expectedPos) {
     try { Player.audio.currentTime = expectedPos; } catch { /* ignore */ }
     this._resetRate();
+    // Trust the seek (0), not the next single sample — the first reading after
+    // a seek is the noisiest (the pipeline re-primes), and a spike there must
+    // not trigger a second seek.  A seek that missed is still caught: its
+    // remainder, if beyond DRIFT_OUTLIER_MS, re-seeds the EWMA after
+    // DRIFT_OUTLIER_RESEED agreeing samples (about the POST_SEEK_COOLDOWN).
     this._ewmaDrift      = 0;
+    this._outlierRun     = [];
     this._hardSeekStreak = 0;
     this._cooldownUntil  = Date.now() + POST_SEEK_COOLDOWN;
   }

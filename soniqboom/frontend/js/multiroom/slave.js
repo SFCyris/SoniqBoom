@@ -8,14 +8,12 @@
 import { Player } from '../player.js';
 import { Sync } from './sync.js';
 import { artPlaceholderEmoji, staticArtUrl } from '../utils.js';
+import { esc as _esc, fmtDur } from '../utils.js';
 
 const $ = (id) => document.getElementById(id);
 
 function fmt(sec) {
-  if (!isFinite(sec) || sec < 0) return '0:00';
-  const m = Math.floor(sec / 60);
-  const s = Math.floor(sec % 60).toString().padStart(2, '0');
-  return `${m}:${s}`;
+  return fmtDur(sec, { empty: '0:00' });
 }
 
 let _progressTimer = null;
@@ -148,11 +146,6 @@ function _tickLocalProgress() {
   $('mr-slave-progress-fill').style.width = `${pct}%`;
 }
 
-function _esc(s) {
-  return String(s ?? '').replace(/[&<>"']/g, c => ({
-    '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'
-  }[c]));
-}
 
 // Station now-playing → slave card.  A station reaches the slave via
 // play_station (not the state-sync path that drives _onState), and its live

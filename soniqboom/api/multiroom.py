@@ -15,6 +15,7 @@ from urllib.parse import quote
 from fastapi import APIRouter, HTTPException, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel
 
+from soniqboom.core import access as _access
 from soniqboom.core import radiodir
 
 log = logging.getLogger("soniqboom.multiroom")
@@ -37,6 +38,9 @@ class Client:
     label: str
     role: str = "slave"        # "master" | "slave"
     last_ping_ts: int = 0
+    # The account behind the socket (None before the first user exists): a
+    # hello may take over a live connection's id only for the same account.
+    user_id: str | None = None
 
 
 @dataclass
@@ -47,6 +51,10 @@ class Room:
     master_id: str | None = None
     last_state: dict[str, Any] | None = None   # most recent state_update from master
     current_track: dict[str, Any] | None = None  # last broadcast track (for landing preview)
+    # The id of the track the room plays now (``prepare`` / ``state`` /
+    # the jukebox / a station): what each member's library access is
+    # checked against (``_member_view``).
+    current_tid: str | None = None
     # Serialises the master-promotion check so two clients sending
     # ``take_master`` concurrently can't both win.
     master_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
@@ -55,40 +63,188 @@ class Room:
 _rooms: dict[str, Room] = {}
 _rooms_lock = asyncio.Lock()
 
+# A member's send gets this long before the member is dropped.
+_SEND_TIMEOUT_S = 2.0
+# Close codes the client reads: its id went to a newer connection (another tab
+# that shares the id: the client takes a fresh one), or its sends stalled (the
+# client just reconnects).
+CLOSE_REPLACED = 4409
+CLOSE_TOO_SLOW = 4408
+# Socket closes run off the caller (a close waits for the peer's reply, up to
+# the server's close timeout on a dead link); strong refs until they finish.
+_close_tasks: set = set()
+
 
 # ── Internal helpers ─────────────────────────────────────────────────────────
+
+def _close_soon(ws: WebSocket, code: int) -> None:
+    """Close ``ws`` in the background, quietly (it may be closed already)."""
+    async def _close():
+        try:
+            await ws.close(code=code)
+        except Exception:
+            pass
+    task = asyncio.ensure_future(_close())
+    _close_tasks.add(task)
+    task.add_done_callback(_close_tasks.discard)
+
+
+def _detach(room: Room, client: Client) -> bool | None:
+    """Take ``client`` out of ``room`` if it still holds its slot (a newer
+    connection with the same id may have taken it).  Vacates the master and
+    drops an emptied room.  Returns None when ``client`` held no slot, else
+    whether the master was vacated."""
+    if room.clients.get(client.client_id) is not client:
+        return None
+    room.clients.pop(client.client_id, None)
+    is_jukebox = room.room_id == JUKEBOX_ROOM_ID
+    # A real client is never the jukebox room's master (it always joins as a
+    # slave), so this is already False there; the guard keeps a departing sink
+    # from ever nulling the phantom master or wiping the queue's last_state.
+    vacated = not is_jukebox and room.master_id == client.client_id
+    if vacated:
+        room.master_id = None
+        room.last_state = None
+    if not room.clients and not is_jukebox and _rooms.get(room.room_id) is room:
+        # GC empty room, but never the reserved jukebox room: the bridge keeps
+        # it alive across the server lifetime (0 clients is normal) so its
+        # last_state survives for the next sink that joins.
+        _rooms.pop(room.room_id, None)
+        log.info("Room removed (empty): %s", room.room_id)
+    return vacated
+
+
+async def _announce_departure(room: Room, vacated: bool) -> None:
+    """Tell the rest of a (still live) room that members left."""
+    if _rooms.get(room.room_id) is not room:
+        return
+    if vacated:
+        await _broadcast(room.room_id, {
+            "type": "master_changed", "ts": _now_ms(),
+            "master_id": None,
+        })
+        await _broadcast(room.room_id, {
+            "type": "pause", "ts": _now_ms(),
+            "serverEpochMs": _now_ms(),
+        })
+    await _send_roster(room)
+
+
+# ── Library access (core/access.py) ─────────────────────────────────────────
+# A member whose account doesn't see the track the room plays gets neither
+# the track nor its playback: its ``prepare`` turns into a pause plus a
+# TRACK_NOT_AVAILABLE notice, and the ``state`` / ``play_at`` / ``seek``
+# frames of that track don't reach it.  Stations play for everyone.
+
+TRACK_NOT_AVAILABLE = "TRACK_NOT_AVAILABLE"
+_TRACK_FRAMES = ("prepare", "state")             # name the track themselves
+_PLAYBACK_FRAMES = ("play_at", "seek")           # act on the room's track
+
+
+def _track_visible(acc, tid) -> bool:
+    if acc is None or not tid:
+        return True
+    tid = str(tid)
+    if tid.startswith("station:"):
+        return True
+    base = tid.rsplit("~", 1)[0] if "~" in tid else tid   # (a tune of a file)
+    return acc.allows_id(base)
+
+
+def _member_access(user_id: "str | None", cache: dict):
+    """The library access of member account ``user_id`` (live — an admin's
+    change applies to the next frame); None: sees everything (no account:
+    a server without accounts yet — or no user store in this process at all,
+    where nobody signs in).  An account that can't be looked up (gone, or
+    the user store failing) sees nothing — fail closed."""
+    if not user_id:
+        return None
+    if user_id in cache:
+        return cache[user_id]
+    from soniqboom.core import users as _users
+    if _users._instance is None:
+        return None
+    try:
+        user = _users.get_user_store().get(user_id)
+    except Exception:                                   # noqa: BLE001
+        user = None
+    acc = _access.for_user(user) if user is not None else _access.nothing()
+    cache[user_id] = acc
+    return acc
+
+
+def _member_view(room: "Room", data: dict, acc) -> "list[dict]":
+    """The frames member access ``acc`` gets for room frame ``data``."""
+    if acc is None:
+        return [data]
+    mtype = data.get("type")
+    if mtype in _TRACK_FRAMES:
+        if _track_visible(acc, data.get("trackId")):
+            return [data]
+        if mtype == "state":
+            return []
+        return [{"type": "pause", "ts": data.get("ts") or _now_ms(),
+                 "serverEpochMs": _now_ms()},
+                {"type": "error", "ts": _now_ms(), "code": TRACK_NOT_AVAILABLE,
+                 "message": "The room plays a track your account can't play."}]
+    if mtype in _PLAYBACK_FRAMES and not _track_visible(acc, room.current_tid):
+        return []
+    return [data]
+
+
+def _state_for(room: "Room", acc):
+    """``room.last_state`` as member access ``acc`` may see it."""
+    st = room.last_state
+    if st and not _track_visible(acc, st.get("trackId")):
+        return None
+    return st
+
 
 async def _broadcast(room_id: str, data: dict, exclude: str | None = None) -> None:
     """Send `data` to every client in `room_id` except optionally one.
 
     Parallel fan-out with per-client timeout — a single back-pressured
     multiroom slave used to stall every other listener (and master) on
-    every state_update / play_at tick.
+    every state_update / play_at tick.  A member whose send fails or times
+    out leaves the room as if it had disconnected: its socket is closed (so
+    the client reconnects), the master is vacated if it was the master, and
+    the rest of the room gets the new roster.
     """
     room = _rooms.get(room_id)
     if not room:
         return
     targets = [
-        (cid, client) for cid, client in list(room.clients.items())
+        client for cid, client in list(room.clients.items())
         if not (exclude and cid == exclude)
     ]
     if not targets:
         return
 
-    async def _send(cid, client):
+    accs: dict = {}
+
+    async def _send(client):
         try:
-            await asyncio.wait_for(client.ws.send_json(data), timeout=2.0)
+            for frame in _member_view(room, data, _member_access(client.user_id, accs)):
+                await asyncio.wait_for(client.ws.send_json(frame), timeout=_SEND_TIMEOUT_S)
             return None
         except Exception:
-            return cid
+            return client
 
     results = await asyncio.gather(
-        *(_send(cid, client) for cid, client in targets),
+        *(_send(client) for client in targets),
         return_exceptions=True,
     )
+    dropped, vacated = False, False
     for r in results:
-        if r is not None and not isinstance(r, BaseException):
-            room.clients.pop(r, None)
+        if isinstance(r, Client):
+            v = _detach(room, r)
+            if v is None:
+                continue          # already gone, or replaced by a reconnect
+            dropped, vacated = True, vacated or v
+            log.info("multiroom: dropping %s from %s (send failed)", r.client_id, room_id)
+            _close_soon(r.ws, CLOSE_TOO_SLOW)
+    if dropped:
+        await _announce_departure(room, vacated)
 
 
 async def notify_station_meta(payload: dict) -> None:
@@ -115,6 +271,8 @@ def _roster_payload(room: Room) -> list[dict]:
 
 
 async def _send_roster(room: Room) -> None:
+    if _rooms.get(room.room_id) is not room:
+        return                    # removed (and maybe re-created) meanwhile
     await _broadcast(room.room_id, {
         "type": "roster",
         "ts": _now_ms(),
@@ -199,6 +357,7 @@ async def notify_jukebox_room() -> None:
                 "serverMonoMs": _mono_ms(),
             }
             room.current_track = track
+            room.current_tid = tid
 
             # Decide, then COMMIT the baseline BEFORE broadcasting — so a
             # mid-broadcast error can't leave the change-detector stale (the lock
@@ -254,21 +413,23 @@ async def notify_jukebox_room() -> None:
 async def list_rooms():
     """Snapshot of all active rooms (for the landing page)."""
     out = []
+    acc = _access.current()             # (a track the account can't see: not named)
     for r in _rooms.values():
         # The reserved jukebox room is a phantom-mastered audio sink for the
         # Subsonic jukebox bridge — it must never appear as a user-joinable room
         # in the landing-page list.
         if r.room_id == JUKEBOX_ROOM_ID:
             continue
+        ct = r.current_track if _track_visible(acc, r.current_tid) else None
         out.append({
             "room_id":       r.room_id,
             "room_name":     r.room_name,
             "client_count":  len(r.clients),
             "has_master":    r.master_id is not None,
             "current_track": (
-                {"title": r.current_track.get("title"),
-                 "artist": r.current_track.get("artist")}
-                if r.current_track else None
+                {"title": ct.get("title"),
+                 "artist": ct.get("artist")}
+                if ct else None
             ),
         })
     return out
@@ -287,7 +448,7 @@ async def room_state(room_id: str):
         "room_name": r.room_name,
         "master_id": r.master_id,
         "clients":   _roster_payload(r),
-        "last_state": r.last_state,
+        "last_state": _state_for(r, _access.current()),
     }
 
 
@@ -330,6 +491,7 @@ async def play_station(room_id: str, body: PlayStationBody):
         "url":        url,
     }
     room.current_track = track
+    room.current_tid = track["id"]
     # Broadcast a live-stream directive to EVERY member (master + slaves): load
     # the URL and play now, bypassing the seekable-position sync path.
     await _broadcast(room_id, {
@@ -422,7 +584,8 @@ async def multiroom_ws(ws: WebSocket):
     # account and its standing as this session lookup sees them, taken now
     # because the accept below yields.
     _user = _resolve_ws_user(ws)
-    _registered_user_id: str | None = _user.id if _user is not None else None
+    _account_id: str | None = _user.id if _user is not None else None
+    _registered_user_id: str | None = _account_id
     _standing = None
     if _user is not None:
         try:
@@ -483,6 +646,8 @@ async def multiroom_ws(ws: WebSocket):
                 role_wanted = msg.get("role_wanted", "slave")
                 label       = (msg.get("label") or "Device").strip()[:64]
 
+                replaced: Client | None = None
+                took_free_master = False
                 async with _rooms_lock:
                     room = _rooms.get(room_id)
                     if room is None:
@@ -490,7 +655,18 @@ async def multiroom_ws(ws: WebSocket):
                         _rooms[room_id] = room
                         log.info("Room created: %s (%s)", room_id, room_name)
 
-                    client = Client(client_id=client_id, ws=ws, label=label)
+                    old = room.clients.get(client_id)
+                    if old is not None and (old.user_id != _account_id
+                                            or not msg.get("id_per_tab")):
+                        # Never take a live member's slot for another account
+                        # (an id read off the roster, say), nor for a build
+                        # that shares one id between its tabs (two such tabs
+                        # would take each other's slot on every reconnect):
+                        # this socket joins under a fresh id instead (the
+                        # welcome carries it, and the client keeps it).
+                        client_id, old = str(uuid.uuid4()), None
+                    client = Client(client_id=client_id, ws=ws, label=label,
+                                    user_id=_account_id)
 
                     if room_id == JUKEBOX_ROOM_ID:
                         # Reserved jukebox room: the Subsonic jukebox is the
@@ -500,13 +676,25 @@ async def multiroom_ws(ws: WebSocket):
                         # so it can never hijack or, on leaving, vacate the room.
                         room.master_id = JUKEBOX_MASTER_ID
                         client.role = "slave"
+                    elif old is not None and room.master_id == client_id:
+                        # A reconnect (or a second tab sharing the id) while
+                        # the old socket is still open: the new connection
+                        # takes the old one's place, so a master stays master.
+                        client.role = "master"
                     elif role_wanted == "master" and room.master_id is None:
                         client.role = "master"
                         room.master_id = client_id
+                        took_free_master = True
                     else:
                         client.role = "slave"
 
                     room.clients[client_id] = client
+                    replaced = old
+                if replaced is not None:
+                    # The old socket's handler sees it lost its slot and ends
+                    # without vacating anything; the client behind it (if
+                    # any is left) reads the close code.
+                    _close_soon(replaced.ws, CLOSE_REPLACED)
 
                 # Snapshot reply to this client
                 await ws.send_json({
@@ -517,13 +705,31 @@ async def multiroom_ws(ws: WebSocket):
                     "room_name":   room.room_name,
                     "master_id":   room.master_id,
                     "clients":     _roster_payload(room),
-                    "last_state":  room.last_state,
+                    "last_state":  _state_for(room, _access.for_user(_user)),
+                    # The room had no master and this socket became it: a
+                    # master that rejoins restarts the members it left paused.
+                    "master_was_vacant": took_free_master,
                 })
+                if (took_free_master and len(room.clients) > 1
+                        and _rooms.get(room.room_id) is room):
+                    # A master back in a room it left (its link dropped, or the
+                    # room dropped it for a stalled send): the members still
+                    # show "master left", so tell them it is back.
+                    await _broadcast(room.room_id, {
+                        "type": "master_changed", "ts": _now_ms(),
+                        "master_id": room.master_id,
+                    }, exclude=client.client_id)
                 # Tell the rest of the room who joined
                 await _send_roster(room)
                 continue
 
             # ── Subsequent messages ────────────────────────────────────────
+
+            if room.clients.get(client.client_id) is not client:
+                # This socket's slot went to a newer connection with its id,
+                # or the room dropped it (a stalled send): it no longer
+                # speaks for anyone.
+                break
 
             if mtype == "ping":
                 # Echo pong back with server monotonic for skew estimation
@@ -609,6 +815,7 @@ async def multiroom_ws(ws: WebSocket):
                     "serverMonoMs":    _mono_ms(),
                 }
                 room.current_track = msg.get("track")
+                room.current_tid = msg.get("trackId")
                 await _broadcast(room.room_id, {
                     "type": "state", "ts": _now_ms(),
                     **room.last_state,
@@ -618,6 +825,7 @@ async def multiroom_ws(ws: WebSocket):
             if mtype == "prepare":
                 # Master initiated a track-change barrier.
                 barrier_id = msg.get("barrierId") or str(uuid.uuid4())
+                room.current_tid = msg.get("trackId")
                 await _broadcast(room.room_id, {
                     "type": "prepare", "ts": _now_ms(),
                     "trackId":   msg.get("trackId"),
@@ -666,31 +874,9 @@ async def multiroom_ws(ws: WebSocket):
             except Exception:
                 pass
         if client is not None and room is not None:
-            room.clients.pop(client.client_id, None)
-            is_jukebox = room.room_id == JUKEBOX_ROOM_ID
-            # A real client is never the jukebox room's master (it always joins
-            # as a slave), so master_vacated is already False there — this guard
-            # is belt-and-braces so a departing sink can never null the phantom
-            # master or wipe the queue's last_state.
-            master_vacated = (not is_jukebox
-                              and room.master_id == client.client_id)
-            if master_vacated:
-                room.master_id = None
-                room.last_state = None
-            if not room.clients and not is_jukebox:
-                # GC empty room — but never the reserved jukebox room: the bridge
-                # keeps it alive across the server lifetime (0 clients is normal)
-                # so its last_state survives for the next sink that joins.
-                _rooms.pop(room.room_id, None)
-                log.info("Room removed (empty): %s", room.room_id)
-            else:
-                if master_vacated:
-                    await _broadcast(room.room_id, {
-                        "type": "master_changed", "ts": _now_ms(),
-                        "master_id": None,
-                    })
-                    await _broadcast(room.room_id, {
-                        "type": "pause", "ts": _now_ms(),
-                        "serverEpochMs": _now_ms(),
-                    })
-                await _send_roster(room)
+            # Only while this socket still holds its slot: the late cleanup of
+            # a socket a reconnect replaced (or the room already dropped) must
+            # neither evict the new connection nor vacate its master.
+            vacated = _detach(room, client)
+            if vacated is not None:
+                await _announce_departure(room, vacated)

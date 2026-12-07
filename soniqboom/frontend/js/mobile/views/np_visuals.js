@@ -41,7 +41,12 @@
  * would — the emptier reel faster — via their animations' playbackRate; the
  * tape counter counts take-up reel turns.  Neither follows the visualization
  * setting (the reels never did); the reels stand still under reduced motion,
- * the counter follows the position.
+ * the counter follows the position.  Another medium in the deck (a disk, a
+ * cartridge — np_medium.js, data-medium on .m-np) has no reels: the counter
+ * reads its head's track (TRK) or its ROM bank (BANK) from the position, and
+ * the head's place goes to the CSS as --npd-head (it steps, track by track).
+ * A CD's sled follows its pickup's radius (--npd-head), and the disc, the
+ * cover on it and its print turn slower as it moves out (playbackRate).
  *
  *   mountNpVisuals({ root, np, ctx }) → { position(pos), state(), stats }
  */
@@ -58,6 +63,7 @@ import { ASPECT as NEEDLE_ASPECT, READ_MS, createNeedleState, readNeedleLevels, 
          drawNeedleFace, drawNeedle, needleAngle } from '../../vu/needles.js';
 import { AN_THIRDS, AN_OCTAVES, bandBins, readBands, createBandState, stepBands } from '../../viz/bands.js';
 import { createPhosphor } from '../../viz/phosphor.js';
+import { mediumCounter, reelRates, createDiscSpin } from '../np_medium.js';
 
 const MODES = ['meter', 'spectrum', 'scope'];
 const MODE_NAMES = { meter: 'Meter', spectrum: 'Spectrum', scope: 'Scope' };
@@ -816,8 +822,11 @@ export function mountNpVisuals({ root, np, ctx }) {
   Player.on('statechange', () => { if (reducedMotion()) _still(); else _sync(); _reels(); });
   MobileRadio.on('state', () => { _sync(); _reels(); });
   Player.on('timeupdate', ({ current }) => { if (!MobileRadio.active) _counter(current); });
-  // (a view shown again: its reels' animations are new ones, at rate 1)
-  new MutationObserver(() => { _sync(); if (_active()) { _wave(); reelRate = [NaN, NaN]; _reels(); } })
+  // (a view shown again: its reels' — or its CD's — animations are new ones, at rate 1)
+  new MutationObserver(() => {
+    _sync();
+    if (_active()) { _wave(); reelRate = [NaN, NaN]; _reels(); if (disc.reset()) _counter(Player.currentTime || 0); }
+  })
     .observe(root, { attributes: true, attributeFilter: ['class'] });
   document.addEventListener('visibilitychange', () => _sync());
   window.addEventListener('sb:viz-settings', () => { viz = vizOn(); _sync(); });
@@ -825,7 +834,7 @@ export function mountNpVisuals({ root, np, ctx }) {
     if (!e || e.key === 'sb_viz_settings' || e.key === null) { viz = vizOn(); _sync(); }
   });
   if (_rm) {
-    const onRm = () => { reelRate = [NaN, NaN]; _reels(); _sync(); };
+    const onRm = () => { reelRate = [NaN, NaN]; _reels(); if (disc.reset()) _counter(Player.currentTime || 0); _sync(); };
     if (_rm.addEventListener) _rm.addEventListener('change', onRm);
     else if (_rm.addListener) _rm.addListener(onRm);
   }
@@ -833,25 +842,42 @@ export function mountNpVisuals({ root, np, ctx }) {
   // ── tape counter: turns of the take-up reel (a C60's numbers) ───────────
   // Tape at 4.76 cm/s onto an 11 mm hub, 12 µm a turn; the counter's gear
   // halves the turns — a 3-minute song reads about 058, a 30-minute side 424.
-  let countShown = '';
+  let countShown = '', unitShown = '', headShown = -1;
   function _counter(sec) {
-    const L = 4.76 * Math.max(0, Number(sec) || 0);
-    const turns = (Math.sqrt(1.21 + L * 0.0012 / Math.PI) - 1.1) / 0.0012;
-    const s = String(Math.floor(turns / 2) % 1000).padStart(3, '0');
+    const mc = mediumCounter(np.dataset.medium, np.dataset.variant, reelPos);
+    const unit = mc ? mc.unit : '';
+    if (unit !== unitShown) { unitShown = unit; if (unit) countEl.dataset.unit = unit; else delete countEl.dataset.unit; }
+    const head = mc && mc.unit === 'TRK' ? mc.head : -1;          // (a disk's head; a cartridge has none)
+    if (head !== headShown) {
+      headShown = head;
+      if (head >= 0) np.style.setProperty('--npd-head', head.toFixed(4)); else np.style.removeProperty('--npd-head');
+    }
+    if (mc && mc.spin) disc.spin(mc.spin);
+    let s;
+    if (mc) s = mc.digits;
+    else {
+      const L = 4.76 * Math.max(0, Number(sec) || 0);
+      const turns = (Math.sqrt(1.21 + L * 0.0012 / Math.PI) - 1.1) / 0.0012;
+      s = String(Math.floor(turns / 2) % 1000).padStart(3, '0');
+    }
     if (s === countShown) return;
     countShown = s;
     const ds = countEl.children;
     for (let i = 0; i < 3; i++) if (ds[i].textContent !== s[i]) ds[i].textContent = s[i];
   }
 
+  // A CD turns at constant linear velocity (np_medium.js createDiscSpin): the
+  // disc, its rim band and the cover printed on it; a view shown again, or
+  // reduced motion changed, has new animations (disc.reset(): asked again).
+  const disc = createDiscSpin(np, '.m-npd-spin, #m-np-art');
+
   // ── reels: the emptier one turns faster (constant tape speed) ───────────
   let reelPos = 0, reelRate = [NaN, NaN];
   function _reels() {
     const radio = MobileRadio.active;
-    const p = radio ? 0.5 : reelPos;
-    const packs = [0.4 + 0.6 * (1 - p), 0.4 + 0.6 * p];       // as mobile.css --pack
+    const rates = reelRates(radio ? 0.5 : reelPos);           // (np_medium.js: as the CSS's --pack)
     reels.forEach((el, i) => {
-      const rate = +(0.7 / packs[i]).toFixed(2);
+      const rate = rates[i];
       if (Math.abs(rate - reelRate[i]) < 0.02) return;
       const anims = el.getAnimations ? el.getAnimations() : [];
       for (const a of anims) { try { a.playbackRate = rate; } catch (_) {} }
@@ -954,7 +980,15 @@ export function mountNpVisuals({ root, np, ctx }) {
 
   const api = {
     /** The tape's position 0…1 (nowplaying.js setScrub): the reels' speed. */
-    position(p) { reelPos = Math.max(0, Math.min(1, Number(p) || 0)); _reels(); },
+    position(p) {
+      reelPos = Math.max(0, Math.min(1, Number(p) || 0));
+      if (np.dataset.medium || unitShown) {
+        // (back to the cassette: its reels' animations are new ones, at rate 1)
+        if (!np.dataset.medium) reelRate = [NaN, NaN];
+        _counter(MobileRadio.active ? 0 : (Player.currentTime || 0));
+      }
+      if (!np.dataset.medium) _reels();
+    },
     stats,
     /** Debug / verification: what the display shows and its readings. */
     state: () => ({

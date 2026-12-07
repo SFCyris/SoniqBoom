@@ -130,6 +130,11 @@ _AMIGA_EXOTICA = frozenset({
     # table nor the list above (observed in a real library falling through to
     # non-retro). SIDMon is an AMIGA editor, not C64 SID.
     "JamCracker", "CustomMade", "SIDMon 1.0", "SIDMon 2.0",
+    # uade's runtime labels the conf-derived table doesn't hold (Tronic's,
+    # Maniacs Of Noise's, SoundMon 2.2's), a Delta Packer module's
+    # (``core.deltapacker``), and SoundMon 1.0 modules' (soundmonrender, reached
+    # by uade's names; the scan names them so).
+    "TronicTracker(?)", "MON", "SoundMon 2.2", "Delta Packer", "SoundMon 1.0",
 })
 
 _uade_retro_cache: frozenset[str] | None = None
@@ -157,6 +162,23 @@ def is_retro_format(fmt: str | None) -> bool:
     (TFMX, Hippel, Hubbard, Whittaker, ProWizard …), whose dynamic playernames
     aren't in the static set."""
     return bool(fmt) and (fmt in RETRO_FORMATS or fmt in _uade_retro_formats())
+
+
+def lyrics_lookup_ok(fmt: str | None, genre=None) -> bool:
+    """Whether an online lyrics lookup ("artist + title") makes sense for a
+    track of *fmt*: regular audio, and Standard MIDI files (a karaoke file
+    carries lyrics).  Chip tunes, trackers, SID, rips, AdLib and game MIDI
+    (XMI, DMX MUS, HMI …) have none — a lookup only ever misses, sending tune
+    titles to third parties.  A track whose ``genre`` holds both "Amiga" and
+    "Module" is a uade module whatever label uade gave it (the scanner stamps
+    that genre).  Track Info shows its Lyrics tab by the same rule
+    (frontend/js/ti_tabs.js lyricsOffered)."""
+    g = genre if isinstance(genre, (list, tuple)) else ()
+    if "Amiga" in g and "Module" in g:
+        return False
+    if not is_retro_format(fmt):
+        return True
+    return chip_family(fmt) == "midi" and fmt not in _md.GAME_MIDI_FORMAT_NAMES
 
 
 def chip_family(fmt: str | None) -> str | None:

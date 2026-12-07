@@ -1394,7 +1394,8 @@ def test_unsupported_feature_lists_are_empty_not_html(env, method, root, child):
 
 
 @pytest.mark.parametrize("method, code", [
-    ("createShare.view", 0), ("updateShare.view", 0), ("deleteShare.view", 0),
+    # (deleteShare works while sharing is off — tests/test_share_links_followup.py)
+    ("createShare.view", 0), ("updateShare.view", 0),
     ("refreshPodcasts.view", 0), ("createPodcastChannel.view", 0),
     ("deletePodcastChannel.view", 0), ("deletePodcastEpisode.view", 0),
     ("downloadPodcastEpisode.view", 0), ("getPodcastEpisode.view", 70),

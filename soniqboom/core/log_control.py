@@ -115,6 +115,10 @@ _QS_PAIR_RE = re.compile(r"(?<=[?&])([^=&#\s]+)=([^&#\s]*)")
 
 
 _CAST_TOKEN_RE = re.compile(r"^(/cast/)[^/?]+")
+# A share link's token (the link's secret): its first 6 characters only.
+_SHARE_TOKEN_RE = re.compile(r"^(/s/[A-Za-z0-9_-]{6})[A-Za-z0-9_-]+")
+# A channel's token (its URL's secret): its first 6 characters only.
+_CHANNEL_TOKEN_RE = re.compile(r"^(/channels/[A-Za-z0-9_-]{6})[A-Za-z0-9_-]+")
 
 
 def _is_secret_name(raw: str) -> bool:
@@ -128,6 +132,10 @@ def redact_query(path: str) -> str:
     token in ``/cast/<token>/<file>`` → ``/cast/***/<file>``."""
     if path.startswith("/cast/"):
         path = _CAST_TOKEN_RE.sub(r"\1***", path)
+    elif path.startswith("/s/"):
+        path = _SHARE_TOKEN_RE.sub(r"\1…", path)
+    elif path.startswith("/channels/"):
+        path = _CHANNEL_TOKEN_RE.sub(r"\1…", path)
     if "?" not in path:
         return path
     return _QS_PAIR_RE.sub(
@@ -138,7 +146,7 @@ def redact_query(path: str) -> str:
 def _redact_record(record: logging.LogRecord) -> None:
     args = record.args
     if (isinstance(args, tuple) and len(args) >= 3 and isinstance(args[2], str)
-            and ("?" in args[2] or args[2].startswith("/cast/"))):
+            and ("?" in args[2] or args[2].startswith(("/cast/", "/s/", "/channels/")))):
         clean = redact_query(args[2])
         if clean != args[2]:
             record.args = args[:2] + (clean,) + args[3:]

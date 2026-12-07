@@ -115,6 +115,101 @@
   box-shadow: inset 0 2px 5px rgba(0,0,0,0.35), 0 1px 0 rgba(255,255,255,0.7);
 }
 
+/* …printed on the music's medium: the phone's Now Playing drawing (a cassette,
+   a floppy, a 3" disk, a cartridge, a CD — css/np-medium.css, js/player/
+   bar_medium.js) in a drive bay that takes the Modern cover's box (app.css
+   .art-thumb, whose size it keeps: 150 px square beside a full-height bar,
+   104 px at 901–1200 px, 48 px in the stacked bar, ≤ 900 px).  The medium's
+   300 × 187.5 px stage (160 × 100 units) is scaled (--pm-k) so the medium's
+   own outline (--pm-bx, --pm-by, --pm-bw, --pm-bh: stage units) fills the bay
+   less a thin rim (--pm-pad): a floppy's, a 3" disk's, a CD's or a tall
+   cartridge's height, a wide cartridge's (16-bit) width, the cassette's width;
+   centred on it, the rest of the stage cut off.  --pm-box is the box's side in
+   px (app.css), as a number for the scale.  Dark in both themes, as the
+   display glass; the drive lamp sits in the bay's corner (the stage's own is
+   outside the box). */
+:root[data-ui-style="retro"] #player-bar #player-art.m-np {
+  --pm-box: 150;
+  --pm-pad: 3;
+  --pm-lamp: 5;
+  --pm-bx: 0; --pm-by: 0; --pm-bw: 160; --pm-bh: 100;      /* the cassette: the stage */
+  --pm-k: min((var(--pm-box) - 2 * var(--pm-pad)) / (1.875 * var(--pm-bw)),
+              (var(--pm-box) - 2 * var(--pm-pad)) / (1.875 * var(--pm-bh)));
+  --np-face: var(--pb-face);
+  border: 0;
+  border-radius: 6px;
+  background:
+    repeating-linear-gradient(90deg, rgba(255,255,255,0.018) 0 1px, transparent 1px 4px),
+    var(--npd-bay);
+  box-shadow: inset 0 3px 10px rgba(0,0,0,0.8), inset 0 0 0 1px rgba(0,0,0,0.7), 0 1px 0 rgba(255,255,255,0.09);
+  overflow: hidden;
+  isolation: isolate;
+}
+:root[data-ui-style="retro"] #player-bar #player-art.m-np[data-medium="floppy525"] { --pm-bx: 34; --pm-by: 4; --pm-bw: 92; --pm-bh: 93.4; }   /* (to the notches' foot) */
+:root[data-ui-style="retro"] #player-bar #player-art.m-np[data-medium="floppy35"] { --pm-bx: 36; --pm-by: 4; --pm-bw: 88; --pm-bh: 92; }
+:root[data-ui-style="retro"] #player-bar #player-art.m-np[data-medium="disk3"] { --pm-bx: 43.2; --pm-by: 4; --pm-bw: 73.6; --pm-bh: 92; }
+:root[data-ui-style="retro"] #player-bar #player-art.m-np[data-medium="cd"] { --pm-bx: 16; --pm-by: 5; --pm-bw: 90; --pm-bh: 90; }   /* (the disc; the tray round it is cut off) */
+:root[data-ui-style="retro"] #player-bar #player-art.m-np[data-medium="cart"][data-variant="tall8"] { --pm-bx: 38.5; --pm-by: 4; --pm-bw: 83; --pm-bh: 92; }
+:root[data-ui-style="retro"] #player-bar #player-art.m-np[data-medium="cart"][data-variant="round16"] { --pm-bx: 24; --pm-by: 12; --pm-bw: 112; --pm-bh: 84; }
+:root[data-ui-style="retro"] #player-bar #player-art.m-np[data-medium="cart"][data-variant="black16"] { --pm-bx: 28; --pm-by: 6; --pm-bw: 104; --pm-bh: 90; }
+:root[data-ui-style="retro"] #player-bar #player-art.m-np[data-medium="cart"][data-variant="portable"] { --pm-bx: 47.5; --pm-by: 18; --pm-bw: 65; --pm-bh: 78; }
+:root[data-ui-style="retro"] #player-bar #player-art.m-np[data-medium="cart"][data-variant="card"] { --pm-bx: 52; --pm-by: 6; --pm-bw: 56; --pm-bh: 90; }
+/* the stage: the outline's centre on the bay's (a cartridge stands at the
+   bay's foot, in its slot: --pm-dy, px, takes it down by half the room left) */
+:root[data-ui-style="retro"] #player-bar #player-art.m-np > .m-np-cassette {
+  position: absolute;
+  left: 50%; top: 50%;
+  width: 300px;
+  transform: translate(calc(-1.875px * var(--pm-k) * (var(--pm-bx) + var(--pm-bw) / 2)),
+                       calc(var(--pm-dy, 0) * 1px - 1.875px * var(--pm-k) * (var(--pm-by) + var(--pm-bh) / 2)))
+             scale(var(--pm-k));
+  transform-origin: 0 0;
+}
+:root[data-ui-style="retro"] #player-bar #player-art.m-np[data-medium="cart"] {
+  --pm-dy: calc((var(--pm-box) - 2 * var(--pm-pad) - 1.875 * var(--pm-k) * var(--pm-bh)) / 2);
+}
+/* a medium's bay is the box's (its window's sheen too), not the stage's */
+:root[data-ui-style="retro"] #player-bar #player-art.m-np[data-medium] > .m-np-cassette {
+  background: none;
+  box-shadow: none;
+}
+:root[data-ui-style="retro"] #player-bar #player-art.m-np[data-medium] > .m-np-cassette::before { display: none; }
+:root[data-ui-style="retro"] #player-bar #player-art.m-np[data-medium]::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  border-radius: inherit;
+  background: linear-gradient(155deg, rgba(255,255,255,0.12) 0%, transparent 38%);
+  pointer-events: none;
+}
+/* the drive lamp: green while it plays (the Retro lamp legend) */
+:root[data-ui-style="retro"] #player-bar #player-art.m-np[data-medium]::before {
+  content: "";
+  position: absolute;
+  right: calc(var(--pm-pad) * 0.67px); bottom: calc(var(--pm-pad) * 0.67px);
+  z-index: 3;
+  width: calc(var(--pm-lamp) * 1px); height: calc(var(--pm-lamp) * 1px);
+  border-radius: 50%;
+  background: var(--npd-led-off);
+  box-shadow: inset 0 1px 1px rgba(0,0,0,0.6), 0 0 0 1px rgba(0,0,0,0.5);
+  pointer-events: none;
+}
+:root[data-ui-style="retro"] #player-bar #player-art.m-np[data-medium][data-state="playing"]::before {
+  background: #48f07a;
+  box-shadow: 0 0 4px rgba(72,240,122,0.85), 0 0 1px #d9ffe4, 0 0 0 1px rgba(0,0,0,0.4);
+}
+@media (min-width: 901px) and (max-width: 1200px) {
+  :root[data-ui-style="retro"] #player-bar #player-art.m-np { --pm-box: 104; --pm-pad: 2; --pm-lamp: 4; }
+}
+@media (max-width: 900px) {
+  :root[data-ui-style="retro"] #player-bar #player-art.m-np { --pm-box: 48; --pm-pad: 1; --pm-lamp: 3; }
+}
+/* app.css's glyph fills a square thumb: on the label it takes the label's size
+   (np-medium.css), and on the cassette's its place above the reel window */
+#player-art.m-np .m-np-art > .art-placeholder { font-size: inherit; }
+#player-art.m-np:not([data-medium]) .m-np-art > .art-placeholder { bottom: 56%; }
+
 /* The display: a VFD on dark tinted glass (dark in both themes) */
 :root[data-ui-style="retro"] #player-bar .player-meta {
   flex: 1 1 auto;
@@ -581,6 +676,9 @@
 }
 :root[data-ui-style="retro"] #player-bar .player-meta > .vu-meters .vu-col-label,
 :root[data-ui-style="retro"] #player-bar .player-meta > .vu-meters .vu-col-pan { display: none; }
+/* (a tune with voices: the whole strip is the Voices key — app.css) */
+:root[data-ui-style="retro"] #player-bar .player-meta > .vu-meters.vu-voices-btn { pointer-events: auto; }
+:root[data-ui-style="retro"] #player-bar .player-meta > .vu-meters.vu-voices-btn::after { content: none; }
 @media (max-width: 900px) {
   :root[data-ui-style="retro"] #player-bar .player-meta:has(> .vu-meters:not([hidden])) {
     display: grid;

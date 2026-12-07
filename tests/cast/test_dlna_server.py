@@ -269,7 +269,7 @@ def upnp_client(tmp_data_dir):
     # only need the URL / UDN bookkeeping for the HTTP tests.
     set_instance(srv)
     from soniqboom.main import app
-    c = TestClient(app)
+    c = TestClient(app, client=("192.168.1.20", 40000))   # a LAN peer: /dlna/* refuses others
     yield c
     set_instance(None)
 

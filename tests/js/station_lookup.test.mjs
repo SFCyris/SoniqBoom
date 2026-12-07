@@ -162,7 +162,7 @@ test('a failed request reports onError (latest ask only); an aborted one reports
 
 test('the mobile radio search uses the same lookup, drops stale answers and says a failure', () => {
   const src = read('soniqboom/frontend/js/mobile/views/radio.js');
-  assert.match(src, /import \{ createStationLookup, stationQueryKey \} from '\.\.\/\.\.\/station_lookup\.js';/);
+  assert.match(src, /import \{ createStationLookup, stationQueryKey, STATIONS_LOAD_ERROR \} from '\.\.\/\.\.\/station_lookup\.js';/);
   assert.equal(src.match(/\/api\/stations\/search/g).length, 1);
   const fn = src.slice(src.indexOf('function search()'), src.indexOf('async function load()'));
   assert.match(fn, /const gen = \+\+loadGen;/);
@@ -189,5 +189,25 @@ test('the mobile radio error is said in a live region that is always on the page
   const src = read('soniqboom/frontend/js/mobile/views/radio.js');
   assert.match(src, /<div class="sr-only" id="radio-status" role="status" aria-live="polite"><\/div>/);
   const fn = src.slice(src.indexOf('function showError('), src.indexOf('function search()'));
-  assert.match(fn, /announce\('Couldn’t load stations\./);
+  assert.match(fn, /announce\(`\$\{STATIONS_LOAD_ERROR\} Retry is below\.`\)/);
+});
+
+test('desktop Stations says a failed list in the phone’s words, with a Retry — never the raw error', async () => {
+  const { STATIONS_LOAD_ERROR } = await import('../../soniqboom/frontend/js/station_lookup.js');
+  assert.equal(STATIONS_LOAD_ERROR, 'Couldn’t load stations.');
+  const src = read('soniqboom/frontend/js/stations.js');
+  assert.match(src, /import \{ STATIONS_LOAD_ERROR \} from '\.\/station_lookup\.js';/);
+  const fn = src.slice(src.indexOf('function _loadError('), src.indexOf('// Hover-intent station warm'));
+  assert.match(fn, /\$\{esc\(STATIONS_LOAD_ERROR\)\}/);
+  assert.match(fn, /class="btn-secondary st-retry">Retry<\/button>/);
+  assert.match(fn, /addEventListener\('click', retry\)/);
+  // every list's failure goes there, each retrying itself; no raw message left on screen
+  for (const [view, retry] of [['_renderFavorites', '_renderFavorites'], ['_renderScene', '_renderScene'],
+                               ['_renderWorld', '_renderWorld'], ['_renderSearch', '() => _renderSearch(q)'],
+                               ['_renderCountry', '() => _renderCountry(cont, country, bucket)']]) {
+    const body = src.slice(src.indexOf(`async function ${view}(`));
+    const end = body.indexOf('\n}\n');
+    assert.ok(body.slice(0, end).includes(`_loadError(`) && body.slice(0, end).includes(retry), view);
+  }
+  assert.doesNotMatch(src, /e\.message\}`\)|Could not load: \$\{esc\(e\.message\)\}/);
 });

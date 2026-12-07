@@ -14,6 +14,7 @@
 import { Player }              from './player.js';
 import { compoLabel, parseLRC, artPlaceholderEmoji, trapFocus, isUadeAmigaTrack, ATARI_FORMAT_NAMES, PSF_FORMAT_NAMES, canEditTags, MODULE_FORMAT_NAMES, isModuleFamily, surroundLabel,
          subsongStart, subsongStartOf, subsongWireToTune, subsongTuneToWire } from './utils.js';
+import { esc as _escHtml, fmtDur } from './utils.js';
 import { subsongVirtualTrack, TUNE_CHIP_FORMAT_NAMES } from './tunes.js';
 import { healthOf, healthBadge, reportedLine, foundLine, canReport, mark as healthMark, isUnplayable } from './health.js';
 import { mountSignalChain }    from './viz/signalchain.js';
@@ -21,7 +22,13 @@ import { vizGroupEnabled }     from './viz/engine.js';
 import { onUiStyleChange, getUiStyle } from './ui_style.js';
 import { csdbSectionHtml, csdbHint } from './csdb_view.js';
 import { artIntent } from './art_intent.js';
+import { canShare, openShareDialog, shareItems } from './share_link.js';
 import { mountVoicesTab } from './voices/voices_tab.js';
+import { canSaveAudio, saveAudio, saveAudioWithSource, exportOptions, sourceOffered,
+         logicOffered, midiOffered, midiLabel, saveLogicProject, saveMidi } from './export_audio.js';
+import { voicesOffered, trackerOffered } from './voices/warm.js';
+import { lyricsOffered, sceneOffered } from './ti_tabs.js';
+import { mountSidViewTab } from './sidview/sid_view.js';
 
 // ── Chapters (E-18) ────────────────────────────────────────────────────────
 
@@ -187,6 +194,10 @@ const panel        = document.getElementById('ti-panel');
 const btnClose     = document.getElementById('ti-close');
 const btnPrev      = document.getElementById('ti-prev');
 const btnNext      = document.getElementById('ti-next');
+const btnShare     = document.getElementById('ti-share');
+const btnSave      = document.getElementById('ti-save');
+const btnSaveMore  = document.getElementById('ti-save-more');
+const saveSplit    = document.getElementById('ti-save-split');
 const navLabel     = document.getElementById('ti-nav-label');
 const artEl        = document.getElementById('ti-art');
 const artImg       = document.getElementById('ti-art-img');
@@ -203,6 +214,9 @@ const scenePane   = document.getElementById('ti-scene-pane');
 // The Voices tab (voices/voices_tab.js: mute / solo / scopes of chip voices).
 const tabVoices   = document.getElementById('ti-tab-voices');
 const voicesPane  = document.getElementById('ti-voices-pane');
+// The Piano tab (sidview/sid_view.js: a C64 SID's notes, registers, slow play).
+const tabPiano    = document.getElementById('ti-tab-piano');
+const pianoPane   = document.getElementById('ti-piano-pane');
 const sceneBody   = document.getElementById('ti-scene-body');
 
 // ── State ─────────────────────────────────────────────────────────────────────
@@ -216,10 +230,7 @@ let _focusReturn = null;      // Element that had focus when the panel opened
 
 // ── Format helpers ────────────────────────────────────────────────────────────
 function _fmt(sec) {
-  if (!sec || !isFinite(sec)) return '—';
-  const h = Math.floor(sec / 3600), m = Math.floor(sec % 3600 / 60), s = Math.floor(sec % 60);
-  const ss = s.toString().padStart(2, '0');
-  return h ? `${h}:${m.toString().padStart(2, '0')}:${ss}` : `${m}:${ss}`;   // (a mix: hours)
+  return fmtDur(sec, { empty: '—', hours: true });   // (a mix: hours)
 }
 function _fmtSize(bytes) {
   if (!bytes) return '—';
@@ -351,8 +362,7 @@ async function _loadArtistAbout(track, { wikiOnly = false } = {}) {
     if (!info || !info.found || !info.bio) return;
     // (a scene composer's own Demozoo profile notes count as an article too)
     if (wikiOnly && info.source !== 'Wikipedia' && !info.local_bio) return;
-    const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g,
-      c => ({ '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;' }[c]));
+    const esc = _escHtml;
     // Allow-list the URL SCHEME on hrefs — esc() blocks attribute breakout but
     // not a `javascript:`/`data:` URI (a Demozoo scener's user-contributed
     // external link is untrusted).  Only http(s) may become a live anchor.
@@ -1001,6 +1011,15 @@ let _shown = null;
 function _render(track) {
   if (!track) return;
   _shown = { ...track };
+  if (btnShare) btnShare.hidden = !canShare();
+  if (btnSave) btnSave.hidden = !canSaveAudio(track);
+  if (saveSplit) saveSplit.hidden = !!btnSave?.hidden;
+  _paintSaveMore();
+  // (a re-render of the same tune — a length found, a field re-read — keeps
+  // an open save menu; another tune, or no ▾ now, closes it)
+  if (_saveMenu && (btnSaveMore?.hidden || saveSplit?.hidden || _saveMenuFor !== _menuKey(track))) {
+    _closeSaveMenu(false);
+  }
   artIntent(track);                // its game's box cover, when IGDB is set up (art_intent.js)
 
   // ── Artwork ──
@@ -1215,7 +1234,7 @@ function _render(track) {
   // Scene/retro tracks route the artist identity to the SCENE tab (richer:
   // discography, release, links); the INFO pane shows their bio only when it
   // is a Wikipedia article (as for regular audio), never the Demozoo card twice.
-  const _scene = _isSceneTrack(track);
+  const _scene = sceneOffered(track);
   _loadArtistAbout(track, { wikiOnly: _scene });
   _renderTagEdit(track);
   _loadPatterns(track);
@@ -1227,15 +1246,17 @@ function _render(track) {
   _reorderSections(track);
   _updateSectionVisibility();
 
-  // Tab set: INFO always; a retro/scene track shows SCENE (which REPLACES
-  // Lyrics — modules have no lyrics), regular audio keeps Lyrics.  Lyrics is
-  // never dropped for regular tracks even when empty: the empty state is the
-  // affordance that lazily fetches lyrics from the server on click.
+  // Tab set (ti_tabs.js, one rule for every format): INFO always; retro music
+  // shows SCENE (MIDI files excepted); Lyrics only for regular audio and
+  // Standard MIDI files (karaoke) — never for chip tunes, trackers, SID, rips,
+  // AdLib or game MIDI.  Lyrics is never dropped for regular tracks even when
+  // empty: the empty state is the affordance that lazily fetches lyrics.
+  const _lyrics = lyricsOffered(track);
   if (tabScene)  tabScene.hidden  = !_scene;
-  if (tabLyrics) tabLyrics.hidden = _scene;
+  if (tabLyrics) tabLyrics.hidden = !_lyrics;
   // Navigating prev/next across a retro↔regular boundary can leave the active
   // tab hidden — fall back to Info so no invisible pane is "current".
-  if ((_activeTab === 'lyrics' && _scene) || (_activeTab === 'scene' && !_scene)) {
+  if ((_activeTab === 'lyrics' && !_lyrics) || (_activeTab === 'scene' && !_scene)) {
     _switchTab('info');
   }
 
@@ -1288,15 +1309,7 @@ function _render(track) {
 const _MODULE_FORMATS = MODULE_FORMAT_NAMES;
 const _isModuleFamily = isModuleFamily;
 
-/** Demoscene-track test — drives the SCENE-vs-LYRICS tab swap.  It's the
- *  module family MINUS General MIDI: GM/karaoke MIDI isn't demoscene (no
- *  Demozoo entry to show) and .kar files can carry real lyrics, so MIDI keeps
- *  the Lyrics tab rather than getting an always-empty Scene tab.  (Module
- *  section reordering still uses _isModuleFamily, so MIDI's module details are
- *  unaffected.) */
-function _isSceneTrack(track) {
-  return _isModuleFamily(track) && track && track.format !== 'MIDI';
-}
+// (Which tabs a track gets — Lyrics, Scene, Voices, Piano: ti_tabs.js.)
 
 // Sections that participate in the format-aware reorder, in DOM units.
 const _SECTION_ORDER_AUDIO = [
@@ -2026,9 +2039,11 @@ async function _loadChipTunes(track) {
         const count = (data.subsongs > 1) ? data.subsongs
             : (track.subsongs > 1 ? track.subsongs : 0);
         const defaultTrack = data.default_track ?? subsongStartOf(track);
-        _renderSubsongPicker(track, count, defaultTrack, data.hvsc_lengths, null, data.default_tune);
+        // (the lengths the file states — NSFe, AY, an XMIDI file's songs — as the module path's)
+        const lengths = _mergedLengths(data);
+        _renderSubsongPicker(track, count, defaultTrack, lengths, null, data.default_tune);
         if (data.default_tune_pending && count > 1) {
-            _followPendingDefault(track, { count, defaultTrack, lengths: data.hvsc_lengths,
+            _followPendingDefault(track, { count, defaultTrack, lengths,
                                            stilTitles: null });
         }
     } catch (e) {
@@ -2441,6 +2456,12 @@ function _switchTab(tab) {
     voicesPane.classList.toggle('active', tab === 'voices');
     voicesPane.classList.toggle('hidden', tab !== 'voices');
   }
+  if (tabPiano && pianoPane) {
+    tabPiano.classList.toggle('active', tab === 'piano');
+    tabPiano.setAttribute('aria-selected', tab === 'piano' ? 'true' : 'false');
+    pianoPane.classList.toggle('active', tab === 'piano');
+    pianoPane.classList.toggle('hidden', tab !== 'piano');
+  }
   try { overlay.dispatchEvent(new CustomEvent('trackinfo:tab', { detail: { tab } })); } catch (_) {}
   if (tab === 'lyrics') _loadLyrics(_queue[_idx]);
   else if (tab === 'scene') _loadScene(_queue[_idx]);
@@ -2453,6 +2474,25 @@ if (tabScene) tabScene.addEventListener('click', () => _switchTab('scene'));
 if (tabVoices && voicesPane) {
   tabVoices.addEventListener('click', () => _switchTab('voices'));
   mountVoicesTab({ overlay, tabBtn: tabVoices, pane: voicesPane, tabInfo });
+}
+if (tabPiano && pianoPane) {
+  tabPiano.addEventListener('click', () => _switchTab('piano'));
+  mountSidViewTab({ overlay, tabBtn: tabPiano, pane: pianoPane, tabInfo,
+                    panel: document.getElementById('ti-panel'),
+                    // The queue moved on from the tune shown: show the one
+                    // that plays — its entry in the list ◀ ▶ walk (the next
+                    // one first; a plain list is searched), else that track
+                    // alone (a long windowed list isn't read through).
+                    showPlaying: (t) => {
+                      if (!isOpen() || !t) return;
+                      let i = -1;
+                      const n = _queue[_idx + 1];
+                      if (n && n.id === t.id) i = _idx + 1;
+                      else if (Array.isArray(_queue)) i = _queue.findIndex((x) => x && x.id === t.id);
+                      if (i >= 0) _idx = i;
+                      else { _queue = [t]; _idx = 0; }
+                      _render(_queue[_idx]);
+                    } });
 }
 
 // ── Lyrics loading ────────────────────────────────────────────────────────────
@@ -2493,10 +2533,6 @@ function _showLyrics(data) {
   lyricsPane.innerHTML = `
     <div class="ti-lyrics-text">${_escHtml(data.lyrics)}</div>
     <div class="ti-lyrics-source">${_escHtml(data.source)}</div>`;
-}
-
-function _escHtml(s) {
-  return String(s ?? '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;');
 }
 
 async function _loadLyrics(track) {
@@ -2672,7 +2708,12 @@ function open(queue, idx) {
   try {
     if (_focusTrapRelease) { _focusTrapRelease(); _focusTrapRelease = null; }
     requestAnimationFrame(() => {
-      try { _focusTrapRelease = trapFocus(panel || overlay); }
+      // (a notice's keys — an export's Cancel / Download again — take
+      // their turn after the panel's: Tab reaches them while it is open.
+      // Closed meanwhile: no trap — its document listener would outlive it)
+      if (overlay.classList.contains('hidden')) return;
+      if (_focusTrapRelease) { try { _focusTrapRelease(); } catch (_) {} }
+      try { _focusTrapRelease = trapFocus(panel || overlay, _toastKeys); }
       catch (_) { _focusTrapRelease = null; }
       // Focus moves in, so keys stop reaching what the overlay covers (the
       // lyrics panel's line keys / Esc acted behind it).
@@ -2682,6 +2723,11 @@ function open(queue, idx) {
       }
     });
   } catch (_) {}
+}
+
+function _toastKeys() {
+  return [...document.querySelectorAll('.sb-toast-action button')]
+    .filter((b) => !b.closest('.sb-toast')?._sbLeaving);
 }
 
 function openSingle(track) {
@@ -2695,6 +2741,7 @@ function close() {
     try { _focusTrapRelease(); } catch (_) {}
     _focusTrapRelease = null;
   }
+  _closeSaveMenu(false);
   overlay.classList.add('hidden');
   document.body.classList.remove('ti-open');
   _releaseHold();
@@ -2860,5 +2907,168 @@ if (panel && typeof ResizeObserver === 'function') {
   }).observe(panel);
 }
 btnClose.addEventListener('click', close);
+// A public link to the track shown (its tune when it is one of a file's).
+btnShare?.addEventListener('click', () => {
+  const t = _shown;
+  const item = t && shareItems(t);
+  if (item) openShareDialog([item], { title: t.title || '' }).catch(() => {});
+});
+
+// The tune shown, as heard, as a FLAC file (export_audio.js).
+btnSave?.addEventListener('click', () => {
+  const t = _shown;
+  if (canSaveAudio(t)) saveAudio(t);
+});
+
+// ── More ways to save (▾ joined to Save audio): a menu of Audio only (FLAC),
+// Audio and source (ZIP) — for the tunes export_audio.sourceOffered names,
+// for the accounts the server's options allow — and, with the server's
+// switch on, Logic Pro project (ZIP) and a tracker module's MIDI file
+// (logicOffered / midiOffered).  ▾ shows when one of them is.  The menu is in the
+// panel (its focus trap covers it); its keys are its own (Escape closes it,
+// not the panel; ←/→ don't change the track).
+let _saveOpts = null, _saveMenu = null;
+let _saveMenuFor = '';             // (the tune it was opened for: _menuKey)
+const _menuKey = (t) => (t ? `${t.id}|${t.subsong ?? ''}` : '');
+function _paintSaveMore() {
+  if (!btnSaveMore || !btnSave) return;
+  const t = _shown;
+  const on = !btnSave.hidden && (sourceOffered(t, _saveOpts, voicesOffered) || logicOffered(t, _saveOpts));
+  const had = !on && document.activeElement === btnSaveMore;
+  btnSaveMore.hidden = !on;
+  if (had) btnSave.focus({ preventScroll: true });        // (▾ gone under focus: Save audio beside it)
+  btnSave.classList.toggle('is-split', on);
+  if (!on && _saveMenu) _closeSaveMenu(false);
+  if (!_saveOpts && t && canSaveAudio(t)) {
+    exportOptions().then((o) => { if (o && !_saveOpts) { _saveOpts = o; if (isOpen()) _paintSaveMore(); } });
+  }
+}
+// (a tune found to have no Voices tab after all: its ▾, where only those get one)
+globalThis.addEventListener?.('sb:voices-offer', () => { if (_shown && isOpen()) _paintSaveMore(); });
+// (the options changed — Logic Pro and MIDI turned on or off: read again; ▾
+// and its menu as they are until the new ones are in — the latest read wins)
+let _saveOptsGen = 0;
+globalThis.addEventListener?.('sb:export-options', () => {
+  const my = ++_saveOptsGen;
+  exportOptions().then((o) => {
+    if (!o || my !== _saveOptsGen) return;
+    _saveOpts = o;
+    if (_shown && isOpen()) _paintSaveMore();
+  });
+});
+
+function _saveMenuItems() { return _saveMenu ? [..._saveMenu.querySelectorAll('.ctx-item')] : []; }
+
+function _openSaveMenu() {
+  _closeSaveMenu(false);
+  if (!panel || !btnSaveMore || btnSaveMore.hidden) return;
+  _saveMenuFor = _menuKey(_shown);
+  const m = document.createElement('div');
+  m.className = 'ctx-menu ti-save-menu';
+  m.setAttribute('role', 'menu');
+  m.setAttribute('aria-labelledby', 'ti-save-more');
+  const item = (text, sub, fn) => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'ctx-item';
+    b.setAttribute('role', 'menuitem');
+    b.tabIndex = -1;
+    b.textContent = text;
+    if (sub) {
+      const s = document.createElement('span');
+      s.className = 'ctx-item-sub';
+      s.textContent = sub;
+      b.appendChild(s);
+    }
+    b.addEventListener('click', () => {
+      const t = _shown;
+      _closeSaveMenu(true);
+      if (canSaveAudio(t)) fn(t);
+    });
+    m.appendChild(b);
+  };
+  const t = _shown;
+  item('Audio only (FLAC)', '', saveAudio);
+  if (sourceOffered(t, _saveOpts, voicesOffered)) {
+    item('Audio and source (ZIP)', 'The FLAC and the tune’s source, with About these files.txt', saveAudioWithSource);
+  }
+  if (logicOffered(t, _saveOpts)) item('Logic Pro project (ZIP)', '', saveLogicProject);
+  if (midiOffered(t, _saveOpts, trackerOffered)) item(midiLabel(t, _saveOpts), '', saveMidi);
+  m.addEventListener('keydown', _onSaveMenuKey);
+  // Under ▾, its right edge on ▾'s; above it when there is no room below.
+  m.style.cssText = 'position:absolute;left:0;top:0;visibility:hidden';
+  m.style.maxWidth = `${Math.max(160, Math.min(320, panel.clientWidth - 24))}px`;
+  panel.appendChild(m);
+  const o = m.getBoundingClientRect(), r = btnSaveMore.getBoundingClientRect();
+  const below = r.bottom + 4 + o.height <= window.innerHeight - 6;
+  const x = Math.max(6, r.right - o.width), y = below ? r.bottom + 4 : Math.max(6, r.top - 4 - o.height);
+  m.style.left = `${Math.round(x - o.left)}px`;
+  m.style.top = `${Math.round(y - o.top)}px`;
+  m.style.visibility = '';
+  _saveMenu = m;
+  btnSaveMore.setAttribute('aria-expanded', 'true');
+  document.addEventListener('mousedown', _onSaveMenuOutside, true);
+  _saveMenuItems()[0]?.focus({ preventScroll: true });
+}
+
+// ``back``: focus goes to ▾ (a key closed it, or an item was chosen).
+function _closeSaveMenu(back) {
+  if (!_saveMenu) return;
+  const had = _saveMenu.contains(document.activeElement);
+  _saveMenu.remove();
+  _saveMenu = null;
+  btnSaveMore?.setAttribute('aria-expanded', 'false');
+  document.removeEventListener('mousedown', _onSaveMenuOutside, true);
+  if (!(back || had)) return;
+  // (▾ gone meanwhile — its tune lost the offer: Save audio beside it)
+  const to = btnSaveMore && !btnSaveMore.hidden ? btnSaveMore : btnSave && !btnSave.hidden ? btnSave : null;
+  to?.focus({ preventScroll: true });
+}
+
+// The key after ``el`` in the panel's Tab order (the last: the first).
+function _focusAfter(el) {
+  const all = [...panel.querySelectorAll('a[href], button:not([disabled]), '
+    + 'input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), '
+    + '[tabindex]:not([tabindex="-1"])')].filter(
+    (x) => !x.closest('[hidden]') && x.offsetParent !== null && x.getAttribute('tabindex') !== '-1');
+  const i = all.indexOf(el);
+  if (i >= 0 && all.length > 1) all[(i + 1) % all.length].focus({ preventScroll: true });
+}
+
+function _onSaveMenuOutside(e) {
+  if (_saveMenu && !_saveMenu.contains(e.target) && e.target !== btnSaveMore) _closeSaveMenu(false);
+}
+
+function _onSaveMenuKey(e) {
+  const items = _saveMenuItems();
+  const at = items.indexOf(document.activeElement);
+  const k = e.key;
+  if (k === 'Escape') { e.preventDefault(); e.stopPropagation(); _closeSaveMenu(true); return; }
+  if (k === 'Tab') {
+    // (the menu is ▾'s: Tab goes on to the key after ▾, Shift+Tab back to ▾ —
+    // over whatever the panel's focus trap did first)
+    e.preventDefault();
+    _closeSaveMenu(true);
+    if (!e.shiftKey) _focusAfter(btnSaveMore);
+    return;
+  }
+  if (k === 'ArrowLeft' || k === 'ArrowRight') { e.preventDefault(); e.stopPropagation(); return; }
+  let to = -1;
+  if (k === 'ArrowDown') to = (at + 1) % items.length;
+  else if (k === 'ArrowUp') to = (at - 1 + items.length) % items.length;
+  else if (k === 'Home') to = 0;
+  else if (k === 'End') to = items.length - 1;
+  if (to < 0) return;
+  e.preventDefault();
+  e.stopPropagation();
+  items[to]?.focus({ preventScroll: true });
+}
+
+btnSaveMore?.addEventListener('click', () => {
+  if (_saveMenu) _closeSaveMenu(true); else _openSaveMenu();
+});
+btnSaveMore?.addEventListener('keydown', (e) => {
+  if (e.key === 'ArrowDown' && !_saveMenu) { e.preventDefault(); _openSaveMenu(); }
+});
 
 export const TrackInfo = { open, openSingle, close, isOpen };

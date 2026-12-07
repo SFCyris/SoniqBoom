@@ -28,11 +28,12 @@ export function subsongVirtualTrack(base, wire, { count = 0, start = 1, lengths 
 }
 // Formats that can hold several tunes whose row may not know it yet: console
 // rips (libgme; HES / KSS are counted when played or opened), GoatTracker
-// songs and FamiTracker modules — their track-info panel shows the tune list
-// even though they have no module details — and tracker modules (several
-// subsongs: the phone's Now Playing asks for their tune list too).
+// songs, FamiTracker modules and XMIDI files (several songs of a game) —
+// their track-info panel shows the tune list even though they have no module
+// details — and tracker modules (several subsongs: the phone's Now Playing
+// asks for their tune list too).
 export const TUNE_CHIP_FORMAT_NAMES = new Set(['NSF', 'NSFe', 'GBS', 'AY', 'SAP', 'KSS', 'HES',
-                                               'GoatTracker', 'FamiTracker',
+                                               'GoatTracker', 'FamiTracker', 'XMIDI',
                                                ...TRACKER_FORMAT_NAMES]);
 
 // A multi-tune file's tune count for the list badge ("5 tunes"), 0 when it

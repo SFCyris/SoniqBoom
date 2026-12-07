@@ -7,6 +7,8 @@
  *
  *   sunvoxrender [-r rate] [-m max_seconds] [-f fade_ms] FILE OUT.wav
  *   sunvoxrender -i FILE
+ *   sunvoxrender [-M module,module…] [-g NOTES.txt] [-r rate] [-m max_seconds]
+ *                [-f fade_ms] FILE [OUT.wav]
  *   sunvoxrender --version
  *
  * Length: the project's own (sv_get_song_length_frames — its last pattern's
@@ -41,7 +43,18 @@
  * too); that run renders and removes the folder.  Exit status 0 with audio
  * written (-i: with the project read), 1 on a file that isn't a SunVox
  * project or that the library can't load, on an empty project or a failed
- * write, 2 on usage. */
+ * write, 2 on usage.
+ *
+ * 1.3, for the Logic Pro export (soniqboom/api/deep_sunvox.py):
+ * -M LIST (module numbers, comma-separated) renders the project with those
+ * modules muted: the mute flag SunVox's own Mute sets (PSYNTH_FLAG_MUTE) is
+ * set in each one's flags in a copy of the file in memory, which the library
+ * loads (sv_load_from_memory) — a muted module still plays its notes, its
+ * output is silence, every other module plays as in the full render.  A
+ * module that is not muted after the load is exit status 1.  -g NOTES.txt
+ * writes what the project plays, read with the library's API (see
+ * write_notes); without OUT.wav nothing is rendered.  Without -M and -g the
+ * output is byte-for-byte that of 1.2. */
 
 #ifndef __APPLE__
 #define _GNU_SOURCE                    /* (glibc: nftw, mkdtemp) */
@@ -64,6 +77,7 @@
 #ifndef SUNVOX_LIB_VERSION
 #define SUNVOX_LIB_VERSION "unknown"
 #endif
+#define SUNVOXRENDER_VERSION "1.3"
 
 static void put32(unsigned char *p, uint32_t v) {
   p[0] = v & 0xff; p[1] = (v >> 8) & 0xff; p[2] = (v >> 16) & 0xff; p[3] = (v >> 24) & 0xff;
@@ -90,8 +104,144 @@ static void wav_header(unsigned char *h, uint32_t rate, uint32_t data_bytes) {
 
 static int usage(void) {
   fprintf(stderr, "usage: sunvoxrender [-r rate] [-m max_seconds] [-f fade_ms] FILE OUT.wav\n"
-                  "       sunvoxrender -i FILE\n");
+                  "       sunvoxrender -i FILE\n"
+                  "       sunvoxrender [-M module,module...] [-g NOTES.txt] [same options] FILE "
+                  "[OUT.wav]\n");
   return 2;
+}
+
+#define MAX_MUTES 1024
+
+/* "3,5,12" into ``mods`` (at most MAX_MUTES numbers, each 1..65534).  The
+   count, or -1 on a malformed list. */
+static int parse_mutes(const char *s, int *mods) {
+  int n = 0;
+  while (*s) {
+    char *end = NULL;
+    long v = strtol(s, &end, 10);
+    if (end == s || v < 1 || v > 65534 || n >= MAX_MUTES) return -1;
+    mods[n++] = (int)v;
+    if (*end == ',') end++;
+    else if (*end) return -1;
+    s = end;
+  }
+  return n;
+}
+
+/* Sets the mute flag (PSYNTH_FLAG_MUTE: bit 7 of a module's "SFFF" flags)
+   of the modules ``mods`` in the project file ``d``.  Its module slots are
+   its "SEND" blocks in order, the output first (slot 0) — an empty slot is a
+   SEND alone, a module its SFFF … SEND (lib_sunvox/sunvox_engine_save_proj.cpp,
+   the loader numbers them the same way).  The number set. */
+static int mute_in_file(unsigned char *d, size_t n, const int *mods, int nm) {
+  size_t i = 8, flags = 0;                       /* (after "SVOX" and its size) */
+  int m = 0, hits = 0;
+  while (i + 8 <= n) {
+    uint32_t sz = (uint32_t)d[i + 4] | (uint32_t)d[i + 5] << 8 | (uint32_t)d[i + 6] << 16
+                  | (uint32_t)d[i + 7] << 24;
+    if (sz > n - i - 8) break;
+    if (memcmp(d + i, "SFFF", 4) == 0 && sz == 4) {
+      flags = i + 8;                             /* (the slot's flags) */
+    } else if (memcmp(d + i, "SEND", 4) == 0) {
+      for (int k = 0; flags && k < nm; k++)
+        if (mods[k] == m) {
+          d[flags] |= 0x80;
+          hits++;
+          break;
+        }
+      m++;
+      flags = 0;
+    }
+    i += 8 + (size_t)sz;
+  }
+  return hits;
+}
+
+/* One field of the notes file: no tabs, line breaks or control characters. */
+static void put_field(FILE *lg, const char *s) {
+  if (!s || !*s) { fputc('-', lg); return; }
+  for (const unsigned char *p = (const unsigned char *)s; *p; p++)
+    fputc(*p < 0x20 || *p == 0x7f ? ' ' : *p, lg);
+}
+
+static void put_links(FILE *lg, const int *links, int n) {
+  int any = 0;
+  for (int i = 0; links && i < n; i++) {
+    if (links[i] < 0) continue;
+    fprintf(lg, any ? ",%d" : "%d", links[i]);
+    any = 1;
+  }
+  if (!any) fputc('-', lg);
+}
+
+/* -g: what the loaded project plays, as text (tab-separated):
+     sunvoxrender-notes 1
+     rate R / frames F (the render's length) / lines L (the song's)
+     line I FRAME BPM TPL          (every line of the song: where it starts)
+     module N FLAGS INPUTS OUTPUTS RELNOTE FINETUNE TYPE NAME
+                                   (every module slot in use; FLAGS the
+                                    library's SV_MODULE_FLAG_*; links "a,b" or -;
+                                    its relative note and finetune)
+     pattern P X Y TRACKS LINES MUTED NAME
+     ev P TRACK LINE NN VV MM CCEE XXYY   (every event that isn't empty)
+     end
+   0, or -1 where the library won't tell. */
+static int write_notes(FILE *lg, long rate, uint64_t frames) {
+  uint32_t lines = sv_get_song_length_lines(0);
+  fprintf(lg, "sunvoxrender-notes 1\nrate\t%ld\nframes\t%llu\nlines\t%u\n", rate,
+          (unsigned long long)frames, lines);
+  if (lines) {
+    uint32_t *at = (uint32_t *)malloc(sizeof(uint32_t) * lines);
+    uint32_t *sp = (uint32_t *)malloc(sizeof(uint32_t) * lines);
+    if (!at || !sp || sv_get_time_map(0, 0, (int)lines, at, SV_TIME_MAP_FRAMECNT) != 0
+        || sv_get_time_map(0, 0, (int)lines, sp, SV_TIME_MAP_SPEED) != 0) {
+      free(at);
+      free(sp);
+      return -1;
+    }
+    for (uint32_t i = 0; i < lines; i++)
+      fprintf(lg, "line\t%u\t%u\t%u\t%u\n", i, at[i], sp[i] & 0xFFFF, sp[i] >> 16);
+    free(at);
+    free(sp);
+  }
+  int mods = sv_get_number_of_modules(0);
+  for (int m = 0; m < mods; m++) {
+    uint32_t f = sv_get_module_flags(0, m);
+    if (!(f & SV_MODULE_FLAG_EXISTS)) continue;
+    fprintf(lg, "module\t%d\t%u\t", m, f & 0xFFFF);
+    put_links(lg, sv_get_module_inputs(0, m), (int)((f & SV_MODULE_INPUTS_MASK) >> SV_MODULE_INPUTS_OFF));
+    fputc('\t', lg);
+    put_links(lg, sv_get_module_outputs(0, m),
+              (int)((f & SV_MODULE_OUTPUTS_MASK) >> SV_MODULE_OUTPUTS_OFF));
+    uint32_t ft = sv_get_module_finetune(0, m);
+    fprintf(lg, "\t%d\t%d\t", (int)(int16_t)(ft >> 16), (int)(int16_t)(ft & 0xFFFF));
+    put_field(lg, sv_get_module_type(0, m));
+    fputc('\t', lg);
+    put_field(lg, sv_get_module_name(0, m));
+    fputc('\n', lg);
+  }
+  int pats = sv_get_number_of_patterns(0);
+  for (int p = 0; p < pats; p++) {
+    int tracks = sv_get_pattern_tracks(0, p), plines = sv_get_pattern_lines(0, p);
+    sunvox_note *data = sv_get_pattern_data(0, p);
+    if (tracks <= 0 || plines <= 0 || !data) continue;
+    sv_lock_slot(0);
+    int muted = sv_pattern_mute(0, p, -1);
+    sv_unlock_slot(0);
+    fprintf(lg, "pattern\t%d\t%d\t%d\t%d\t%d\t%d\t", p, sv_get_pattern_x(0, p),
+            sv_get_pattern_y(0, p), tracks, plines, muted > 0);
+    put_field(lg, sv_get_pattern_name(0, p));
+    fputc('\n', lg);
+    for (int l = 0; l < plines; l++)
+      for (int t = 0; t < tracks; t++) {
+        const sunvox_note *e = &data[l * tracks + t];
+        if (e->note || e->vel || e->module || e->ctl || e->ctl_val)
+          fprintf(lg, "ev\t%d\t%d\t%d\t%u\t%u\t%u\t%u\t%u\n", p, t, l, e->note, e->vel,
+                  e->module, e->ctl, e->ctl_val);
+      }
+  }
+  fputs("end\n", lg);
+  return 0;
 }
 
 /* Does the file start like a SunVox project ("SVOX" + a chunk)? */
@@ -211,19 +361,26 @@ static void print_title(const char *name) {
   fputc('\n', stdout);
 }
 
-static int run(const char *in, const char *out, int info, long rate, long max_s, long fade_ms);
+static int run(const char *in, const char *out, int info, long rate, long max_s, long fade_ms,
+               const int *mutes, int nmutes, const char *notes);
 
 int main(int argc, char **argv) {
   long rate = 44100, max_s = 1800, fade_ms = 8000;
-  int info = 0;
-  const char *in = NULL, *out = NULL;
+  int info = 0, nmutes = 0;
+  static int mutes[MAX_MUTES];
+  const char *in = NULL, *out = NULL, *notes = NULL, *mute_list = NULL;
   if (argc == 2 && strcmp(argv[1], "--version") == 0) {
-    printf("sunvoxrender 1.2 (SunVox Library %s)\n", SUNVOX_LIB_VERSION);
+    printf("sunvoxrender %s (SunVox Library %s)\n", SUNVOXRENDER_VERSION, SUNVOX_LIB_VERSION);
     return 0;
   }
   for (int i = 1; i < argc; i++) {
     if (strcmp(argv[i], "-i") == 0) {
       info = 1;
+    } else if (strcmp(argv[i], "-M") == 0 && i + 1 < argc && !mute_list) {
+      mute_list = argv[++i];
+      if ((nmutes = parse_mutes(mute_list, mutes)) < 0) return usage();
+    } else if (strcmp(argv[i], "-g") == 0 && i + 1 < argc && !notes) {
+      notes = argv[++i];
     } else if (argv[i][0] == '-' && argv[i][1] && i + 1 < argc && strchr("rmf", argv[i][1])
                && argv[i][2] == '\0') {
       char *end = NULL;
@@ -243,7 +400,7 @@ int main(int argc, char **argv) {
       return usage();
     }
   }
-  if (!in || (!info && !out) || (info && out)
+  if (!in || (!info && !out && !notes) || (info && (out || notes || mute_list))
       || (rate != 44100 && rate != 48000 && rate != 96000)
       || max_s < 1 || max_s > 7200 || fade_ms < 0)
     return usage();
@@ -252,14 +409,16 @@ int main(int argc, char **argv) {
     fprintf(stderr, "sunvoxrender: not a SunVox project: %s\n", in);
     return 1;
   }
-  static char in_abs[PATH_MAX], out_abs[PATH_MAX];
+  static char in_abs[PATH_MAX], out_abs[PATH_MAX], notes_abs[PATH_MAX];
   if (absolute(in, in_abs, sizeof in_abs) != 0
-      || (out && absolute(out, out_abs, sizeof out_abs) != 0)) {
+      || (out && absolute(out, out_abs, sizeof out_abs) != 0)
+      || (notes && absolute(notes, notes_abs, sizeof notes_abs) != 0)) {
     fprintf(stderr, "sunvoxrender: can't open %s\n", in);
     return 1;
   }
   in = in_abs;
   if (out) out = out_abs;
+  if (notes) notes = notes_abs;
   const char *given = NULL;
 #ifdef __APPLE__
   given = getenv("SUNVOXRENDER_HOME");          /* (made by the run that started this one) */
@@ -303,13 +462,14 @@ int main(int argc, char **argv) {
     leave_home();
     return 1;
   }
-  int rc = run(in, out, info, rate, max_s, fade_ms);
+  int rc = run(in, out, info, rate, max_s, fade_ms, mute_list ? mutes : NULL, nmutes, notes);
   leave_home();
   return rc;
 }
 
 /* The render (``main`` after its checks, in the library's own folder). */
-static int run(const char *in, const char *out, int info, long rate, long max_s, long fade_ms) {
+static int run(const char *in, const char *out, int info, long rate, long max_s, long fade_ms,
+               const int *mutes, int nmutes, const char *notes) {
   uint32_t flags = SV_INIT_FLAG_OFFLINE | SV_INIT_FLAG_AUDIO_INT16 | SV_INIT_FLAG_ONE_THREAD
                    | SV_INIT_FLAG_NO_DEBUG_OUTPUT;
   if (sv_init(NULL, (int)rate, 2, flags) < 0) {
@@ -317,11 +477,39 @@ static int run(const char *in, const char *out, int info, long rate, long max_s,
     return 1;
   }
   sv_open_slot(0);
-  if (sv_load(0, in) != 0) {
+  int loaded;
+  if (mutes) {
+    /* (-M: the file in memory, the modules' mute flags set) */
+    unsigned char *d = NULL;
+    long size = -1;
+    FILE *f = fopen(in, "rb");
+    if (f && fseek(f, 0, SEEK_END) == 0 && (size = ftell(f)) > 8 && fseek(f, 0, SEEK_SET) == 0
+        && (d = (unsigned char *)malloc((size_t)size)) != NULL
+        && fread(d, 1, (size_t)size, f) == (size_t)size) {
+      mute_in_file(d, (size_t)size, mutes, nmutes);
+      loaded = sv_load_from_memory(0, d, (uint32_t)size);
+    } else {
+      loaded = -1;
+    }
+    if (f) fclose(f);
+    free(d);
+  } else {
+    loaded = sv_load(0, in);
+  }
+  if (loaded != 0) {
     fprintf(stderr, "sunvoxrender: not a SunVox project this library can load: %s\n", in);
     sv_close_slot(0);
     sv_deinit();
     return 1;
+  }
+  for (int k = 0; mutes && k < nmutes; k++) {
+    if (!(sv_get_module_flags(0, mutes[k]) & SV_MODULE_FLAG_MUTE)) {
+      fprintf(stderr, "sunvoxrender: %s: module %d can't be muted (no such module)\n", in,
+              mutes[k]);
+      sv_close_slot(0);
+      sv_deinit();
+      return 1;
+    }
   }
   uint64_t total = sv_get_song_length_frames(0);
   if (info) {
@@ -336,6 +524,24 @@ static int run(const char *in, const char *out, int info, long rate, long max_s,
     sv_close_slot(0);
     sv_deinit();
     return 1;
+  }
+  if (notes) {
+    FILE *lg = fopen(notes, "w");
+    const uint64_t capped = total > (uint64_t)max_s * (uint64_t)rate
+                            ? (uint64_t)max_s * (uint64_t)rate : total;
+    int bad = !lg || write_notes(lg, rate, capped) != 0;
+    if (lg && fclose(lg) != 0) bad = 1;
+    if (bad) {
+      fprintf(stderr, "sunvoxrender: can't write %s\n", notes);
+      sv_close_slot(0);
+      sv_deinit();
+      return 1;
+    }
+    if (!out) {
+      sv_close_slot(0);
+      sv_deinit();
+      return 0;
+    }
   }
 
   FILE *fp = fopen(out, "wb");

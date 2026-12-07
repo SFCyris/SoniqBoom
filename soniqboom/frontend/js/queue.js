@@ -35,7 +35,7 @@ import { fmtShort, fmtFamily, fmtTotal, counterDigits } from './playlist/hero.js
 import { createWaveStore } from './playlist/waves.js';
 import {
   createWavePainter, rowTops, flipFrom, createDropLine, gapAt, bindLongPressDrag, moveTarget, aheadOf,
-  fmtDur, esc, NARROW_WAVES,
+  placeBack, fmtDur, esc, NARROW_WAVES,
 } from './playlist/listkit.js';
 
 // ── DOM refs ──────────────────────────────────────────────────────────────────
@@ -169,6 +169,7 @@ document.getElementById('btn-queue-clear').addEventListener('click', async () =>
   const count = q.length;
   const snap = Player.snapshotQueue();
 
+  _dismissRowUndo();                 // (its rows' neighbours go with the queue)
   Player.setQueue([], 0);
 
   _offerUndo(count, snap);
@@ -193,6 +194,9 @@ let _dragTrack = null;            // …and the entry it was when the drag began
 function _makeRow() {
   const row = document.createElement('div');
   row.className = 'queue-row qx-row';
+  // A list item, and the list's one Tab stop when it is the roving row (below).
+  row.setAttribute('role', 'listitem');
+  row.tabIndex = -1;
   // Drag begins from the handle only (it is draggable) — a touch long-press
   // makes the row itself draggable for a moment (below).
   row.draggable = false;
@@ -214,6 +218,8 @@ function _makeRow() {
   row.__num = row.querySelector('.qx-num');
   row.__icon = row.querySelector('.queue-playing-icon');
   row.__dur = row.querySelector('.queue-track-dur');
+  row.__rm = row.querySelector('.queue-remove-btn');
+  row.__rm.tabIndex = -1;                 // (Tab reaches the roving row's × only — _syncRoving)
   // The cover fades in on a successful decode; on error the <img> stays (it is
   // opacity:0, the format placeholder shows through) — app.js re-busts every
   // /api/art/ <img> in the DOM when a remote cover arrives later (art_ready).
@@ -245,7 +251,11 @@ function _fillRow(row, i) {
   if (row.className !== cls) row.className = cls;
   const sk = dim ? reason : undefined;
   if (row.dataset.skip !== sk) { if (sk) row.dataset.skip = sk; else delete row.dataset.skip; }
-  if (row.dataset.idx !== String(i)) row.dataset.idx = i;
+  if (row.dataset.idx !== String(i)) {
+    row.dataset.idx = i;
+    row.setAttribute('aria-posinset', String(i + 1));
+  }
+  if (row.__setsize !== q.length) { row.__setsize = q.length; row.setAttribute('aria-setsize', String(q.length)); }
   if (row.__playing !== playing) {
     row.__playing = playing;
     if (playing) row.setAttribute('aria-current', 'true'); else row.removeAttribute('aria-current');
@@ -267,6 +277,8 @@ function _fillRow(row, i) {
     row.querySelector('.queue-track-titlerow').innerHTML = titleHtml;
     row.__titleHtml = titleHtml;
   }
+  const rmLabel = `Remove ${track.title || 'this track'} from queue`;
+  if (row.__rmLabel !== rmLabel) { row.__rmLabel = rmLabel; row.__rm.setAttribute('aria-label', rmLabel); }
   const artist = track.artist || track.album_artist || '';
   if (row.__artist !== artist) { row.querySelector('.queue-track-artist').textContent = artist; row.__artist = artist; }
   // (A rendered format's length arrives after the row was built: the track
@@ -305,9 +317,10 @@ const _vl = createVirtualList({
   make: _makeRow,
   fill: _fillRow,
   keyOf: (i) => Player.queue[i],
-  spacer: () => { const d = document.createElement('div'); d.className = 'vl-spacer'; return d; },
+  spacer: () => { const d = document.createElement('div'); d.className = 'vl-spacer'; d.setAttribute('role', 'none'); return d; },
   setSpacer: (el, px) => { el.style.height = px + 'px'; },
   onResize: () => _waveRelayout(),
+  onRender: () => _syncRoving(),
 });
 
 // ── Mini waveforms ────────────────────────────────────────────────────────────
@@ -432,6 +445,7 @@ function refresh() {
   // replace what is playing now with the old queue.
   // (Rows Radio Mode appends on its own are not "a new queue the listener started".)
   if (_undoToast && !_undoToast.isConnected) _undoToast = null;   // (closed — timed out, ×, Escape — with its snapshot)
+  if (_rowUndo && !_rowUndo.toast.isConnected) _rowUndo = null;
   if (_undoToast && q.length && Player.autoAhead < q.length) _dismissUndoToast();
 
   // The panel is closed most of the time, and 'queuechange' fires on every
@@ -484,13 +498,145 @@ rowsEl.addEventListener('click', (e) => {
   if (!Player.queue[i]) return;
   if (e.target.closest('.queue-remove-btn')) {
     e.stopPropagation();
-    const tops = _rowTops();
-    Player.removeFromQueue(i);       // queuechange → refresh() repaints the rows
-    _flipFrom(tops);
+    _removeRow(i);
     return;
   }
   Player.setQueue(Player.queue, i);
 });
+
+// ── Keyboard ──────────────────────────────────────────────────────────────────
+// The rows are one Tab stop (a roving tabindex): the row last focused — kept by
+// its ENTRY, so it survives moves and the pool recycling rows — else the
+// playing row, else the first on screen.  On a row: ↑ / ↓ / Home / End move
+// between rows, Enter plays it, Alt+↑ / ↓ moves it (announced), Delete / ⌫
+// removes it (with Undo).  The keys it uses go no further (↑ / ↓ are the
+// volume, Enter plays the library's focused track, app-wide).
+let _rovEntry = null;          // the entry whose row is the Tab stop
+let _rovAt = -1;               // …its index when last looked up
+
+function _rovIdx() {
+  const q = Player.queue;
+  if (_rovEntry && q[_rovAt] !== _rovEntry) _rovAt = q.indexOf(_rovEntry);
+  if (!_rovEntry || _rovAt < 0) { _rovEntry = null; _rovAt = -1; }
+  return _rovAt;
+}
+
+function _syncRoving() {
+  const rows = _vl.rows();
+  if (!rows.length) return;
+  const at = _rovIdx();
+  const stop = (at >= 0 && _vl.rowFor(at)) || _vl.rowFor(_playingIdx())
+    || _vl.rowFor(_vl.firstVisible().idx) || rows[0];
+  // (…and its × the only one Tab reaches: Delete removes from any row)
+  for (const r of rows) {
+    const ti = r === stop ? 0 : -1;
+    if (r.tabIndex !== ti) { r.tabIndex = ti; if (r.__rm) r.__rm.tabIndex = ti; }
+  }
+}
+
+function _focusRow(i) {
+  const q = Player.queue;
+  if (!q.length) return;
+  i = Math.max(0, Math.min(q.length - 1, i));
+  _rovEntry = q[i]; _rovAt = i;
+  _vl.scrollToIndex(i, 'nearest');
+  _syncRoving();
+  const row = _vl.rowFor(i);
+  if (row) { try { row.focus({ preventScroll: true }); } catch (_) {} }
+}
+
+rowsEl.addEventListener('focusin', (e) => {
+  const row = _rowOf(e);
+  if (!row) return;
+  const i = +row.dataset.idx;
+  if (Player.queue[i] && Player.queue[i] !== _rovEntry) { _rovEntry = Player.queue[i]; _rovAt = i; _syncRoving(); }
+});
+
+rowsEl.addEventListener('keydown', (e) => {
+  const row = _rowOf(e);
+  if (!row || e.metaKey || e.ctrlKey) return;
+  const i = +row.dataset.idx;
+  if (!Player.queue[i]) return;
+  const onRow = e.target === row;
+  const k = e.key;
+  let act = null;
+  if (e.altKey) {
+    if (onRow && (k === 'ArrowUp' || k === 'ArrowDown')) act = () => _moveRow(i, k === 'ArrowDown' ? 1 : -1);
+  } else if (k === 'Delete' || k === 'Backspace') {
+    if (e.repeat) { e.preventDefault(); e.stopPropagation(); return; }   // (held down: one row, not the queue)
+    act = () => _removeRow(i);
+  } else if (onRow) {
+    if (k === 'Enter') act = () => Player.setQueue(Player.queue, i);
+    else if (k === 'ArrowDown') act = () => _focusRow(i + 1);
+    else if (k === 'ArrowUp') act = () => _focusRow(i - 1);
+    else if (k === 'Home') act = () => _focusRow(0);
+    else if (k === 'End') act = () => _focusRow(Player.queue.length - 1);
+  }
+  if (!act) return;
+  e.preventDefault();
+  e.stopPropagation();
+  act();
+});
+
+// Alt+↑ / ↓: one place up / down, the focus going with it.
+function _moveRow(i, d) {
+  const to = i + d;
+  if (to < 0 || to >= Player.queue.length) return;
+  const tops = _rowTops();
+  Player.moveInQueue(i, to);       // queuechange → refresh() repaints the rows
+  _flipFrom(tops);
+  _focusRow(to);
+  Toast.announce(`Moved to position ${to + 1}`);
+}
+
+// ── Remove a row, with Undo ───────────────────────────────────────────────────
+// × and Delete remove at once; the offer toast's Undo puts the row back where
+// it was — next to the same neighbours, wherever they are now.  Removals made
+// while the offer is up join it ("Removed 3 tracks"), undone last first.
+let _rowUndo = null;           // { toast, recs: [{track, at, prev, next, current, extra}] }
+
+function _removeRow(i) {
+  const q = Player.queue;
+  const track = q[i];
+  if (!track) return;
+  const hadFocus = rowsEl.contains(document.activeElement);
+  const near = { at: i, prev: q[i - 1], next: q[i + 1] };
+  const tops = _rowTops();
+  const rec = Player.removeFromQueue(i);   // queuechange → refresh() repaints the rows
+  _flipFrom(tops);
+  if (hadFocus) {
+    if (Player.queue.length) _focusRow(Math.min(i, Player.queue.length - 1));
+    else { try { document.getElementById('btn-queue-close').focus({ preventScroll: true }); } catch (_) {} }
+  }
+  if (rec) _offerRowUndo({ ...rec, ...near });
+}
+
+function _offerRowUndo(rec) {
+  const live = _rowUndo && _rowUndo.toast.isConnected && !_rowUndo.toast._sbLeaving;
+  const recs = live ? [..._rowUndo.recs, rec] : [rec];
+  _dismissRowUndo();
+  const msg = recs.length === 1 ? `Removed "${recs[0].track.title || 'track'}"` : `Removed ${recs.length} tracks`;
+  const u = { recs, toast: null };
+  u.toast = Toast.action(msg, 'Undo', () => {
+    if (_rowUndo === u) _rowUndo = null;
+    let back = 0;
+    try {
+      for (const r of [...recs].reverse()) {
+        if (Player.queue.includes(r.track)) continue;   // (a new queue that has it again)
+        const at = placeBack(Player.queue, r);
+        if (at >= 0 && Player.reinsertInQueue(at, r)) back++;
+      }
+    } catch (e) { console.error('Queue undo failed', e); }   // (Toast swallows errors)
+    if (!back) Toast.info('The queue has changed since — nothing to put back.');
+    refresh();
+  }, UNDO_WINDOW_MS);
+  _rowUndo = u;
+}
+
+function _dismissRowUndo() {
+  if (_rowUndo) Toast.dismiss(_rowUndo.toast);
+  _rowUndo = null;
+}
 
 // ── Drag to reorder ───────────────────────────────────────────────────────────
 // The handle starts the drag; the list may scroll (and recycle the dragged row)

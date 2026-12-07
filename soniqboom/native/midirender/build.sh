@@ -13,7 +13,8 @@
 # libopnmidi/ and munt/ folders).  Without source folders the
 # release archives are downloaded from GitHub and checked against their
 # SHA-256 (ADLMIDI_SHA256 / OPNMIDI_SHA256 / MUNT_SHA256).  Each library is
-# built unmodified as a static library with its own CMake build:
+# built as a static library with its own CMake build — libOPNMIDI and
+# libmt32emu unmodified, libADLMIDI with patches/*.patch applied:
 #   * libADLMIDI with its embedded FM banks minus the "grey zone" ones whose
 #     terms are unclear (BUILD_NO_GREY_BANKS), the Nuked OPL3 and DOSBox
 #     emulators, the MIDI sequencer and XMI support;
@@ -26,7 +27,7 @@
 #     user's (Settings → Renderers → MT-32 ROM folder).
 # libADLMIDI is required; a libOPNMIDI or libmt32emu that fails to build
 # leaves midirender without OPN2 / MT-32 (`midirender -L` lists what it has).
-# Needs cmake, make, a C and a C++14 compiler and curl.  Licences:
+# Needs cmake, make, patch, a C and a C++14 compiler and curl.  Licences:
 # soniqboom/native/midirender/README.md.
 set -eu
 
@@ -77,6 +78,21 @@ else
     "https://github.com/munt/munt/archive/refs/tags/munt_$MUNT_VERSION.tar.gz" \
     "$MUNT_SHA256")" || munt_src=""
 fi
+
+# patches/*.patch (made for libADLMIDI 1.6.2.1; README.md, "Changes to
+# libADLMIDI") — on a copy when the source folder is the caller's
+if [ "${2:-}" ]; then
+  cp -R "$adl_src" "$work/src-libADLMIDI-patched"
+  adl_src="$work/src-libADLMIDI-patched"
+fi
+# (-N: a source folder that has a patch already is an error, not a patch
+# taken back out; -F0: the patch's lines as they are, no near match)
+[ -f "$here/patches/libadlmidi-durated-notes.patch" ] \
+  || { echo "build.sh: patches/libadlmidi-durated-notes.patch is missing" >&2; exit 1; }
+for p in "$here"/patches/*.patch; do
+  (cd "$adl_src" && patch -p1 -N -F0 --no-backup-if-mismatch < "$p" >/dev/null) \
+    || { echo "build.sh: $(basename "$p") does not apply to libADLMIDI $ADLMIDI_VERSION" >&2; exit 1; }
+done
 
 prefix="$work/prefix"
 cmake -S "$adl_src" -B "$work/adl" -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$prefix" \

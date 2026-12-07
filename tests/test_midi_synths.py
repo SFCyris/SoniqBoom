@@ -177,6 +177,48 @@ def test_game_midi_files_scan_by_their_headers(synths, tmp_path, monkeypatch):
             md.extract(f, "g2")
 
 
+def test_an_hmi_or_hmp_song_is_named_by_its_header_not_its_suffix(tmp_path, monkeypatch):
+    # HMI's two formats: a game may name its HMP songs .hmi (Witchaven does)
+    monkeypatch.setattr(md, "midirender_info", lambda path: {"seconds": "12.5"})
+    monkeypatch.setattr(md, "find_midirender", lambda: "/x/midirender")
+    for name, head, fmt in (("a.hmi", b"HMI-MIDISONG061595", "HMI MIDI"),
+                            ("b.hmi", b"HMIMIDIP013195", "HMP MIDI"),
+                            ("c.hmp", b"HMIMIDIP", "HMP MIDI"),
+                            ("d.hmp", b"HMI-MIDISONG061595", "HMI MIDI")):
+        f = tmp_path / name
+        f.write_bytes(head + b"\0" * 64)
+        m = md.extract(f, "h1")
+        assert (m.format, m.duration) == (fmt, 12.5), name
+    for name, body in (("x.hmi", smf()), ("x.hmp", b"\0" * 64)):
+        f = tmp_path / name
+        f.write_bytes(body)
+        with pytest.raises(ValueError):
+            md.extract(f, "h2")
+
+
+def test_a_gmf_song_named_mus_is_a_gmf_song_with_gmf_songs_bank(tmp_path, monkeypatch):
+    # Simon the Sorcerer names its GMF songs MOD<n>.MUS: the suffix of DMX MUS, uade's UFO, C64 Sidplayer
+    from soniqboom.api import stream as st
+    monkeypatch.setattr(md, "midirender_info", lambda path: {"seconds": "64.5"})
+    monkeypatch.setattr(md, "find_midirender", lambda: "/x/midirender")
+    f = tmp_path / "MOD0.MUS"
+    f.write_bytes(b"GMF\x01" + b"\xb1\x7b\x00" * 20)
+    m = md.extract(f, "g1")
+    assert (m.format, m.duration) == ("GMF MIDI", 64.5)
+    # ... the MIDI route (as a DMX MUS song), rendered with the bank a .gmf file plays with
+    assert st._render_ident(str(f), {"format": "GMF MIDI"}) == (st._DMXMUS_ROUTE, False)
+    assert st._midirender_song_args(f, "opl3") == st._midirender_args(".gmf", "opl3")
+    assert st._midirender_song_args(f, "opl3") != st._midirender_args(".mus", "opl3")
+    doom = tmp_path / "e1m1.mus"
+    doom.write_bytes(mus())
+    assert st._midirender_song_args(doom, "opl3") == st._midirender_args(".mus", "opl3")
+    assert st._midirender_song_args(tmp_path / "gone.mus", "opl3") == st._midirender_args(".mus", "opl3")
+    # a GMF header midirender can't load is not listed
+    monkeypatch.setattr(md, "midirender_info", lambda path: {})
+    with pytest.raises(ValueError):
+        md.extract(f, "g2")
+
+
 def test_game_midi_routes_through_the_midi_branch():
     from soniqboom.api import stream as st
     from soniqboom.core import cast_render

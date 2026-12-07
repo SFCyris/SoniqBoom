@@ -38,8 +38,12 @@ These pipelines write it, all in the layout below:
   web player asks for the meters of the track it is playing, once that track
   has been served for 3 s, and waits a further 4 s before it queues.  The
   *Per-voice VU meters for Amiga modules* setting (gear → Renderers →
-  Playback preparation) turns it off.  HivelyTracker (``.hvl``) tunes are
-  rendered by ``hvl2wav`` and have no sidecar.
+  Playback preparation) turns it off.  A SoundMon 1.0 module, which
+  ``soundmonrender`` renders instead of uade, gets its four channels' levels
+  from ``soundmonrender -i -v`` in that pass, at any length, in the same
+  layout as uade's (``soniqboom/core/soundmon1.py``).
+  HivelyTracker (``.hvl``) tunes are rendered by ``hvl2wav`` and have no
+  sidecar.
 * **Console chiptunes played through libgme** (NSF / NSFe, SPC, GBS,
   VGM / VGZ, AY, KSS, SAP, GYM, HES) up to 900 s — one channel per libgme
   voice, named as libgme names it ("Square 1", "DSP 3", "FM 2" …), from one

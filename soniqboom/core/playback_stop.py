@@ -48,6 +48,9 @@ def _playback_tasks() -> "set[asyncio.Task]":
         found.update(getattr(st, "_prewarm_tasks", {}).values())
         found.update(getattr(st, "_TRANSCODE_FILLS", {}).values())
         found.update(getattr(st, "_BG_TASKS", ()))
+    cs = sys.modules.get("soniqboom.core.channel_stream")
+    if cs is not None:
+        found.update(cs.playback_tasks())       # (channels: hub readers + feeders)
     cc = sys.modules.get("soniqboom.core.conversion_cache")
     if cc is not None:
         found.update(getattr(cc, "_detached_renders", ()))

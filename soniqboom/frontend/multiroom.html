@@ -7,7 +7,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>SoniqBoom — Multi-room</title>
-  <link rel="stylesheet" href="/assets/css/multiroom.css?v=2">
+  <link rel="stylesheet" href="/assets/css/multiroom.css?v=4">
 </head>
 <body data-view="landing">
   <div id="mr-app">
@@ -15,6 +15,7 @@
     <!-- ── Landing view ─────────────────────────────────────────────────── -->
     <section id="mr-view-landing" class="mr-view">
       <header class="mr-header">
+        <a class="mr-btn mr-btn-ghost mr-home" href="/">← SoniqBoom</a>
         <div class="mr-logo">🔊 SoniqBoom</div>
         <div class="mr-subtitle">Multi-room sync</div>
       </header>
@@ -77,38 +78,38 @@
               <span id="mr-now-dur">0:00</span>
             </div>
             <div class="mr-now-controls">
-              <button id="mr-ctrl-shuffle" class="mr-btn mr-btn-round mr-btn-toggle" data-emoji="🔀" title="Shuffle">🔀</button>
-              <button id="mr-ctrl-prev" class="mr-btn mr-btn-round" title="Previous">⏮</button>
-              <button id="mr-ctrl-play" class="mr-btn mr-btn-round mr-btn-primary" title="Play/Pause">▶</button>
-              <button id="mr-ctrl-next" class="mr-btn mr-btn-round" title="Next">⏭</button>
-              <button id="mr-ctrl-repeat" class="mr-btn mr-btn-round mr-btn-toggle" data-emoji="🔁" title="Repeat: off">🔁</button>
+              <button id="mr-ctrl-shuffle" class="mr-btn mr-btn-round mr-btn-toggle" data-emoji="🔀" title="Shuffle" aria-label="Shuffle" aria-pressed="false">🔀</button>
+              <button id="mr-ctrl-prev" class="mr-btn mr-btn-round" title="Previous" aria-label="Previous">⏮</button>
+              <button id="mr-ctrl-play" class="mr-btn mr-btn-round mr-btn-primary" title="Play/Pause" aria-label="Play or pause">▶</button>
+              <button id="mr-ctrl-next" class="mr-btn mr-btn-round" title="Next" aria-label="Next">⏭</button>
+              <button id="mr-ctrl-repeat" class="mr-btn mr-btn-round mr-btn-toggle" data-emoji="🔁" title="Repeat: off" aria-label="Repeat: off">🔁</button>
             </div>
           </div>
         </div>
 
         <div class="mr-card mr-library">
           <div class="mr-library-head">
-            <div class="mr-tabs" id="mr-tabs">
-              <button class="mr-tab active" data-tab="tracks">Tracks</button>
-              <button class="mr-tab" data-tab="playlists">Playlists</button>
-              <button class="mr-tab" data-tab="albums">Albums</button>
-              <button class="mr-tab" data-tab="radio">📻 Radio</button>
+            <div class="mr-tabs" id="mr-tabs" role="tablist" aria-label="Library">
+              <button class="mr-tab active" data-tab="tracks" id="mr-tab-tracks" role="tab" aria-selected="true" aria-controls="mr-pane-tracks">Tracks</button>
+              <button class="mr-tab" data-tab="playlists" id="mr-tab-playlists" role="tab" aria-selected="false" aria-controls="mr-pane-playlists" tabindex="-1">Playlists</button>
+              <button class="mr-tab" data-tab="albums" id="mr-tab-albums" role="tab" aria-selected="false" aria-controls="mr-pane-albums" tabindex="-1">Albums</button>
+              <button class="mr-tab" data-tab="radio" id="mr-tab-radio" role="tab" aria-selected="false" aria-controls="mr-pane-radio" tabindex="-1">📻 Radio</button>
             </div>
             <input id="mr-lib-search" type="search" placeholder="Search…">
           </div>
 
-          <div id="mr-pane-tracks" class="mr-pane">
+          <div id="mr-pane-tracks" class="mr-pane" role="tabpanel" aria-labelledby="mr-tab-tracks">
             <ul id="mr-lib-list" class="mr-lib-list"></ul>
           </div>
-          <div id="mr-pane-playlists" class="mr-pane hidden">
+          <div id="mr-pane-playlists" class="mr-pane hidden" role="tabpanel" aria-labelledby="mr-tab-playlists">
             <ul id="mr-pl-list" class="mr-lib-list"></ul>
           </div>
-          <div id="mr-pane-albums" class="mr-pane hidden">
+          <div id="mr-pane-albums" class="mr-pane hidden" role="tabpanel" aria-labelledby="mr-tab-albums">
             <ul id="mr-album-list" class="mr-lib-list"></ul>
           </div>
           <!-- Radio: favorite internet-radio stations → stream to the whole room
                via one shared StationHub (POST /multiroom/{room}/play_station). -->
-          <div id="mr-pane-radio" class="mr-pane hidden">
+          <div id="mr-pane-radio" class="mr-pane hidden" role="tabpanel" aria-labelledby="mr-tab-radio">
             <ul id="mr-radio-list" class="mr-lib-list"></ul>
           </div>
           <div id="mr-pane-detail" class="mr-pane hidden">
@@ -172,7 +173,7 @@
     </section>
 
     <!-- ── Toast ───────────────────────────────────────────────────────── -->
-    <div id="mr-toast" class="mr-toast hidden"></div>
+    <div id="mr-toast" class="mr-toast hidden" role="status" aria-live="polite"></div>
 
   </div>
 
@@ -184,6 +185,6 @@
   <span id="buffering-badge" hidden></span>
   <span id="converting-badge" hidden></span>
 
-  <script type="module" src="/assets/js/multiroom/app.js?v=7"></script>
+  <script type="module" src="/assets/js/multiroom/app.js?v=9"></script>
 </body>
 </html>

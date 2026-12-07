@@ -139,6 +139,9 @@ _CONF_DEFAULTS: dict[str, Any] = {
     "folder_aliases": {},          # { "/abs/path": "alias", ... }
     "network_shares": {},          # { "share_id": { protocol, host, ... }, ... }
     "remote_cache_max_mb": 2048,   # LRU cache limit for remote audio files
+    # The longest a Cast / AirPlay / DLNA sender link lives, in hours
+    # (core/cast_tokens.ttl_for_playback; CAST_LINK_MAX_HOURS_RANGE).
+    "cast_link_max_hours": 24,
     # Sign-in page "Create account" link (read-only accounts; needs an admin
     # to exist first).  Settings → Users.
     "self_registration": True,
@@ -180,7 +183,20 @@ _CONF_DEFAULTS: dict[str, Any] = {
         # browse the track list once enabled.  Flip via Settings →
         # Services or ``soniqboom services enable dlna_server``.
         "dlna_server": False,
+        # Public share links (/s/<token>) and Subsonic shares — OFF by
+        # default: a link plays its tracks to anyone who has it, with no
+        # account.  Unlike the others it applies at once (no restart).
+        "sharing": False,
+        # Channels (/channels/<token>/stream.mp3): round-the-clock streams of
+        # a playlist that any device plays with no account — OFF by default,
+        # like share links, and applied at once (no restart).
+        "channels": False,
     },
+    # The address a share link starts with (e.g. "https://music.example.com")
+    # — "" = the address the request that made the link came to (its Host /
+    # X-Forwarded-Host).  For a server reached under several names, or one
+    # whose Subsonic apps connect by another address than the public one.
+    "share_base_url": "",
 }
 
 
@@ -190,13 +206,19 @@ _CONF_DEFAULTS: dict[str, Any] = {
 # inclusion at startup AND admin endpoints can flip flags at runtime
 # without re-importing the config module.
 
-SERVICE_NAMES: tuple[str, ...] = ("subsonic", "multiroom", "cast", "dlna_server")
+SERVICE_NAMES: tuple[str, ...] = ("subsonic", "multiroom", "cast", "dlna_server", "sharing",
+                                  "channels")
 SERVICE_LABELS: dict[str, str] = {
     "subsonic":    "OpenSubsonic REST API",
     "multiroom":   "Multiroom controller",
     "cast":        "Cast / AirPlay / DLNA (outgoing) — Beta",
     "dlna_server": "DLNA Media Server (incoming) — Beta",
+    "sharing":     "Public share links",
+    "channels":    "Channels (24/7 streams)",
 }
+# Services whose switch takes effect at once (checked at every request), not
+# at the next restart.
+SERVICE_LIVE: frozenset[str] = frozenset({"sharing", "channels"})
 
 
 def is_service_enabled(name: str) -> bool:
@@ -342,6 +364,26 @@ _CONF_TEMPLATE = """\
   }
 }
 """
+
+
+# Cast sender-link cap (``cast_link_max_hours``, Settings → System → Cast):
+# at least 1 h (the 30-min floor plus a typical track's 2 × duration), at most
+# a week — a leaked link stays IP-bound but lives no longer than that.
+CAST_LINK_MAX_HOURS_RANGE = (1, 168)
+CAST_LINK_MAX_HOURS_DEFAULT = 24
+
+
+def normalize_cast_link_max_hours(value: Any) -> int:
+    """A ``cast_link_max_hours`` value as used: a whole number of hours in
+    ``CAST_LINK_MAX_HOURS_RANGE`` (clamped); unreadable → the default."""
+    try:
+        if isinstance(value, bool):
+            raise TypeError
+        h = int(value)
+    except (TypeError, ValueError, OverflowError):
+        return CAST_LINK_MAX_HOURS_DEFAULT
+    lo, hi = CAST_LINK_MAX_HOURS_RANGE
+    return max(lo, min(hi, h))
 
 
 def _ensure_conf_file(path: Path) -> None:
@@ -699,6 +741,10 @@ class Settings(BaseSettings):
     # sawteethrender (NostalgicPlayer's Sawteeth player, ported to C) — Sawteeth
     # songs, built from source by install.sh (soniqboom/native/sawteethrender).
     sawteethrender_path: str = _local_conf.get("renderers", {}).get("sawteethrender_path", "")
+    # soundmonrender (NostalgicPlayer's SoundMon player, ported to C) — SoundMon
+    # 1.0 modules, which uade refuses; built from source by install.sh
+    # (soniqboom/native/soundmonrender).
+    soundmonrender_path: str = _local_conf.get("renderers", {}).get("soundmonrender_path", "")
     # midirender (libADLMIDI / libOPNMIDI / libmt32emu) — MIDI-family songs
     # on an OPL3 or OPN2 FM synth or an MT-32, and the game MIDI formats (XMI,
     # DMX MUS, HMI / HMP …); built from source by install.sh
@@ -796,6 +842,10 @@ class Settings(BaseSettings):
     zip_extract_cache_max_mb: int = int(
         _local_conf.get("zip_extract_cache_max_mb", 2048)
     )
+    # The longest a Cast / AirPlay / DLNA sender link lives (hours, 1–168);
+    # Settings → System → Cast sets it live (core/cast_tokens reads it).
+    cast_link_max_hours: int = normalize_cast_link_max_hours(
+        _local_conf.get("cast_link_max_hours", CAST_LINK_MAX_HOURS_DEFAULT))
 
     # Persistence (in-memory store → disk)
     data_dir: str = _local_conf.get("data_dir", "")

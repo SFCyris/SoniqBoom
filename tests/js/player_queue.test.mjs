@@ -916,7 +916,8 @@ test('removing a hand-queued track that already PLAYED does not put it back into
 
 test('storage-full fallback keeps the source, so "shuffle everything" survives the reload', async () => {
   const server = makeServer(5000);
-  const storage = makeStorage({}, { quota: 60000 });
+  // (3,000 entries stored as ids are ~27 KB: a quota below that still overflows)
+  const storage = makeStorage({}, { quota: 12000 });
   const a = makePlayer({ server, storage });
   a.setQueue(rows(0, 3000), 1500, { source: { ...CAPPED(), offset: 0 } });
   await a.settle();
@@ -933,7 +934,8 @@ test('storage-full fallback keeps the source, so "shuffle everything" survives t
 // ── found by the follow-up QA pass ───────────────────────────────────────────
 
 test('storage-full fallback keeps what played and what was hand-queued, for ITS slice', async () => {
-  const storage = makeStorage({}, { quota: 60000 });
+  // (3,000 entries stored as ids are ~27 KB: a quota below that still overflows)
+  const storage = makeStorage({}, { quota: 12000 });
   const a = makePlayer({ storage });
   a.setQueue(rows(0, 3000), 1500);
   a.playNext({ id: 'mine-9', title: 'Mine' });

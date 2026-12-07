@@ -31,16 +31,16 @@
  */
 import { Player } from './player.js';
 import { Toast } from './utils.js';
+import { esc } from './utils.js';
 import { getUiStyle, onUiStyleChange } from './ui_style.js';
 import { createDial } from './stations/dial.js';
 import { createLive } from './stations/live.js';
+import { STATIONS_LOAD_ERROR } from './station_lookup.js';
 // The numbers and helpers of a stream's recovery, shared with the phone's radio.
 import { STALL_SUSTAINED_MS, STARTUP_GRACE_MS, MAX_RECONNECTS, GOOD_PLAY_RESET_MS,
          bufferedAhead as _bufferedAhead, reconnectDelay, rebufferReady } from './stream_recovery.js';
 
 const $ = (id) => document.getElementById(id);
-const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g,
-  (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 // Station favicon/homepage URLs come from a stranger-editable directory.
 // esc() stops attribute breakout, but a ``javascript:`` href still executes
 // on click (entities decode before URI evaluation), so the scheme must be
@@ -864,6 +864,17 @@ function _loading(msg = 'Loading…') {
   _dialFallback();          // (a list that failed to load leaves no stations on the dial)
 }
 
+// A station list that failed to load: the phone's words and a Retry (the
+// server's reason goes to the console).  ``host``: the list's box.
+function _loadError(host, retry, err) {
+  try { console.warn('[stations] load failed:', err && err.message); } catch (_) {}
+  if (!host) return;
+  host.innerHTML = `<div class="st-empty st-error" role="alert">${esc(STATIONS_LOAD_ERROR)} `
+    + '<button type="button" class="btn-secondary st-retry">Retry</button></div>';
+  host.querySelector('.st-retry').addEventListener('click', retry);
+  _dialFallback();          // (a list that failed to load leaves no stations on the dial)
+}
+
 // Hover-intent station warm: after the pointer rests on a row briefly (or the
 // row takes keyboard focus), ask the server to pre-resolve the station + its
 // stream host DNS so a click starts the relay from a warm resolver.  Deduped
@@ -971,7 +982,7 @@ async function _renderFavorites() {
       return;
     }
     _stationRows($('st-body'), favs, { label: 'Favorites' });
-  } catch (e) { _loading(`Could not load favorites: ${e.message}`); }
+  } catch (e) { if (gen === _renderGen) _loadError($('st-body'), _renderFavorites, e); }
 }
 
 async function _renderScene() {
@@ -982,7 +993,7 @@ async function _renderScene() {
     const scene = await _fetchJson('/api/stations/scene');
     if (gen !== _renderGen) return;
     _stationRows($('st-body'), scene, { label: 'Scene' });
-  } catch (e) { _loading(`Could not load scene stations: ${e.message}`); }
+  } catch (e) { if (gen === _renderGen) _loadError($('st-body'), _renderScene, e); }
 }
 
 async function _renderWorld() {
@@ -993,7 +1004,7 @@ async function _renderWorld() {
   let continents;
   try {
     continents = await _fetchJson('/api/stations/world');
-  } catch (e) { _loading(`Radio directory unavailable: ${e.message}`); return; }
+  } catch (e) { if (gen === _renderGen) _loadError($('st-body'), _renderWorld, e); return; }
   if (gen !== _renderGen) return;
   const body = $('st-body');
   body.innerHTML = '';
@@ -1067,8 +1078,7 @@ async function _renderCountry(cont, country, bucket = 'top10') {
       { label: `${country.name} · ${(_BUCKETS.find((b) => b[0] === bucket) || [, ''])[1]}` });
   } catch (e) {
     if (gen !== _renderGen || !tb.isConnected) return;
-    tb.innerHTML = `<div class="st-empty">Could not load: ${esc(e.message)}</div>`;
-    _dialFallback();
+    _loadError(tb, () => _renderCountry(cont, country, bucket), e);
   }
 }
 
@@ -1233,7 +1243,7 @@ async function _renderSearch(q) {
     _setCrumbs([{ label: `Search: “${q}” · ${stations.length} station${
       stations.length === 1 ? '' : 's'}` }]);
     _stationRows($('st-body'), stations, { showCountry: true, label: `Search: ${q}` });
-  } catch (e) { _loading(`Station search failed: ${e.message}`); }
+  } catch (e) { if (gen === _renderGen) _loadError($('st-body'), () => _renderSearch(q), e); }
 }
 
 let _sviewBeforeSearch = null;   // the station list a search was started from

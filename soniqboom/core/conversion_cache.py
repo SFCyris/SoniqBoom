@@ -46,6 +46,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import contextvars
+import glob
 import hashlib
 import itertools
 import logging
@@ -153,6 +154,17 @@ class RenderStopped(RuntimeError):
     stopped (``get_or_render`` doesn't render it again for such a caller)."""
 
 
+# Is the caller a share link's visitor (``stream._SHARE_PLAYER``)?  Set by the
+# stream module; a visitor's interest in a render doesn't lift its priority.
+is_share_request = lambda: False                                 # noqa: E731
+# Called when a listener (not a share visitor) starts waiting for a render —
+# the stream module wakes a visitor's render queued for that key, which then
+# takes the listener's priority (``stream._RenderSlots.acquire``).
+on_listener_interest = None
+# key → tokens of the waiters that are listeners (not share visitors).
+_listener_interest: "dict[str, set[int]]" = {}
+
+
 def register_interest(key: str, cb=None) -> int:
     """Count a waiter on ``key``'s render (``cb``: whether it still wants it;
     default the context's ``render_interest``, else always).  Returns the
@@ -161,7 +173,24 @@ def register_interest(key: str, cb=None) -> int:
         cb = render_interest.get() or _always_wanted
     tok = next(_interest_seq)
     _interest.setdefault(key, {})[tok] = cb
+    try:
+        share = bool(is_share_request())
+    except Exception:                                   # noqa: BLE001
+        share = False
+    if not share:
+        _listener_interest.setdefault(key, set()).add(tok)
+        hook = on_listener_interest
+        if hook is not None:
+            try:
+                hook(key)
+            except Exception:                           # noqa: BLE001
+                pass
     return tok
+
+
+def listener_waits(key: "str | None") -> bool:
+    """Does a listener (not a share visitor) wait for ``key``'s render?"""
+    return bool(key) and bool(_listener_interest.get(key))
 
 
 # Called (on the loop) when a caller stops waiting for a render — the stream
@@ -170,6 +199,11 @@ on_interest_dropped = None
 
 
 def drop_interest(key: str, tok: int) -> None:
+    lw = _listener_interest.get(key)
+    if lw is not None:
+        lw.discard(tok)
+        if not lw:
+            _listener_interest.pop(key, None)
     waiters = _interest.get(key)
     if waiters is not None:
         waiters.pop(tok, None)
@@ -359,8 +393,9 @@ def _cache_key(
     distinct entries; both append nothing when unset, so existing keys are
     unchanged.  For the subsong-carrying render types ``variant`` marks
     another render of the same tune index (uade's subsong base).  ``tuned``
-    (``psf`` only): a multi-tune file the PSF route plays tune by tune
-    (GoatTracker, FamiTracker — ``stream._psf_tuned``) is keyed per tune,
+    (``psf`` and ``midi``): a multi-tune file the PSF route plays tune by
+    tune (GoatTracker, FamiTracker — ``stream._psf_tuned``) or an XMIDI file
+    holding several songs (``stream.midi_cache_key``) is keyed per tune,
     ``sub{N}`` as the subsong-carrying types are."""
     parts = [track_id]
     if format_type == "sid":
@@ -391,6 +426,11 @@ def _cache_key(
         if variant:
             parts.append(variant)
     elif format_type == "midi":
+        if tuned:
+            # (an XMIDI file holding several songs — ``stream.midi_cache_key``:
+            # each tune its own render, ``sub{N}`` next to the id as
+            # ``key_matches`` reads it; a single-song file's key is unchanged)
+            parts.append(f"sub{subsong}")
         sf_hash = hashlib.sha256((soundfont_path or "").encode()).hexdigest()[:8]
         parts.append(f"sf{sf_hash}")
     elif format_type in ("tracker", "uade", "hvl", "sndh", "sc68", "gme",
@@ -472,7 +512,9 @@ def sid_warm_eligible() -> bool:
     This is the exact condition under which ``_cache_key`` appends NO fidelity
     suffix for ``format_type == "sid"`` — and it is also the only case where a
     browser (WASM libsidplayfp/reSIDfp) render can MATCH the server render,
-    because the WASM core has no chip-model / filter / curve / digiboost setter.
+    because the browser's warm render (vu-sid-worker.js) sets no chip model,
+    filter, filter curve or digiboost (the WASM core has a chip-model setter,
+    ``sid_set_model``, which only the Track Info Piano tab's register view uses).
     Used to gate client SID audio cache-warming (``POST /tracks/{id}/sid-audio``):
     non-default fidelity → warming is refused so a client can never poison a
     slot with audio the server would have rendered differently."""
@@ -1327,15 +1369,16 @@ async def unpacking(cache_key: str) -> "_Unpack | None":
 
 
 @contextlib.asynccontextmanager
-async def open_cached_audio(cache_key: str):
+async def open_cached_audio(cache_key: str, *, touch: bool = True):
     """``async with open_cached_audio(key) as wav:`` — the finished render of
     ``key`` as a plain WAV path (a packed entry decoded first), pinned for the
     block (never evicted, its decoded copy never dropped meanwhile); None
     when it isn't cached.  For code that reads a cached render's audio
-    (loudness, waveform, VU, a transcode)."""
+    (loudness, waveform, VU, a transcode).  ``touch=False``: the read leaves
+    the entry's place in the LRU as it was (``get_cached``)."""
     hold = PinHold(cache_key)
     try:
-        yield await get_cached(cache_key)
+        yield await get_cached(cache_key, touch=touch)
     finally:
         hold.release()
 
@@ -1689,6 +1732,10 @@ def _any_unchecked() -> bool:
         return any(e.get("unchecked") for e in _meta.values())
 
 
+from soniqboom.core.access import library_wide as _library_wide  # noqa: E402 — (core/access.py: runs unrestricted)
+
+
+@_library_wide
 async def _packer_loop() -> None:
     """The packer: one entry at a time, only while no render runs, stopped
     (and tried again later) when one starts.  Packs start-up adopted are
@@ -1755,10 +1802,13 @@ def stop_packer() -> None:
 
 # ── Core cache operations ───────────────────────────────────────────────────
 
-async def get_cached(cache_key: str) -> Path | None:
+async def get_cached(cache_key: str, *, touch: bool = True) -> Path | None:
     """Look up a cache entry; return its disk path (a complete WAV) or None.
 
-    On a hit, updates the LRU timestamp.  A packed entry without its decoded
+    On a hit, updates the LRU timestamp — unless ``touch`` is False: then the
+    entry keeps its place (an export's stem stays at the eviction end, where
+    ``store_cached(cold=True)`` put it; the caller pins it while it reads —
+    ``open_cached_audio``).  A packed entry without its decoded
     copy is decoded back to its WAV first (``_run_unpack``; callers arriving
     meanwhile wait for the same decode).
     Self-heals if the metadata exists but the file is missing on disk.
@@ -1781,10 +1831,11 @@ async def get_cached(cache_key: str) -> Path | None:
             # A hit: the entry moves to the recent end and is pinned while it
             # decodes (an old entry sits at the eviction end), so neither it
             # nor its fresh copy is evicted before this caller has it.
-            with _state_lock:
-                if cache_key in _meta:
-                    _lru[cache_key] = time.time()
-                    _lru.move_to_end(cache_key)
+            if touch:
+                with _state_lock:
+                    if cache_key in _meta:
+                        _lru[cache_key] = time.time()
+                        _lru.move_to_end(cache_key)
             hold = PinHold(cache_key)
             try:
                 await u.done.wait()
@@ -1797,7 +1848,7 @@ async def get_cached(cache_key: str) -> Path | None:
         # The file check runs on the playback threads, never on the loop: the
         # cache may sit on a NAS data dir (``core.playback_io``).
         exists_now = await playback_io.run(playback_io.mount_key(path), path.exists)
-        if exists_now:
+        if exists_now and touch:
             with _state_lock:
                 if cache_key in _meta:
                     _lru[cache_key] = time.time()
@@ -2366,7 +2417,8 @@ def recent_failure(track_id: str, subsong: int | None = None) -> dict | None:
 # don't stream it again.
 SILENT_RENDER_DETAIL = ("This tune plays only silence — the renderer produced "
                         "nothing audible for it.")
-_SILENCE_EXEMPT = frozenset({"transcoded"})
+# (a stem — one voice of a tune, ``"stem"`` — may well be silent)
+_SILENCE_EXEMPT = frozenset({"transcoded", "stem"})
 _silent_keys: "OrderedDict[str, float]" = OrderedDict()
 _SILENT_TTL_S = 600.0
 _SILENT_MAX = 512
@@ -2747,9 +2799,11 @@ def key_matches(key: str, track_id: str, subsong: int | None = None) -> bool:
     prefix = f"{track_id}__"
     if not key.startswith(prefix):
         return False
+    rest = key[len(prefix):]
+    if rest.startswith("stem__"):
+        return False            # (an export's stem — ``"stem"``: no render of the tune)
     if subsong is None:
         return True
-    rest = key[len(prefix):]
     if not rest.startswith("sub"):
         return True
     want = f"sub{int(subsong)}"
@@ -2789,7 +2843,8 @@ async def is_cache_ready(cache_key: str) -> bool:
 # new formats couldn't be cleared, mis-reported in stats, and orphaned WAVs
 # on full clears).
 FORMAT_TYPES = ("sid", "midi", "tracker", "uade", "hvl", "gme",
-                "adlib", "imf", "sndh", "ym", "sc68", "psf", "transcoded")
+                "adlib", "imf", "sndh", "ym", "sc68", "psf", "transcoded",
+                "stem")      # (a Save audio stem's render: api/export_audio.py)
 
 
 # ── Admin / stats ───────────────────────────────────────────────────────────
@@ -3216,19 +3271,27 @@ async def purge_tracks(track_ids) -> int:
     return len(victims)
 
 
-async def purge_entries_for(track_ids, format_type: str) -> int:
+async def purge_entries_for(track_ids, format_type: str, *,
+                            sidecars: bool = False) -> int:
     """Remove every cached ``format_type`` render of the given tracks (all
     their tunes and variants) — renders a renderer change made wrong.
+    ``"stem"``: the tracks' Save audio stems (``<track>__stem__<digest>``).
+    ``sidecars``: their VU sidecars (``<fmt>/<shard>/<track>__sub…vu``) go
+    too, those an evicted WAV left included — a per-voice meter of the
+    wrong render, which eviction keeps (``_unlink_cached``) and a re-render
+    under the same key would find.
     Returns how many entries went (their transcodes included)."""
     ids = set(track_ids or ())
     if not ids:
         return 0
+    if sidecars:
+        await asyncio.to_thread(_unlink_sidecars_of, ids, format_type)
     victims: list[str] = []
     with _state_lock:
         for key, entry in list(_meta.items()):
             if entry.get("format_type") != format_type:
                 continue
-            tid, sep, _rest = key.partition("__sub")
+            tid, sep, _rest = key.partition("__stem__" if format_type == "stem" else "__sub")
             if sep and tid in ids:
                 victims.append(key)
         # …and the transcodes made from those renders (a Subsonic client's
@@ -3244,6 +3307,53 @@ async def purge_entries_for(track_ids, format_type: str) -> int:
     for key in victims:
         await asyncio.to_thread(_purge_entry, key)
     return len(victims)
+
+
+async def purge_untuned_entries_for(track_ids, format_type: str) -> int:
+    """Remove the given tracks' cached ``format_type`` renders keyed without
+    a tune — ``<id>__…`` with no ``sub{N}`` next to the id: a file's one
+    render from before it was played tune by tune, which ``key_matches``
+    takes for every tune's — and the transcodes made from them.  The tracks'
+    per-tune renders stay.  Returns how many entries went."""
+    ids = set(track_ids or ())
+    if not ids:
+        return 0
+    victims: list[str] = []
+    with _state_lock:
+        for key, entry in list(_meta.items()):
+            if entry.get("format_type") != format_type:
+                continue
+            tid, sep, rest = key.partition("__")
+            if sep and tid in ids and not rest.startswith(("sub", "stem__")):
+                victims.append(key)
+        variants = {rendered_transcode_variant(k) for k in victims}
+        if variants:
+            for key, entry in list(_meta.items()):
+                if entry.get("format_type") != "transcoded":
+                    continue
+                _, sep, tail = key.rpartition("__v")
+                if sep and tail in variants:
+                    victims.append(key)
+    for key in victims:
+        await asyncio.to_thread(_purge_entry, key)
+    return len(victims)
+
+
+def _unlink_sidecars_of(track_ids, format_type: str) -> int:
+    """Unlink the ``format_type`` VU sidecars of ``track_ids`` — all their
+    tunes (the layout ``_find_orphan_sidecar`` reads).  Blocking."""
+    base = get_conversion_cache_dir() / format_type
+    n = 0
+    for tid in track_ids:
+        if not tid or "/" in tid or tid.startswith("."):
+            continue
+        try:
+            for f in (base / tid[:2]).glob(f"{glob.escape(tid)}__sub*.vu"):
+                f.unlink(missing_ok=True)
+                n += 1
+        except OSError:
+            pass
+    return n
 
 
 async def clear_cache(types: list[str] | None = None) -> dict:

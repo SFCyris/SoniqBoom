@@ -582,7 +582,7 @@ async def test_duplicate_groups_match_the_old_shaping(lib, monkeypatch):
         r["is_duplicate_primary"] = i < 3
         r["format_score"] = 10 * i
     lib.add(rows)
-    monkeypatch.setattr(smart, "_dup_seq", smart._seq_of(lib.store))   # no recompute
+    lib.store.take_dup_dirty()                  # nothing pending: no re-group
     old, new = await _both(monkeypatch, "GET", "/api/smart/duplicates")
     assert old.status_code == new.status_code == 200
     assert len(new.json()) == 3 and _strict_eq(new.json(), old.json())
@@ -646,7 +646,7 @@ async def test_radio_and_one_duplicate_group_match(lib, monkeypatch):
         r["duplicate_group_id"] = "g1" if i < 4 else None
         r["is_duplicate_primary"] = i != 1
     lib.add(rows)
-    monkeypatch.setattr(smart, "_dup_seq", smart._seq_of(lib.store))
+    lib.store.take_dup_dirty()                  # nothing pending: no re-group
     seeded = random.Random
     monkeypatch.setattr(random, "Random", lambda *a: seeded(1234))   # radio's jitter
     for url in ("/api/smart/radio?seed=plain&limit=20", "/api/smart/duplicates/g1",
@@ -666,7 +666,7 @@ async def test_shaped_rows_never_write_back_into_the_store(lib, monkeypatch):
     for i, r in enumerate(rows):
         r["duplicate_group_id"] = f"g{i % 2}"
     lib.add(rows)
-    monkeypatch.setattr(smart, "_dup_seq", smart._seq_of(lib.store))
+    lib.store.take_dup_dirty()                  # nothing pending: no re-group
     before = copy.deepcopy(lib.store._tracks)
     async with _client(_new_app()) as c:
         for url in ("/api/smart/most-played?limit=500", "/api/smart/top-rated?limit=500",

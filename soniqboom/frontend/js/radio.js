@@ -15,14 +15,13 @@
 import { Player } from './player.js';
 import { Playlist } from './playlist.js';
 import { Toast, artPlaceholderEmoji } from './utils.js';
+import { esc } from './utils.js';
 import { vizGroupEnabled } from './viz/engine.js';
 
 const REFILL_AT = 8;       // refill when this few tracks remain after current
 const REFILL_BATCH = 30;
 
 const $ = (id) => document.getElementById(id);
-const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g,
-  c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
 let _active = false;
 let _seedLabel = '';

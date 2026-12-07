@@ -137,12 +137,15 @@
       } catch (_) { /* private mode — fall back to default dark */ }
     })();
   </script>
-  <link rel="stylesheet" href="/assets/css/app.css?v=149">
+  <link rel="stylesheet" href="/assets/css/app.css?v=158">
   <link rel="stylesheet" href="/assets/css/stations-styles.css?v=5">
   <link rel="stylesheet" href="/assets/css/playlist-styles.css?v=2">
-  <link rel="stylesheet" href="/assets/css/player-styles.css?v=8">
-  <link rel="stylesheet" href="/assets/css/queue-styles.css?v=2">
-  <link rel="stylesheet" href="/assets/css/trackinfo-styles.css?v=9">
+  <!-- Retro: the medium in the player bar's corner (shared with the phone's Now Playing) -->
+  <link rel="stylesheet" href="/assets/css/np-medium.css?v=4">
+  <link rel="stylesheet" href="/assets/css/player-styles.css?v=12">
+  <link rel="stylesheet" href="/assets/css/queue-styles.css?v=4">
+  <link rel="stylesheet" href="/assets/css/trackinfo-styles.css?v=10">
+  <link rel="stylesheet" href="/assets/css/sidview.css?v=3">
   <link rel="stylesheet" href="/assets/css/lyrics-styles.css?v=2">
   <link rel="stylesheet" href="/assets/css/visualizer-styles.css?v=4">
   <link rel="stylesheet" href="/assets/css/frame-styles.css?v=6">
@@ -247,6 +250,8 @@
         <div id="hdr-more-who" class="hdr-more-who" aria-hidden="true" hidden></div>
         <button type="button" role="menuitem" class="hdr-more-item" data-press="search-save-smart" id="hdr-more-save" hidden><span class="hdr-more-ico" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M9 1.5 3.5 9H8l-1 5.5L12.5 7H8z"/></svg></span>Save search</button>
         <button type="button" role="menuitem" class="hdr-more-item" data-press="btn-welcome"><span class="hdr-more-ico" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="6.2"/><path d="M6.3 6.2a1.8 1.8 0 1 1 2.5 1.7c-.5.2-.8.6-.8 1.1v.5"/><path d="M8 11.6v.1"/></svg></span>Welcome &amp; tips</button>
+        <!-- Multi-room (multiroom.html): only while the service runs (app.js, ui-config ``multiroom``) -->
+        <a role="menuitem" class="hdr-more-item" id="hdr-more-multiroom" href="/multiroom" target="_blank" rel="noopener" hidden><span class="hdr-more-ico" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><rect x="1.5" y="4" width="5" height="8.5" rx="1"/><rect x="9.5" y="4" width="5" height="8.5" rx="1"/><circle cx="4" cy="9.5" r="1.3"/><circle cx="12" cy="9.5" r="1.3"/><path d="M4 6.2v.1M12 6.2v.1"/></svg></span>Multi-room…</a>
         <a role="menuitem" class="hdr-more-item" href="/manual/" target="_blank" rel="noopener"><span class="hdr-more-ico" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M2 3.5c2-1 4-1 6 .5 2-1.5 4-1.5 6-.5v9.5c-2-1-4-1-6 .5-2-1.5-4-1.5-6-.5z"/><path d="M8 4v9.5"/></svg></span>User guide</a>
         <button type="button" role="menuitem" class="hdr-more-item" data-press="btn-links"><span class="hdr-more-ico" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="6.2"/><path d="M1.8 8h12.4M8 1.8c-2.2 2.4-2.2 10 0 12.4M8 1.8c2.2 2.4 2.2 10 0 12.4"/></svg></span>Find music</button>
         <button type="button" role="menuitem" class="hdr-more-item" data-press="btn-ui-style" id="hdr-more-style"><span class="hdr-more-ico" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 18 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"><rect x="1.2" y="1.7" width="15.6" height="12.6" rx="1.6"/><path d="M4 10.4a5 5 0 0 1 10 0"/><path d="M9 11.6l2.6-4.3" stroke-width="1.5"/></svg></span><span id="hdr-more-style-label">Style</span></button>
@@ -375,6 +380,7 @@
           <button id="sel-play">&#9654; Play</button>
           <button id="sel-queue">+ Queue</button>
           <button id="sel-add-playlist">+ Playlist</button>
+          <button id="sel-save-audio" hidden title="Save the selected tunes as FLAC files in one ZIP">Save audio (ZIP)</button>
           <button id="sel-clear">&times; Clear</button>
         </div>
 
@@ -433,7 +439,7 @@
                   aria-label="Cancel conversion" title="Cancel conversion" hidden>&times;</button>
         </div>
         <div id="buffering-badge"  class="buffering-badge"  hidden>Buffering…</div>
-        <div id="track-list-wrap">
+        <div id="track-list-wrap" tabindex="-1">
           <table id="track-table">
             <thead>
               <tr>
@@ -524,7 +530,8 @@
            meter shows (js/player/vu_needles.js places them). -->
       <div id="vu-needles" class="vu-needles" hidden aria-hidden="true"><canvas class="vu-needle"></canvas><canvas class="vu-needle"></canvas></div>
 
-      <div class="player-art-info">
+      <!-- Retro: #player-art shows the cover printed on the music's medium (js/player/bar_medium.js, css/np-medium.css) -->
+      <div class="player-art-info np-medium-host">
         <div id="player-art" class="art-thumb">
           <span class="art-placeholder">&#128266;</span>
         </div>
@@ -660,6 +667,11 @@
             Explore your collection as clusters of formats — in the Library menu.</div>
         </li>
         <li>
+          <span class="wf-icon" aria-hidden="true">&#127897;&#65039;</span>
+          <div><strong>Mute &amp; solo voices</strong><br>
+            A SID, console-chip or AdLib tune: click its meter in the player bar, or press <kbd>X</kbd>.</div>
+        </li>
+        <li>
           <span class="wf-icon" aria-hidden="true">&#127899;&#65039;</span>
           <div><strong>Equalizer &amp; effects</strong><br>
             10-band EQ with presets — the <strong>EQ</strong> button, bottom-right.</div>
@@ -710,9 +722,14 @@
     </div>
 
     <!-- Admin panel (hidden until authenticated) -->
-    <div id="admin-panel" class="hidden">
+    <!-- The panel (~125 KB, ~1,050 elements) stays inert, out of the page's DOM,
+         until Settings first opens: app.js loadAdmin() clones this template into
+         place before it imports admin.js, whose module body looks its elements up.
+         Nothing outside admin.js may look up an element in it before then. -->
+    <template id="admin-panel-tpl">
+    <div id="admin-panel" class="hidden" role="dialog" aria-modal="true" aria-labelledby="admin-panel-title">
       <div class="admin-panel-header">
-        <h2>&#9881; Admin</h2>
+        <h2 id="admin-panel-title">&#9881; Admin</h2>
         <button class="btn-close" id="btn-admin-close" aria-label="Close admin panel">&times;</button>
       </div>
       <div class="admin-tabs" role="tablist" aria-label="Admin sections">
@@ -864,10 +881,17 @@
           <div class="admin-section" id="admin-scan-section" style="display:none">
             <h3>
               <span>&#9881; Scan Progress</span>
-              <button id="btn-scan-pause" class="btn-secondary scan-pause-btn"
-                      title="Pause scan — in-flight files finish, no new ones start until you Resume">
-                Pause
-              </button>
+              <span class="scan-ctl">
+                <button id="btn-scan-pause" class="btn-secondary scan-pause-btn"
+                        title="Pause scan — in-flight files finish, no new ones start until you Resume">
+                  Pause
+                </button>
+                <button id="btn-scan-stop" class="btn-secondary scan-pause-btn scan-stop-btn"
+                        title="Stop scan — what was read so far is kept and no track is removed (a moved file keeps its plays and rating); the next scan starts normally"
+                        style="display:none">
+                  Stop
+                </button>
+              </span>
             </h3>
             <!-- Scan flow viz (#1) — mounted by admin.js; fed real files/sec
                  from the scan_progress WS event. -->
@@ -1055,6 +1079,11 @@
                 <span class="renderer-name">Sawteeth (sawteethrender)</span>
                 <span class="renderer-version" id="renderer-version-sawteethrender"></span>
               </div>
+              <div class="renderer-item" id="renderer-soundmonrender">
+                <span class="renderer-icon" id="renderer-icon-soundmonrender">&#8943;</span>
+                <span class="renderer-name">SoundMon 1.0 (soundmonrender)</span>
+                <span class="renderer-version" id="renderer-version-soundmonrender"></span>
+              </div>
               <div class="renderer-item" id="renderer-midirender">
                 <span class="renderer-icon" id="renderer-icon-midirender">&#8943;</span>
                 <span class="renderer-name">OPL3 / OPN2 / MT-32 MIDI (midirender)</span>
@@ -1125,6 +1154,7 @@
               <li><span class="cache-type">SC68</span>     <span class="cache-bytes" id="cache-bytes-sc68">—</span></li>
               <li><span class="cache-type">PSF Consoles</span> <span class="cache-bytes" id="cache-bytes-psf">—</span></li>
               <li><span class="cache-type">Transcoded</span> <span class="cache-bytes" id="cache-bytes-transcoded">—</span></li>
+              <li><span class="cache-type">Stems (Save audio)</span> <span class="cache-bytes" id="cache-bytes-stem">—</span></li>
             </ul>
             <!-- Cache cascade viz (#2) — live hit/miss flow across the cache
                  tiers; mounted by admin.js, polls /api/admin/cache-stats. -->
@@ -1556,6 +1586,13 @@
                      style="font-family:ui-monospace,SF Mono,Menlo,monospace;font-size:12px">
             </div>
             <div class="admin-setting">
+              <label for="setting-path-soundmonrender">soundmonrender (SoundMon 1.0)</label>
+              <input id="setting-path-soundmonrender" type="text"
+                     autocapitalize="off" autocorrect="off" spellcheck="false"
+                     placeholder="auto-discover"
+                     style="font-family:ui-monospace,SF Mono,Menlo,monospace;font-size:12px">
+            </div>
+            <div class="admin-setting">
               <label for="setting-path-midirender">midirender (OPL3 / OPN2 / MT-32 MIDI)</label>
               <input id="setting-path-midirender" type="text"
                      autocapitalize="off" autocorrect="off" spellcheck="false"
@@ -1665,8 +1702,9 @@
           <div class="admin-section">
             <h3>&#9881;&#65039; Settings</h3>
             <p class="admin-section-hint" style="font-size:12px;color:var(--text2);margin:0 0 10px">
-              Crossfade, stereo width, endless play, streaming quality, preload buffer, “Converting…” notice delay, “Let shuffle repeat tracks you’ve heard” and theme are saved in <strong>this browser only</strong>.
+              Crossfade, stereo width, endless play, streaming quality, preload buffer, “Converting…” notice delay, “Let shuffle repeat tracks you’ve heard”, the Logic Pro export’s audio tracks and theme are saved in <strong>this browser only</strong>.
               Everything else here is a server setting and applies to every user.
+              Each change is saved as you make it.
             </p>
             <div class="admin-settings-grid" id="admin-settings-grid">
               <div class="admin-setting">
@@ -1676,6 +1714,14 @@
               <div class="admin-setting">
                 <label for="setting-stereo-width-own">Stereo width of retro tunes <span class="setting-info" tabindex="0" role="img" aria-label="Info" data-tip="Narrows (or widens) the stereo of chip, tracker and Amiga tunes as this browser plays them — Headphones takes the edge off hard-panned Amiga tunes. Same as server: the server's setting (Renderers). Saved in this browser.">&#9432;</span></label>
                 <select id="setting-stereo-width-own"><option value="">Same as server</option><option value="0">Mono (0 %)</option><option value="25">25 %</option><option value="50">50 %</option><option value="60">Headphones (60 %)</option><option value="75">75 %</option><option value="100">As rendered (100 %)</option><option value="125">Wider (125 %)</option><option value="150">Wider (150 %)</option></select>
+              </div>
+              <div class="admin-setting">
+                <label for="setting-logic-tracks">Logic Pro export: audio tracks <span class="setting-info" tabindex="0" role="img" aria-label="Info" data-tip="The audio tracks of a tracker module’s Logic Pro project. Per channel: one track for each channel. Per channel and instrument: one track for each instrument a channel plays. The MIDI tracks are always per channel and instrument. Other tunes get a track per voice, or the full mix. Saved in this browser.">&#9432;</span></label>
+                <select id="setting-logic-tracks"><option value="channel">Per channel</option><option value="instrument">Per channel and instrument</option></select>
+              </div>
+              <div class="admin-setting">
+                <label for="setting-daw-exports">Offer Logic Pro and MIDI exports <span class="setting-info" tabindex="0" role="img" aria-label="Info" data-tip="Off hides the Logic Pro project and MIDI file keys for every account. These exports take more CPU time and disk space than the other ways to save a tune.">&#9432;</span></label>
+                <input id="setting-daw-exports" type="checkbox" checked>
               </div>
               <div class="admin-setting">
                 <label for="setting-endless">Play looping tunes endlessly <span class="setting-info" tabindex="0" role="img" aria-label="Info" data-tip="Tracker modules, console tunes and Amiga tunes go on through their own loop, without a fade, until you skip to the next track. Repeat-One does this for the tune it repeats either way. SID tunes repeat from their start. Saved in this browser.">&#9432;</span></label>
@@ -1853,10 +1899,6 @@
                 <input id="setting-sid-wasm-playback" type="checkbox">
               </div>
             </div>
-            <div class="admin-io-row" style="margin-top:24px">
-              <button id="btn-save-settings">Save Settings</button>
-            </div>
-            <div id="admin-settings-msg" class="admin-msg" style="display:none"></div>
           </div>
 
           <!-- ─── Services panel (Subsonic / Multiroom / Cast / DLNA Media Server) -->
@@ -1889,6 +1931,19 @@
               <div class="services-empty">Loading services…</div>
             </div>
             <div id="services-msg" class="admin-msg" style="display:none"></div>
+          </div>
+
+          <!-- Cast (Beta): how long a sender link lives (conf cast_link_max_hours;
+               saved live through PUT /admin/settings — admin.js _castLinkCap*). -->
+          <div class="admin-section" id="cast-settings-section">
+            <h3>&#128251; Cast (Beta)</h3>
+            <div class="admin-setting">
+              <label for="setting-cast-link-max-hours">Longest cast link (hours) <span class="setting-info" tabindex="0" role="img" aria-label="Info" data-tip="A link handed to a TV, speaker or receiver lives as long as the track needs (twice its length plus 30 minutes; in a Chromecast queue, counted from when its turn comes), but never longer than this. The play links the DLNA Media Server (Beta) hands out live exactly this long. 1 to 168 hours; applies to links made from now on &mdash; links handed out earlier, including those a DLNA controller keeps from an earlier browse, keep the life they were made with.">&#9432;</span></label>
+              <input id="setting-cast-link-max-hours" type="number" min="1" max="168" step="1" value="24">
+            </div>
+            <p class="admin-hint" style="font-size:11px;margin:4px 0 0">
+              A track that needs a longer link gets this one: after it ends, a seek or resume on the device fails. DLNA Media Server links last this long too.
+            </p>
           </div>
 
           <!-- Subsonic / OpenSubsonic connection card -->
@@ -1984,6 +2039,10 @@
             <!-- Subsonic app password + API keys (filled by admin.js _mountSubsonicPassword / _mountApiKeys) -->
             <div id="my-subsonic-password" class="subsonic-pw" style="margin-top:18px"></div>
             <div id="my-api-keys" style="margin-top:18px"></div>
+            <!-- Public share links (filled by share_dialog.js mountSharesList; hidden while sharing is off) -->
+            <div id="my-shares" style="margin-top:18px" hidden></div>
+            <!-- Channels: playlists as round-the-clock streams (channels.js mountChannelsList; hidden with nothing to show) -->
+            <div id="my-channels" style="margin-top:18px" hidden></div>
           </div>
 
           <!-- Application -->
@@ -2011,7 +2070,8 @@
               <div class="about-info">
                 <div class="about-title">SoniqBoom</div>
                 <div class="about-byline">by S.F.Cyris</div>
-                <div class="about-version">Version <span id="about-version">—</span></div>
+                <div class="about-version">Version <span id="about-version">—</span>
+                  <span id="about-update-badge" class="about-update-badge" hidden></span></div>
                 <div class="about-version" id="about-db-row" hidden>Database <span id="about-db-version">—</span></div>
                 <div class="about-links">
                   <a href="https://github.com/SFCyris/SoniqBoom" target="_blank" rel="noopener noreferrer">
@@ -2020,6 +2080,43 @@
                   <a id="about-source" href="https://github.com/SFCyris/SoniqBoom/releases" target="_blank" rel="noopener noreferrer" hidden>Source code of this version</a>
                 </div>
                 <div class="about-license">AGPL-3.0-or-later · &copy; 2026 S.F.&nbsp;Cyris</div>
+              </div>
+            </div>
+            <!-- Updates (admins only; filled by update_notice.js loadUpdatePanel) -->
+            <div id="about-update" class="about-update" hidden>
+              <div class="about-update-status" id="about-update-status" role="status" aria-live="polite"></div>
+              <div class="about-update-when admin-hint" id="about-update-when"></div>
+              <div class="admin-io-row about-update-actions">
+                <button id="btn-update-upgrade" type="button" hidden>Upgrade</button>
+                <button id="btn-update-check" type="button" class="btn-secondary">Check now</button>
+                <button id="btn-update-skip" type="button" class="btn-secondary" hidden>Skip this version</button>
+                <a id="about-update-notes" class="about-update-notes" href="https://github.com/SFCyris/SoniqBoom/releases" target="_blank" rel="noopener noreferrer" hidden>Release notes</a>
+              </div>
+              <div id="about-update-msg" class="admin-msg" style="display:none"></div>
+              <details id="about-update-steps-wrap" class="about-update-steps-wrap" hidden>
+                <summary>Update by hand</summary>
+                <div id="about-update-steps"></div>
+              </details>
+              <div id="about-watchtower" class="about-watchtower" hidden>
+                <div class="admin-hint">One-click updates of the Docker container through <a href="https://watchtower.nickfedor.com/" target="_blank" rel="noopener noreferrer">Watchtower</a> and its HTTP API (DEPLOY.md shows the compose lines). SoniqBoom only calls its API; it never gets the Docker socket.</div>
+                <div class="admin-settings-grid">
+                  <div class="admin-setting">
+                    <label for="setting-watchtower-url">Watchtower URL</label>
+                    <input id="setting-watchtower-url" type="url" autocomplete="off" spellcheck="false" placeholder="http://watchtower:8080">
+                  </div>
+                  <div class="admin-setting">
+                    <label for="setting-watchtower-token">Watchtower API token</label>
+                    <input id="setting-watchtower-token" type="password" autocomplete="off" spellcheck="false" data-1p-ignore="true" data-lpignore="true" placeholder="Watchtower API token">
+                  </div>
+                </div>
+                <div class="admin-io-row">
+                  <button id="btn-watchtower-save" type="button" class="btn-secondary">Save</button>
+                  <button id="btn-update-watchtower" type="button" hidden disabled>Update with Watchtower</button>
+                </div>
+              </div>
+              <div class="admin-setting about-update-toggle">
+                <label for="setting-update-check">Check for updates daily <span class="setting-info" tabindex="0" role="img" aria-label="Info" data-tip="Once a day the server asks GitHub for the latest SoniqBoom release (nothing else is sent) and tells admins when a newer one is out. Never while offline mode is on.">&#9432;</span></label>
+                <input id="setting-update-check" type="checkbox" checked disabled>
               </div>
             </div>
           </div>
@@ -2092,6 +2189,16 @@
             <div id="users-list-status" class="users-empty" role="status" hidden></div>
             <div id="users-list-msg" class="admin-msg" style="display:none"></div>
           </div>
+          <!-- Every user's public share links (share_dialog.js mountSharesList; hidden while sharing is off) -->
+          <div class="admin-section" id="all-shares-section" hidden>
+            <h3>&#128279; Share links</h3>
+            <div id="all-shares"></div>
+          </div>
+          <!-- Every user's channels (channels.js mountChannelsList; hidden with nothing to show) -->
+          <div class="admin-section" id="all-channels-section" hidden>
+            <h3>&#128251; Channels</h3>
+            <div id="all-channels"></div>
+          </div>
           <div class="admin-section">
             <h3>&#128100; Add user</h3>
             <form id="users-new-form" class="users-new-form" autocomplete="off">
@@ -2141,6 +2248,11 @@
               <code>soniqboom-setadm -user &lt;name&gt; -passwd &lt;pass&gt;</code>.
             </div>
             <div id="users-reg-msg" class="admin-msg" style="display:none"></div>
+          </div>
+          <!-- Sign-in: reverse-proxy header + OpenID Connect (sso_settings.js) -->
+          <div class="admin-section" id="sso-section">
+            <h3>&#128273; Sign-in</h3>
+            <div id="sso-settings" class="sso-settings"><div class="admin-hint">Loading&hellip;</div></div>
           </div>
         </div>
 
@@ -2476,6 +2588,7 @@
 
       </div>
     </div>
+    </template>
   </div>
 
   <!-- ── Cast picker overlay ──────────────────────────────────────────────── -->
@@ -2730,6 +2843,13 @@
         <button id="ti-prev" class="ti-nav-btn" title="Previous track (←)">&#9664;</button>
         <span id="ti-nav-label" class="ti-nav-label">Track 1 of 1</span>
         <button id="ti-next" class="ti-nav-btn" title="Next track (→)">&#9654;</button>
+        <button id="ti-share" class="ti-nav-btn ti-share-btn" type="button" hidden
+                title="Share a link to this track…" aria-label="Share a link to this track">Share…</button>
+        <span id="ti-save-split" class="ti-save-split" role="group" aria-label="Save" hidden><button
+                id="ti-save" class="ti-nav-btn ti-share-btn" type="button" hidden
+                title="The whole tune as FLAC — the server’s render, at your stereo width">Save audio</button><button
+                id="ti-save-more" class="ti-nav-btn ti-save-more" type="button" hidden aria-haspopup="menu"
+                aria-expanded="false" aria-label="More ways to save" title="More ways to save">&#9662;</button></span>
         <button id="ti-close" class="ti-close" title="Close (Esc)"
                 aria-label="Close track info">&times;</button>
       </div>
@@ -2772,6 +2892,10 @@
                  and scopes (js/voices/voices_tab.js). -->
             <button id="ti-tab-voices" class="ti-tab-btn" hidden
                     role="tab" aria-controls="ti-voices-pane" aria-selected="false">Voices</button>
+            <!-- Piano tab: a C64 SID tune's notes per voice, its chips'
+                 registers and slow play (js/sidview/sid_view.js). -->
+            <button id="ti-tab-piano" class="ti-tab-btn" hidden title="Notes, SID registers and slow play"
+                    role="tab" aria-controls="ti-piano-pane" aria-selected="false">Piano</button>
           </div>
 
           <!-- Metadata pane -->
@@ -2924,6 +3048,9 @@
           <!-- Voices pane (js/voices/voices_tab.js) -->
           <div id="ti-voices-pane" class="ti-voices-pane hidden"></div>
 
+          <!-- Piano pane (js/sidview/sid_view.js; css/sidview.css) -->
+          <div id="ti-piano-pane" class="ti-piano-pane hidden"></div>
+
         </div>
       </div>
 
@@ -2957,7 +3084,7 @@
       <button id="btn-queue-offer" type="button">Resume</button>
     </div>
     <div id="queue-list" class="queue-list">
-      <div id="queue-rows" class="qx-rows"></div>
+      <div id="queue-rows" class="qx-rows" role="list" aria-label="Queued tracks"></div>
       <div id="queue-status" class="queue-empty">No tracks queued.</div>
     </div>
     <div id="queue-drop-zone" class="queue-drop-zone">
@@ -3190,16 +3317,19 @@
   </div>
 
   <!-- ── Keyboard shortcuts overlay ─────────────────────────────────────── -->
-  <div id="shortcuts-overlay" class="hidden">
+  <div id="shortcuts-overlay" class="hidden" role="dialog" aria-modal="true" aria-labelledby="shortcuts-title">
     <div id="shortcuts-panel">
       <div class="shortcuts-header">
-        <span class="shortcuts-title">Keyboard Shortcuts</span>
+        <span class="shortcuts-title" id="shortcuts-title">Keyboard Shortcuts</span>
         <button id="shortcuts-close" aria-label="Close keyboard shortcuts">&times;</button>
       </div>
       <div class="shortcuts-body">
         <div class="shortcuts-col">
           <h4>Playback</h4>
           <div class="sc-row"><kbd>Space</kbd><span>Play / Pause</span></div>
+          <div class="sc-row"><kbd>Shift</kbd>+<kbd>→</kbd><span>Next track</span></div>
+          <div class="sc-row"><kbd>Shift</kbd>+<kbd>←</kbd><span>Previous track</span></div>
+          <div class="sc-row"><kbd>→ / ←</kbd><span>Forward / back 10 seconds</span></div>
           <div class="sc-row"><kbd>↑</kbd><span>Volume up</span></div>
           <div class="sc-row"><kbd>↓</kbd><span>Volume down</span></div>
           <div class="sc-row"><kbd>M</kbd><span>Mute / Unmute</span></div>
@@ -3215,6 +3345,7 @@
           <div class="sc-row"><kbd>E</kbd><span>Toggle equalizer</span></div>
           <div class="sc-row"><kbd>Q</kbd><span>Toggle queue</span></div>
           <div class="sc-row"><kbd>I</kbd><span>Track info</span></div>
+          <div class="sc-row"><kbd>X</kbd><span>Voices — mute or solo a chip tune’s voices</span></div>
           <div class="sc-row"><kbd>← / →</kbd><span>Previous / next track in Track Info</span></div>
           <div class="sc-row"><kbd>V</kbd><span>Toggle visualizer mode</span></div>
           <div class="sc-row"><kbd>N</kbd><span>Show / hide the now-playing cover</span></div>
@@ -3229,6 +3360,9 @@
           <div class="sc-row"><kbd>G</kbd><span>Locate the playing track</span></div>
           <div class="sc-row"><kbd>H</kbd><span>Open the history view</span></div>
           <div class="sc-row"><kbd>D</kbd><span>Open the duplicates view</span></div>
+          <div class="sc-row"><kbd>↑ / ↓</kbd><span>In the queue: the row above / below (Enter plays it)</span></div>
+          <div class="sc-row"><kbd>⌥ ↑ / ↓</kbd><span>In the queue: move the row up / down</span></div>
+          <div class="sc-row"><kbd>Delete</kbd><span>In the queue: remove the row (Undo in the message)</span></div>
           <div class="sc-row"><kbd>?</kbd><span>Show this help</span></div>
         </div>
       </div>
@@ -3240,7 +3374,7 @@
        destination produces silence (the analyser still receives data,
        so visualizers keep twitching — but no sound hits the speakers). -->
   <audio id="audio-el" preload="none" crossorigin="anonymous"></audio>
-  <script type="module" src="/assets/js/app.js?v=199"></script>
+  <script type="module" src="/assets/js/app.js?v=201"></script>
   <!-- Cast picker is intentionally a plain script (not a module) — it
        wires itself on DOMContentLoaded and exposes ``SoniqBoomCastPicker``
        on window for tests + the dev console.  Loading it as a sibling

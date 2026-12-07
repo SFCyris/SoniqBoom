@@ -1,23 +1,26 @@
 # SPDX-FileCopyrightText: 2026 S.F. Cyris
 # SPDX-License-Identifier: AGPL-3.0-or-later
 
-"""Machine-bound credential encryption using Fernet.
+"""Credential encryption using Fernet.
 
-The encryption key is derived deterministically from the machine's identity
-(hostname + platform node) so credentials decrypt only on the same machine.
-No separate key file is needed.
+New values are encrypted with a random key kept in the data dir
+(``credential.key``, 0600, created on first use).  ``SONIQBOOM_CREDENTIAL_KEY_FILE``
+(set by the Docker image) names another file for it.  Values encrypted by
+earlier releases with the key derived from the machine's identity (hostname +
+architecture) still decrypt, and are encrypted with the file's key when they
+are saved again (users.json's token fields at its next save; a share password,
+Discogs or IGDB key when it is entered again).  When no key file can be had,
+the machine key is used (logged).
 
-``SONIQBOOM_CREDENTIAL_KEY_FILE`` (set by the Docker image): the key is read
-from that file instead — created with a random key on first use — because a
-container's host name changes every time it is recreated.  Values encrypted
-with the machine key still decrypt (and are re-encrypted with the file's key
-on their next save).
+``subkey(label)`` derives a separate secret from the file key (HMAC-SHA256)
+for signing links — never the Fernet key itself.
 """
 from __future__ import annotations
 
 import base64
 import functools
 import hashlib
+import hmac
 import logging
 import os
 import platform
@@ -54,9 +57,10 @@ def _create_key_file(p: Path) -> bytes | None:
     another process made ``p`` meanwhile; its key is used then)."""
     key = Fernet.generate_key()
     p.parent.mkdir(parents=True, exist_ok=True)
-    tmp = p.with_name(f"{p.name}.{os.getpid()}.tmp")
+    # (pid + random: two containers sharing the volume are both pid 1)
+    tmp = p.with_name(f"{p.name}.{os.getpid()}.{os.urandom(4).hex()}.tmp")
     try:
-        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         with os.fdopen(fd, "wb") as f:
             f.write(key)
             f.flush()
@@ -66,6 +70,14 @@ def _create_key_file(p: Path) -> bytes | None:
         except FileExistsError:
             other = p.read_bytes().strip()
             return other if _valid_key(other) else None
+        try:
+            dfd = os.open(p.parent, os.O_RDONLY)
+            try:
+                os.fsync(dfd)
+            finally:
+                os.close(dfd)
+        except OSError:
+            pass
         return key
     finally:
         try:
@@ -107,14 +119,44 @@ def _file_key(path: str) -> bytes | None:
         return key
 
 
+KEY_FILE_NAME = "credential.key"
+
+
+def _key_path() -> str:
+    """``SONIQBOOM_CREDENTIAL_KEY_FILE``, else ``credential.key`` in the data
+    dir (``config.get_data_dir()``'s folder, resolved without creating it —
+    ``config`` decrypts saved tokens while it is still being imported).  ""
+    when the data dir can't be told yet."""
+    env = os.environ.get(_KEY_FILE_ENV, "")
+    if env:
+        return env
+    try:
+        from soniqboom import config
+        d = Path(config.settings.data_dir) if config.settings.data_dir else config.APP_DIR
+    except Exception:                                   # noqa: BLE001
+        return ""
+    return str(d / KEY_FILE_NAME)
+
+
 def _derive_key() -> bytes:
     """The key new values are encrypted with."""
-    path = os.environ.get(_KEY_FILE_ENV, "")
+    path = _key_path()
     if path:
         key = _file_key(path)
         if key is not None:
             return key
     return _machine_key()
+
+
+def subkey(label: bytes) -> bytes | None:
+    """A 32-byte secret for ``label`` (HMAC-SHA256 of the label under the
+    key file's raw key), or None when no key file can be had — the caller
+    must then not fall back to anything derived from the machine identity."""
+    path = _key_path()
+    key = _file_key(path) if path else None
+    if key is None:
+        return None
+    return hmac.new(base64.urlsafe_b64decode(key), label, hashlib.sha256).digest()
 
 
 def _decrypt_keys() -> list[bytes]:
@@ -146,14 +188,13 @@ def decrypt(ciphertext: str) -> str | None:
         return MultiFernet([Fernet(k) for k in _decrypt_keys()]).decrypt(
             ciphertext.encode()).decode()
     except InvalidToken:
-        # The machine-derived key didn't authenticate this ciphertext —
-        # most often means the user's machine identity (or hostname) has
-        # changed since the share was saved.  Surface it so the operator
-        # knows to re-enter the password instead of seeing "share fails"
-        # with no clue why.
+        # No key authenticated this ciphertext — the key file was lost or
+        # replaced, or (a value saved by an earlier release with the machine
+        # key) the host name changed.  Surface it so the operator knows to
+        # re-enter the password instead of seeing "share fails" with no clue why.
         log.warning(
             "credentials: stored password could not be decrypted "
-            "(machine key mismatch?); the share will need its password re-entered",
+            "(key mismatch?); the share will need its password re-entered",
         )
         return None
     except Exception:

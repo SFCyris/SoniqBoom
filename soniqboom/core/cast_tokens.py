@@ -21,10 +21,11 @@ This module:
   — so dumb DLNA renderers that sniff Content-Type from the path
   extension see something they recognise.
 
-The signing secret reuses ``credentials._derive_key()`` so it's
-deterministic across restarts on the same host (a token issued at
-T=0 still verifies at T+15 min after a graceful restart) but distinct
-per host (a token from box A doesn't verify on box B).
+The signing secret is ``credentials.subkey(b"cast-token-v1")``, derived
+from the random key file in the data dir, so a token issued at T=0 still
+verifies at T+15 min after a graceful restart, and a token from box A
+doesn't verify on box B.  Every token carries ``exp`` and ``jti``; one
+without either is refused.
 
 Replay protection.  We keep an LRU of (user_id, nonce) → first-seen IP.
 A second GET from the SAME IP is allowed — that's how Range / pause /
@@ -56,10 +57,29 @@ log = logging.getLogger(__name__)
 
 
 # ── Token lifetime ──────────────────────────────────────────────────────────
-# 30 min covers a long track + buffer + a pause/resume cycle.  Tokens
-# are re-minted on every `/api/cast/play` call, so a user genuinely
-# session-active will never see a token expire mid-listen.
+# A link is minted once per play (and once per entry of a Chromecast
+# QUEUE_LOAD) and never refreshed, while the renderer re-requests it with
+# Range on every seek and after a pause — so it must outlive the playback:
+# ``ttl_for_playback`` = start offset + 2 × duration + 30 min (pause / seek
+# room as long as the track itself, plus the old fixed 30 min), an unknown
+# duration counted as an hour, never under 30 min nor over the cap
+# (``max_link_seconds``: conf ``cast_link_max_hours``, default 24 h, 1–168 h,
+# set live in Settings → System → Cast).  ``issue_token`` clamps every link to
+# it; a DLNA Media Server browse link lives exactly that long.
 _TOKEN_TTL_SECONDS = 30 * 60
+_TTL_CAP_SECONDS = 24 * 3600          # (the default cap)
+_UNKNOWN_DURATION_S = 3600
+
+
+def max_link_seconds() -> int:
+    """The admin's cap on a link's life, in seconds — sender and DLNA browse
+    links alike (an attribute read: the Settings save updates
+    ``settings.cast_link_max_hours`` live)."""
+    try:
+        from soniqboom.config import normalize_cast_link_max_hours, settings
+        return normalize_cast_link_max_hours(settings.cast_link_max_hours) * 3600
+    except Exception:                                   # noqa: BLE001
+        return _TTL_CAP_SECONDS
 
 # Replay LRU: bounded so a flood of new tokens can't OOM the server.
 # 4 K entries × ~120 B ≈ 480 KB worst-case — negligible.
@@ -71,48 +91,68 @@ _REPLAY_LRU_MAX = 4096
 _PATH_EXTS = {"mp3", "flac", "wav", "ogg", "opus", "m4a", "aac"}
 
 
+def ttl_for_playback(duration_s: float | None, start_in_s: float = 0.0) -> int:
+    """Seconds a link must live to cover playing a track of ``duration_s``
+    (0 / None / bad: unknown) that starts ``start_in_s`` from now (a queue
+    entry: the entries before it) — see the lifetime note above."""
+    try:
+        d = float(duration_s or 0)
+    except (TypeError, ValueError):
+        d = 0.0
+    if not (0 < d < float("inf")):
+        d = float(_UNKNOWN_DURATION_S)
+    try:
+        start = max(0.0, float(start_in_s or 0))
+    except (TypeError, ValueError):
+        start = 0.0
+    cap = max_link_seconds()
+    if start == float("inf"):
+        start = float(cap)
+    ttl = start + 2 * d + _TOKEN_TTL_SECONDS
+    return int(min(cap, max(_TOKEN_TTL_SECONDS, ttl)))
+
+
 # ── Signing secret ──────────────────────────────────────────────────────────
 
 _SECRET_CACHE: bytes | None = None
-_FALLBACK_SECRET = b"sb-cast-fallback-secret-do-not-use-in-prod-32b"
+_SUBKEY_LABEL = b"cast-token-v1"
+# Used only while no key file can be had (an unwritable data dir): random per
+# process, so links then last until the next restart — never a fixed value.
+_PROCESS_SECRET = os.urandom(32)
+_FALLBACK_LOGGED = False
 
 
 def _server_secret() -> bytes:
-    """Cached: deriving the key is a 100k-iteration KDF (~11 ms) and every
-    token sign/verify needs it."""
+    """Cached once the key file has been read.  The per-process fallback is
+    not pinned here (``credentials`` itself remembers a key file it could not
+    read for the rest of the process)."""
     global _SECRET_CACHE
     if _SECRET_CACHE is not None:
         return _SECRET_CACHE
     key = _derive_server_secret()
-    if key != _FALLBACK_SECRET:          # never pin the early-boot fallback
+    if key is not _PROCESS_SECRET:
         _SECRET_CACHE = key
     return key
 
 
 def _derive_server_secret() -> bytes:
-    """Server-local HMAC key.
-
-    Reuses the same machine-identity-derived key the credential store
-    uses for Fernet — deterministic across restarts on the same host,
-    distinct per host, no separate key file needed.
-
-    Hardened fallback: only specific bootstrap-stage exceptions
-    (ImportError, FileNotFoundError) downgrade to the static key.
-    Any other exception is logged loudly and re-raised — a corrupt
-    credential store should NEVER silently downgrade a production
-    deployment to a public constant.
-    """
+    """Server-local HMAC key: a subkey of the random credential key file
+    (``credentials.subkey``), never the Fernet key itself and never the key
+    derived from the machine identity."""
+    global _FALLBACK_LOGGED
     try:
-        from soniqboom.core.credentials import _derive_key
-        return base64.urlsafe_b64decode(_derive_key())
-    except (ImportError, FileNotFoundError):
-        # Bootstrap-stage / very-early-boot only.  Tokens issued
-        # under this key only work locally and don't survive any
-        # cross-host migration — intentional.
-        return _FALLBACK_SECRET
+        from soniqboom.core.credentials import subkey
+        key = subkey(_SUBKEY_LABEL)
     except Exception:
-        log.exception("cast_tokens: credential derivation failed unexpectedly")
-        raise
+        log.exception("cast_tokens: credential key file unusable")
+        key = None
+    if key is None:
+        if not _FALLBACK_LOGGED:
+            _FALLBACK_LOGGED = True
+            log.warning("cast_tokens: no credential key file — stream links are signed "
+                        "with a per-process key and stop working at the next restart")
+        return _PROCESS_SECRET
+    return key
 
 
 # ── Encode / decode ────────────────────────────────────────────────────────
@@ -161,9 +201,10 @@ def issue_token(
         raise ValueError("track_id is required to issue a cast token")
     now = int(time.time())
     nonce = _b64url(os.urandom(9))  # 72 bits — collision-free at our scale
+    ttl = min(max_link_seconds(), max(60, int(ttl_seconds)))
     claims: dict[str, Any] = {
         "tid":  track_id,
-        "exp":  now + max(60, int(ttl_seconds)),
+        "exp":  now + ttl,
         "iat":  now,
         "jti":  nonce,
     }
@@ -239,11 +280,12 @@ def verify_token(token: str) -> dict[str, Any] | None:
         # Cap the tid length so a forged-but-validated token can't
         # cause an oversized DB lookup downstream.
         claims["tid"] = tid[:128]
-        try:
-            exp = int(claims.get("exp", 0))
-        except (TypeError, ValueError):
+        # ``exp`` and ``jti`` are mandatory: ``issue_token`` always sets both.
+        exp = claims.get("exp")
+        if isinstance(exp, bool) or not isinstance(exp, int) or exp < int(time.time()):
             return None
-        if exp and exp < int(time.time()):
+        jti = claims.get("jti")
+        if not jti or not isinstance(jti, str):
             return None
     except Exception:
         return None
@@ -281,7 +323,7 @@ def replay_ok(claims: dict[str, Any], remote_ip: str | None, *, bind: bool = Tru
     one cast target stay bound.
     """
     if not claims.get("jti"):
-        return True  # no nonce — best-effort (legacy)
+        return True  # no nonce (verify_token refuses such a token)
     if claims.get("o") == "dlna":
         return True
     key = _replay_key(claims)

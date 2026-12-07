@@ -1,0 +1,223 @@
+/* SPDX-FileCopyrightText: 2026 S.F. Cyris */
+/* SPDX-License-Identifier: AGPL-3.0-or-later */
+
+/* ── A share link's player (share.html, js/share/share_page.js) ─────────────
+   Retro hi-fi only, dark in every scheme: a metal plate with the medium the
+   music came on (css/np-medium.css draws it — the host is .np-medium-host),
+   a VFD display, the keys, the seek strip and the track / tune list.
+   html.sb-share-page: a page of its own (centred, the medium large);
+   html.sb-share-embed: made for an <iframe> (the medium beside the display,
+   the list scrolling under it).  Lamps: amber = engaged (the play key while
+   it plays), green = signal / now playing (the playing row), red = alert. */
+:root {
+  --sh-face: "DIN Alternate", "DIN Condensed", Bahnschrift, "Avenir Next Condensed", "Roboto Condensed", "Arial Narrow", sans-serif;
+  --sh-print: #cfd3d9;
+  --sh-print-2: #a3a9b2;
+  --sh-plate: linear-gradient(180deg, #282a2e 0%, #1d1f22 50%, #17181b 100%);
+  --sh-edge: #050506;
+  --sh-key-bg: linear-gradient(180deg, #3b3e43, #26282c 55%, #1e2023);
+  --sh-key-bg-hover: linear-gradient(180deg, #45494f, #2d3034 55%, #232528);
+  --sh-key-pressed: linear-gradient(180deg, #17181a, #222427);
+  --sh-key-shadow: inset 0 1px 0 rgba(255,255,255,0.13), 0 2px 3px rgba(0,0,0,0.45);
+  --sh-vfd: #6ff7e9;
+  --sh-vfd-dim: #46c9bd;
+  --sh-vfd-glass: radial-gradient(120% 160% at 50% 0%, #0b2628 0%, #061517 60%, #030c0d 100%);
+  --sh-amber: #ffb12b;
+  --sh-green: #5fe36d;
+  --sh-red: #ff5a4a;
+  --sh-focus: #6bc8f0;
+  --np-face: var(--sh-face);
+  --pm-k: 1;
+  color-scheme: dark;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; padding: 0; }
+body {
+  min-height: 100vh;
+  background: #101113;
+  color: var(--sh-print);
+  font: 14px/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  -webkit-text-size-adjust: 100%;
+}
+html.sb-share-embed body { min-height: 0; background: transparent; }
+:focus-visible { outline: 2px solid var(--sh-focus); outline-offset: 2px; }
+.sh-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+
+.sh { max-width: 560px; margin: 0 auto; padding: 24px 16px 32px; }
+html.sb-share-embed .sh { max-width: none; padding: 0; }
+.sh-loading { text-align: center; color: var(--sh-print-2); padding: 40px 0; margin: 0; }
+
+/* The plate */
+.sh-deck {
+  position: relative;
+  border-radius: 10px;
+  background: var(--sh-plate);
+  box-shadow: 0 0 0 1px var(--sh-edge), inset 0 1px 0 rgba(255,255,255,0.08), 0 10px 30px rgba(0,0,0,0.5);
+  padding: 18px;
+}
+html.sb-share-embed .sh-deck {
+  border-radius: 8px;
+  padding: 10px;
+  box-shadow: 0 0 0 1px var(--sh-edge), inset 0 1px 0 rgba(255,255,255,0.08);
+}
+.sh-top { display: flex; flex-direction: column; align-items: center; gap: 14px; }
+html.sb-share-embed .sh-top { flex-direction: row; align-items: stretch; gap: 10px; }
+
+/* The medium: its 300-px stage scaled by --pm-k (as the player bar's) */
+.sh-medium { flex: 0 0 auto; }
+html.sb-share-page .sh-medium { --pm-k: 1; }
+html.sb-share-embed .sh-medium { --pm-k: 0.5; align-self: center; }
+.sh-art {
+  position: relative;
+  width: calc(300px * var(--pm-k));
+  min-width: calc(300px * var(--pm-k));
+  max-width: calc(300px * var(--pm-k));
+  height: calc(187.5px * var(--pm-k));
+}
+.sh-art.m-np > .m-np-cassette {
+  position: absolute;
+  left: 0; top: 0;
+  width: 300px;
+  transform: scale(var(--pm-k));
+  transform-origin: 0 0;
+}
+.sh-art .m-np-art img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.sh-art .art-placeholder {
+  position: absolute; inset: 0;
+  display: flex; align-items: center; justify-content: center;
+  font-size: inherit; line-height: 1;
+}
+.sh-art.m-np:not([data-medium]) .m-np-art > .art-placeholder { bottom: 56%; }
+
+/* The display (VFD) */
+.sh-panel { flex: 1 1 auto; min-width: 0; width: 100%; display: flex; flex-direction: column; gap: 10px; }
+html.sb-share-embed .sh-panel { gap: 6px; justify-content: center; }
+.sh-vfd {
+  border-radius: 5px;
+  padding: 8px 12px 7px;
+  background: var(--sh-vfd-glass);
+  border: 2px solid #050607;
+  box-shadow: inset 0 2px 8px rgba(0,0,0,0.8), 0 1px 0 rgba(255,255,255,0.07);
+  color: var(--sh-vfd);
+  font-family: var(--sh-face);
+  text-shadow: 0 0 6px rgba(111,247,233,0.45);
+  min-width: 0;
+}
+html.sb-share-embed .sh-vfd { padding: 5px 9px 4px; }
+.sh-title { font-size: 19px; font-weight: 700; letter-spacing: 0.02em; margin: 0;
+            white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+html.sb-share-embed .sh-title { font-size: 16px; }
+.sh-sub { font-size: 13px; color: var(--sh-vfd-dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.sh-fmt { font-size: 11px; letter-spacing: 0.12em; text-transform: uppercase; color: var(--sh-vfd-dim); margin-top: 2px;
+          white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+html.sb-share-embed .sh-fmt { display: none; }
+
+/* Seek strip */
+.sh-seek { display: flex; align-items: center; gap: 8px; font: 600 12px/1 var(--sh-face); color: var(--sh-print-2);
+           font-variant-numeric: tabular-nums; }
+.sh-seek span { flex: 0 0 auto; min-width: 3.2em; }
+.sh-seek span:last-child { text-align: right; }
+.sh-seek input[type="range"] {
+  flex: 1 1 auto; min-width: 0; margin: 0; height: 22px;
+  -webkit-appearance: none; appearance: none; background: transparent; cursor: pointer;
+  --pct: 0%;
+}
+.sh-seek input[type="range"]::-webkit-slider-runnable-track {
+  height: 6px; border-radius: 3px;
+  background: linear-gradient(90deg, var(--sh-amber) 0 var(--pct), rgba(255,177,43,0.22) var(--pct) 100%);
+  box-shadow: inset 0 1px 2px rgba(0,0,0,0.7);
+}
+.sh-seek input[type="range"]::-moz-range-track {
+  height: 6px; border-radius: 3px;
+  background: linear-gradient(90deg, var(--sh-amber) 0 var(--pct), rgba(255,177,43,0.22) var(--pct) 100%);
+}
+.sh-seek input[type="range"]::-webkit-slider-thumb {
+  -webkit-appearance: none; appearance: none; width: 14px; height: 14px; margin-top: -4px;
+  border-radius: 50%; background: linear-gradient(180deg, #e9ebee, #9a9fa7); border: 1px solid #111;
+}
+.sh-seek input[type="range"]::-moz-range-thumb {
+  width: 14px; height: 14px; border-radius: 50%; background: linear-gradient(180deg, #e9ebee, #9a9fa7); border: 1px solid #111;
+}
+.sh-seek input[type="range"]:disabled { cursor: default; opacity: 0.5; }
+
+/* Keys */
+.sh-keys { display: flex; align-items: center; justify-content: center; gap: 10px; }
+html.sb-share-embed .sh-keys { justify-content: flex-start; gap: 8px; }
+.sh-key {
+  display: inline-flex; align-items: center; justify-content: center;
+  min-width: 44px; height: 44px; padding: 0 12px;
+  border: 1px solid #0a0b0c; border-radius: 5px;
+  background: var(--sh-key-bg); box-shadow: var(--sh-key-shadow);
+  color: var(--sh-print); font: 700 15px/1 var(--sh-face); cursor: pointer;
+  text-decoration: none;
+}
+html.sb-share-embed .sh-key { min-width: 38px; height: 36px; padding: 0 9px; }
+/* a finger: every key and row at least 44 px */
+@media (pointer: coarse) {
+  html.sb-share-embed .sh-key { min-width: 44px; height: 44px; }
+  .sh-row { min-height: 44px; }
+}
+.sh-key:hover { background: var(--sh-key-bg-hover); }
+.sh-key:active { background: var(--sh-key-pressed); box-shadow: inset 0 1px 3px rgba(0,0,0,0.6); }
+.sh-key:disabled { opacity: 0.4; cursor: default; }
+.sh-key svg { width: 18px; height: 18px; fill: currentColor; }
+.sh-play { min-width: 60px; }
+html.sb-share-embed .sh-play { min-width: 50px; }
+.sh-play[aria-pressed="true"] { color: var(--sh-amber); text-shadow: 0 0 6px rgba(255,177,43,0.5); }
+.sh-play[aria-pressed="true"] svg { filter: drop-shadow(0 0 4px rgba(255,177,43,0.55)); }
+.sh-key[hidden] { display: none; }
+.sh-dl { margin-left: auto; font-size: 12px; letter-spacing: 0.06em; }
+html.sb-share-page .sh-dl { margin-left: 0; }
+html.sb-share-embed .sh-dl { margin-left: 0; margin-right: 92px; }  /* (the brand sits at the right) */
+
+/* Status line (preparing / errors) */
+.sh-status { min-height: 1.2em; margin: 0; font: 600 12px/1.2 var(--sh-face); letter-spacing: 0.04em; color: var(--sh-print-2); text-align: center; }
+html.sb-share-embed .sh-status { text-align: left; min-height: 0; }
+.sh-status.is-err { color: var(--sh-red); }
+
+/* The list: the share's tracks, or a multi-tune file's tunes */
+.sh-list { list-style: none; margin: 14px 0 0; padding: 0; border-top: 1px solid rgba(255,255,255,0.06); }
+html.sb-share-embed .sh-list { margin-top: 8px; max-height: calc(100vh - 176px); overflow-y: auto; }
+.sh-list li { border-bottom: 1px solid rgba(255,255,255,0.06); }
+.sh-row {
+  display: flex; align-items: center; gap: 10px; width: 100%;
+  padding: 9px 6px; border: 0; background: none; color: var(--sh-print);
+  font: inherit; text-align: left; cursor: pointer;
+}
+html.sb-share-embed .sh-row { padding: 6px 4px; }
+.sh-row:hover { background: rgba(255,255,255,0.04); }
+.sh-row:disabled { opacity: 0.45; cursor: default; }
+.sh-led { flex: 0 0 8px; width: 8px; height: 8px; border-radius: 50%; background: #12301a; box-shadow: inset 0 1px 1px rgba(0,0,0,0.6); }
+.sh-row[aria-current="true"] .sh-led { background: var(--sh-green); box-shadow: 0 0 6px rgba(95,227,109,0.8); }
+.sh-row-n { flex: 0 0 2.2em; color: var(--sh-print-2); font: 600 12px/1 var(--sh-face); font-variant-numeric: tabular-nums; }
+.sh-row-t { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sh-row-t small { color: var(--sh-print-2); margin-left: 6px; }
+.sh-row-d { flex: 0 0 auto; color: var(--sh-print-2); font: 600 12px/1 var(--sh-face); font-variant-numeric: tabular-nums; }
+
+.sh-foot { margin-top: 14px; color: var(--sh-print-2); font-size: 12px; text-align: center; }
+.sh-foot p { margin: 4px 0; }
+.sh-desc { color: var(--sh-print); font-size: 14px; white-space: pre-wrap; overflow-wrap: anywhere; }
+html.sb-share-embed .sh-foot { display: none; }
+.sh-brand { position: absolute; right: 12px; bottom: 10px; font: 700 10px/1 var(--sh-face); letter-spacing: 0.18em;
+            color: var(--sh-print-2); opacity: 0.7; text-decoration: none; padding: 4px 0; }
+.sh-brand:hover { opacity: 1; }
+html.sb-share-page .sh-brand { display: none; }
+
+/* An error page (a link that expired or was revoked) */
+body.sb-share-error { display: flex; align-items: center; justify-content: center; min-height: 100vh; background: #101113; }
+.sh-error { text-align: center; color: var(--sh-print); font: 15px/1.4 var(--sh-face); padding: 16px; }
+.sh-error-code { font-size: 40px; font-weight: 700; color: var(--sh-red); margin: 0 0 6px; }
+
+@media (max-width: 380px) {
+  html.sb-share-page .sh-medium { --pm-k: 0.9; }
+  html.sb-share-page .sh { padding: 16px 12px 24px; }
+  html.sb-share-embed .sh-medium { --pm-k: 0.36; }
+  .sh-key { min-width: 40px; }
+}
+@media (max-width: 300px) {
+  html.sb-share-page .sh-medium { --pm-k: 0.8; }
+  html.sb-share-embed .sh-top { flex-direction: column; align-items: center; }
+}
+@media (prefers-reduced-motion: reduce) {
+  * { scroll-behavior: auto !important; }
+}

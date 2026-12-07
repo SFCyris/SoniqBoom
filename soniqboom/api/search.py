@@ -4,6 +4,7 @@
 """Search endpoints — full-text and filtered."""
 from __future__ import annotations
 
+import asyncio
 import re
 from typing import Annotated
 
@@ -15,10 +16,13 @@ from soniqboom.core import search_values
 from soniqboom.core.search_values import QUERY_MAX_LEN
 from soniqboom.core.data import (_parse_tag_query, and_predicates, ft_search, ft_search_dicts,
                                   get_track, search_indexes_for, with_uid)
-from soniqboom.core.store import _tokenize_text
+from soniqboom.core.store import _SPLIT_RE, _tokenize_text
 from soniqboom.models.track import TrackMeta
 
-router = APIRouter(prefix="/search", tags=["search"])
+from soniqboom.api.access_gate import visible_track as _visible_track  # noqa: E402
+
+# (library access: a track id the account can't see is a 404 — api/access_gate.py)
+router = APIRouter(prefix="/search", tags=["search"], dependencies=[Depends(_visible_track)])
 
 _TAG_ESC_RE = re.compile(r'([,.<>{}\[\]"\'`:;!@#$%^&*()\-+=~\\|/ ])')
 
@@ -457,6 +461,169 @@ def search_predicates(q: str, uid: str | None = None) -> dict:
     return with_uid(_parse_tag_query(query), uid)
 
 
+# ── Near matches (a search that found nothing) ───────────────────────────────
+# Operators whose value is matched against the words of the text index
+# (``store._TOKEN_FIELDS``): their words may be corrected.  The others —
+# numbers, dates, status words, formats, folders and paths, genre (no text-index
+# field) — never are, nor an exclusion or a quoted run of the free text.
+_FUZZ_OPERATORS = frozenset(("artist", "album_artist", "album", "title", "composer",
+                             "game", "group"))
+# A search word (``store._tokenize_text``'s tokens): a run of no separator.
+_TOKEN_RE = re.compile("[^" + _SPLIT_RE.pattern[1:])
+# At most this many words are corrected, and this many corrections tried.
+_FUZZ_MAX_WORDS = 3
+_FUZZ_PER_WORD = 3
+_FUZZ_MAX_TRIES = 12
+
+
+def _fuzz_spans(q: str) -> list[tuple[int, int]]:
+    """The spans of ``q`` whose words a correction may change: the free text
+    outside quotes and exclusions, and the values of ``_FUZZ_OPERATORS``
+    (quoted ones too — the phone's scoped search sends ``artist:"…"``)."""
+    spans: list[tuple[int, int]] = []
+
+    def free(lo: int, hi: int) -> None:
+        for w in _WORD_RE.finditer(q, lo, hi):
+            if w.group().startswith("-") or '"' in w.group():
+                continue
+            spans.append(w.span())
+    at = 0
+    for m in _SCAN_RE.finditer(q):
+        if m.group(2) is None:                  # (a quoted run of the free text)
+            free(at, m.start())
+            at = m.end()
+            continue
+        field = m.group(2).lower()
+        if field not in _OPERATORS:
+            continue                            # (no operator: stays free text)
+        # (an operator's term is never free text here — not even a value it
+        # can't read, ``status:brokne``, which the search reads as two words)
+        free(at, m.start())
+        at = m.end()
+        if (field in _FUZZ_OPERATORS and not m.group(1)
+                and _value_terms(field, m.group(3), False) is not None):
+            spans.append(m.span(3))
+    free(at, len(q))
+    return spans
+
+
+def _needs_fix(store, tok: str, words, count) -> bool:
+    """``search_fuzzy.needs_correction`` as the current account sees the
+    library: for one that doesn't see all of it (library access,
+    core/access.py), a word only tracks it can't see hold is unknown too —
+    the near-match retry must not tell it such a word exists."""
+    from soniqboom.core import access, search_fuzzy
+    if search_fuzzy.needs_correction(store, tok, words):
+        return True
+    if access.current() is None or not search_fuzzy.max_distance(tok):
+        return False
+    return not count(tok, False)
+
+
+async def fuzzy_correction(store, q: str, count) -> tuple[str, dict[str, str]] | None:
+    """A near-match rewrite of search ``q`` that finds something — ``(new q,
+    {typed word: correction})`` — or None.  Only words that start no word of
+    the text index are corrected (``search_fuzzy.needs_correction``), each by
+    the index words ``search_fuzzy.max_distance`` edits from it (the table
+    must be built: ``search_fuzzy.valid``); ``count(q2, cheap)`` → how many
+    tracks ``q2`` lists — with ``cheap``, ``-1`` for "some" and None for "not
+    known" are answers too (``fuzzy_fallback``).  The rewrite with the fewest
+    edits that lists any track wins, of those the one that lists the most —
+    one that lists "some" ranks by its corrected words' least track count,
+    and one left "not known" is counted in full only when no other rewrite as
+    close was found.  The event loop gets turns between the rewrites tried.
+    Operators keep their field: ``artist:hubbbard`` → ``artist:hubbard``."""
+    from itertools import product
+
+    from soniqboom.core import search_fuzzy
+    fz = search_fuzzy.valid(store)
+    if fz is None:
+        return None
+    q = _tighten_ranges(q)                      # (``year: 1985`` is ``year:1985``: an operator)
+    words = store._query_word_list()
+    bad: list[tuple[int, int, str]] = []
+    for lo, hi in _fuzz_spans(q):
+        for m in _TOKEN_RE.finditer(q, lo, hi):
+            tok = search_fuzzy.fold(m.group())
+            if _needs_fix(store, tok, words, count):
+                bad.append((m.start(), m.end(), tok))
+    if not bad or len(bad) > _FUZZ_MAX_WORDS:
+        return None
+    options = []
+    for _lo, _hi, tok in bad:
+        cands = fz.candidates(tok, search_fuzzy.max_distance(tok))[:_FUZZ_PER_WORD]
+        if not cands:
+            return None                         # (every word must match: nothing to find)
+        options.append(cands)
+    combos = sorted(product(*options),
+                    key=lambda c: (sum(x[1] for x in c), -sum(x[2] for x in c)))
+    best = None
+    open_: list = []                            # (rewrites the cheap count left open)
+    for combo in combos[:_FUZZ_MAX_TRIES] + [None]:
+        dist = sum(x[1] for x in combo) if combo is not None else None
+        if open_ and best is None and (dist is None or dist > open_[0][0]):
+            # Nothing of the closest rewrites was found cheaply: count the
+            # ones left open in full (``count(q2, False)``) before going further.
+            for d, q2, fix in open_:
+                n = count(q2, False)
+                await asyncio.sleep(0)
+                if n and (best is None or n > best[1]):
+                    best = (d, n, q2, fix)
+            open_ = []
+        if combo is None or (best is not None and dist > best[0]):
+            break
+        out, at = [], 0
+        for (lo, hi, _tok), (w, _d, _n) in zip(bad, combo):
+            out.append(q[at:lo])
+            out.append(w)
+            at = hi
+        out.append(q[at:])
+        q2 = "".join(out)
+        fix = {q[lo:hi].lower(): w for (lo, hi, _t), (w, _d, _n) in zip(bad, combo)}
+        n = count(q2, True)
+        await asyncio.sleep(0)
+        if n is None:
+            open_.append((dist, q2, fix))
+            continue
+        if n < 0:                               # (some: ranked by its rarest word)
+            n = min(x[2] for x in combo) or 1
+        if n and (best is None or n > best[1]):
+            best = (dist, n, q2, fix)
+    return (best[2], best[3]) if best else None
+
+
+async def fuzzy_fallback(store, q: str, uid: str | None, state) -> tuple[str, dict] | None:
+    """:func:`fuzzy_correction` for a search that found nothing, the table
+    built first when there is none (off the loop — ``search_fuzzy.ensure``);
+    counts as the lists do (``state``: what they leave out)."""
+    from soniqboom.core import search_fuzzy
+
+    def count(q2: str, cheap: bool) -> "int | None":
+        preds = search_predicates(q2, uid)
+        if cheap and preds.keys() == {"query"} and hasattr(store, "_query_hits"):
+            # Plain words (the usual typo): counted from the rarest word's
+            # tracks, just found ("-1") when it is on many, or left open
+            # (None) — no result set built per rewrite tried
+            # (``store._query_hits``).
+            return store._query_hits(preds["query"],
+                                     store._invisible(state.dedup, state.exclude, state.swap))
+        return len(store.result_ids(filter_duplicates=state.dedup, exclude=state.exclude,
+                                    swap=state.swap, **preds))
+
+    words = store._query_word_list()
+    qt = _tighten_ranges(q)
+    if not any(_needs_fix(store, search_fuzzy.fold(m.group()), words, count)
+               for lo, hi in _fuzz_spans(qt) for m in _TOKEN_RE.finditer(qt, lo, hi)):
+        return None                             # (every word is known: no typo to fix)
+    try:
+        await search_fuzzy.ensure(store)
+    except Exception:                           # (no table: the search found nothing, as before)
+        import logging
+        logging.getLogger(__name__).exception("search: the near-match table could not be built")
+        return None
+    return await fuzzy_correction(store, q, count)
+
+
 async def run_search(q: str, limit: int = 50, uid: str | None = None) -> list[TrackMeta]:
     """Evaluate a query (advanced field-operators or plain text) → tracks.
 
@@ -548,6 +715,7 @@ async def search_page(
     playable: bool = False,
     after: str | None = None,
     rank_by: str | None = None,
+    exact: bool = False,
     request: Request = None,
     uid: str | None = Depends(optional_listener_uid),
 ):
@@ -591,8 +759,16 @@ async def search_page(
     client went away while its order was read answers 499 (what was read
     stays with the set).
 
+    A search that finds nothing is tried again with near matches of the words
+    that start no word of the library (``fuzzy_fallback``: one edit for a
+    word of 4–7 characters, two for a longer one; operators keep their field;
+    numbers, exclusions and quoted phrases are never changed): when one finds
+    tracks, the reply is that search's, with ``corrected`` = ``{typed word:
+    correction}`` and ``corrected_q`` = the search text it ran (else both
+    null).  ``exact=1``: no such retry.
+
     Reply: ``{rs, total, offset, sort, order, ranked, artist_first, rank_by,
-    renewed, tracks}``."""
+    renewed, corrected, corrected_q, tracks}``."""
     from soniqboom.core import availability, search_sets
     from soniqboom.core.store import get_store
     store = get_store()
@@ -606,6 +782,7 @@ async def search_page(
     gone = request.is_disconnected if request is not None else None
     slim = fields == "list"
     renewed = False
+    fixed = None if not exact else False       # (the near-match retry: not tried yet)
     for attempt in range(search_sets.RETRIES + 1):
         # A long read gives the event loop a turn between slices and starts
         # over when the set stopped holding meanwhile; the last attempt reads
@@ -617,7 +794,17 @@ async def search_page(
         state = search_sets.State(store)
         rset, again = search_sets.resolve(store, preds, rs=rs, sort_by=sort_by, state=state,
                                           rank_by=rank_by)
+        if not rset.total and fixed is None:
+            fixed = await fuzzy_fallback(store, q, _uid_of(uid), state) or False
+            if fixed:
+                preds = search_predicates(fixed[0], _uid_of(uid))
+                await search_indexes_for(preds)
+                state = search_sets.State(store)
+                rset, again = search_sets.resolve(store, preds, rs=rs, sort_by=sort_by,
+                                                  state=state, rank_by=rank_by)
         renewed = renewed or again
+        fix = {"corrected": fixed[1] if fixed else None,
+               "corrected_q": fixed[0] if fixed else None}
         attr = rset.attr_for(store, sort_by)
         ranked = attr == search_sets.RANK
         sync = last and not ranked
@@ -643,7 +830,7 @@ async def search_page(
                                       for r in page["tracks"]]
                 page.update(rs=rset.rs, total=rset.total, renewed=renewed, ranked=ranked,
                             artist_first=attr == search_sets.FIRST,
-                            rank_by=rset.scope if ranked else None)
+                            rank_by=rset.scope if ranked else None, **fix)
                 return page
             ids = (search_sets.page_ids_sync(store, rset, attr, desc, offset, limit) if sync else
                    await search_sets.page_ids(store, rset, attr, desc, offset, limit, state_of, gone))
@@ -659,7 +846,7 @@ async def search_page(
                 "order": None if ranked else ("desc" if desc else "asc"), "ranked": ranked,
                 "artist_first": attr == search_sets.FIRST,
                 "rank_by": rset.scope if ranked else None,
-                "renewed": renewed, "tracks": search_sets.rows(store, ids, slim=slim)}
+                "renewed": renewed, **fix, "tracks": search_sets.rows(store, ids, slim=slim)}
 
 
 @json_route(router, "/filter")

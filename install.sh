@@ -109,7 +109,8 @@ _clean_renderers(){
   local bindir removed=0 name bin
   bindir="$(brew --prefix 2>/dev/null || echo /usr/local)/bin"
   for name in zxtune123 sidplayfp psgplay uade123 sc68 kssrender dsfrender milkyrender mlrender mdxrender \
-              gt2reloc sunvoxrender furnace-headless xmprender sawteethrender midirender; do
+              gt2reloc sunvoxrender furnace-headless xmprender sawteethrender soundmonrender \
+              midirender sc68render; do
     bin="$bindir/$name"
     if [ -L "$bin" ]; then
       warn "  $name is Homebrew-managed (symlink) — skipping (use 'brew reinstall $name')"
@@ -180,7 +181,7 @@ Usage: install.sh [--slim] [--no-collections] [--no-scene-info]
 --clean/--rebuild affect ONLY the renderers install.sh builds from source —
 zxtune123, sidplayfp, psgplay (+ their bundled libraries), kssrender, dsfrender,
 milkyrender, mlrender, mdxrender, gt2reloc, sunvoxrender, furnace-headless,
-xmprender, sawteethrender, midirender, on Linux
+xmprender, sawteethrender, soundmonrender, midirender, sc68render, on Linux
 also the source-built uade123/sc68, and the build-on-first-use ym2wav/hvl2wav.
 Homebrew-managed players (macOS: fluidsynth, openmpt123, adplay, sc68, uade123)
 are left untouched; use `brew reinstall <name>` to rebuild those.
@@ -525,7 +526,7 @@ elif [ "$PLATFORM" = "linux" ]; then
                 -e 's/#if @HAVE_GETENV@/#if 1/'     -e 's/#if @HAVE_ZLIB_H@/#if 1/' \
                 -e 's/#if @HAVE_READLINE_READLINE_H@/#if 0/' \
                 -e 's/#if @HAVE_READLINE_HISTORY_H@/#if 0/' config_platform68.h.in
-         CFLAGS="-fcommon -Wno-implicit-function-declaration" \
+         CFLAGS="-fcommon -Wno-implicit-function-declaration -Wno-error=incompatible-pointer-types" \
            ./configure --prefix=/usr/local --build="$(gcc -dumpmachine)" >/dev/null
          find . -name Makefile -exec sed -i 's/-O3/-O1/g' {} +
          { make -j"$NPROC" >/dev/null 2>&1 || make -j"$NPROC" >/dev/null 2>&1 || make -j1 >/dev/null 2>&1; }
@@ -852,14 +853,16 @@ else
 fi
 
 # ─────────────────────────────────────────────────────────────────────────────
-# dsfrender (Sega Dreamcast / Naomi DSF) — both platforms, built from source
+# dsfrender (Sega Dreamcast / Naomi DSF, Saturn SSF) — both platforms, built from source
 # ─────────────────────────────────────────────────────────────────────────────
 # Our own small renderer on Highly Theoretical + psflib
 # (soniqboom/native/dsfrender), pinned to the commits the Docker image builds.
-# Plain C (needs git, a C compiler and zlib's headers), a few seconds.  Without
-# it Dreamcast DSF rips play through zxtune123.  A dsfrender of another
+# Plain C (needs git, a C compiler and zlib's headers), about three minutes
+# (the Saturn's 68000 core, since 1.4).  Without it Dreamcast DSF rips play
+# through zxtune123 (Saturn SSF rips play through zxtune123 either way;
+# dsfrender gives them their Logic instruments).  A dsfrender of another
 # version or other commits is rebuilt.
-section "dsfrender (Dreamcast / Naomi DSF)"
+section "dsfrender (Dreamcast / Naomi DSF, Saturn SSF)"
 _dsf_pin() {   # _dsf_pin NAME — the Dockerfile's ARG, else build.sh's own default
   local v
   v="$(sed -n "s/^ARG $1=//p" "$SCRIPT_DIR/Dockerfile" 2>/dev/null | head -1)"
@@ -1031,8 +1034,9 @@ fi
 # ─────────────────────────────────────────────────────────────────────────────
 # Our own small renderer on portable_mdx (soniqboom/native/mdxrender): the
 # MXDRV driver with the X68Sound OPM + ADPCM emulation, fetched at the commit
-# the Docker image builds and built unmodified.  Needs git and a C / C++11
-# compiler, a few seconds.  Without it MDX songs don't play.  An mdxrender of
+# the Docker image builds, X68Sound with the channel-mask patch in patches/
+# (MXDRV's files unmodified).  Needs git, patch and a C / C++11 compiler, a
+# few seconds.  Without it MDX songs don't play.  An mdxrender of
 # another version or commit is rebuilt.
 section "mdxrender (X68000 MDX)"
 PORTABLE_MDX_COMMIT="$(sed -n 's/^ARG PORTABLE_MDX_COMMIT=//p' "$SCRIPT_DIR/Dockerfile" 2>/dev/null | head -1)"
@@ -1140,7 +1144,7 @@ _install_native() {
   fi
 }
 
-section "gt2reloc / sunvoxrender / furnace-headless / xmprender / sawteethrender (GoatTracker, SunVox, FamiTracker, DefleMask, libxmp, Sawteeth)"
+section "gt2reloc / sunvoxrender / furnace-headless / xmprender / sawteethrender / soundmonrender (GoatTracker, SunVox, FamiTracker, DefleMask, libxmp, Sawteeth, SoundMon 1.0)"
 # Their build needs: SDL 1.2's headers (gt2reloc), CMake (Furnace, libxmp), unzip; on
 # Linux also ALSA / JACK headers (SunVox Library) and zlib's.  Best-effort.
 if [ "$PLATFORM" = "macos" ] && command -v brew &>/dev/null; then
@@ -1168,7 +1172,10 @@ _install_native "GoatTracker songs" gt2reloc "" \
   GOATTRACKER_VERSION="$(_dockerfile_arg GOATTRACKER_VERSION)" \
   GOATTRACKER_SHA256="$(_dockerfile_arg GOATTRACKER_SHA256)"
 SUNVOX_LIB_VERSION="$(_dockerfile_arg SUNVOX_LIB_VERSION)"
-_install_native "SunVox projects" sunvoxrender "SunVox Library ${SUNVOX_LIB_VERSION:-2.1.4d}" \
+SUNVOX_STAMP="$(sed -n 's/^#define SUNVOXRENDER_VERSION "\([^"]*\)".*/\1/p' \
+  "$SCRIPT_DIR/soniqboom/native/sunvoxrender/sunvoxrender.c" | head -1)"
+_install_native "SunVox projects" sunvoxrender \
+  "sunvoxrender ${SUNVOX_STAMP:-1.3} (SunVox Library ${SUNVOX_LIB_VERSION:-2.1.4d})" \
   "$SCRIPT_DIR/soniqboom/native/sunvoxrender/build.sh" \
   SUNVOX_LIB_VERSION="${SUNVOX_LIB_VERSION:-2.1.4d}" \
   SUNVOX_LIB_SHA256="$(_dockerfile_arg SUNVOX_LIB_SHA256)"
@@ -1193,6 +1200,14 @@ SAWTEETH_STAMP="$(sed -n 's/^#define SAWTEETHRENDER_VERSION "\([^"]*\)".*/\1/p' 
   "$SCRIPT_DIR/soniqboom/native/sawteethrender/sawteethrender.c" | head -1)"
 _install_native "Sawteeth songs" sawteethrender "sawteethrender ${SAWTEETH_STAMP:-1.1}" \
   "$SCRIPT_DIR/soniqboom/native/sawteethrender/build.sh"
+
+# soundmonrender — SoundMon 1.0 modules, which uade refuses: NostalgicPlayer's
+# SoundMon player ported to C (soniqboom/native/soundmonrender), compiled from
+# the source here.
+SOUNDMON_STAMP="$(sed -n 's/^#define SOUNDMONRENDER_VERSION "\([^"]*\)".*/\1/p' \
+  "$SCRIPT_DIR/soniqboom/native/soundmonrender/soundmonrender.c" | head -1)"
+_install_native "SoundMon 1.0 modules" soundmonrender "soundmonrender ${SOUNDMON_STAMP:-1.0}" \
+  "$SCRIPT_DIR/soniqboom/native/soundmonrender/build.sh"
 
 # oplvoices — the per-channel meters and the voice mixer (mute / solo, scopes)
 # of AdLib / OPL tunes: AdPlug's player through its Nuked OPL3 core
@@ -1229,7 +1244,8 @@ _install_native "instant SID Mute / Solo mixes" sidmix \
 # libOPNMIDI) or an MT-32 (libmt32emu, munt — with the user's own ROMs, set
 # in Settings), and the game MIDI formats (XMI, DMX MUS, HMI / HMP, GMF): the
 # three libraries at the Docker image's pinned releases (SHA-256 checked),
-# built with CMake.  Needs a C++14 compiler.
+# built with CMake (libADLMIDI with the patch in its patches/ folder).  Needs
+# a C++14 compiler and patch.
 MIDIRENDER_STAMP="$(sed -n 's/^#define MIDIRENDER_VERSION "\([^"]*\)".*/\1/p' \
   "$SCRIPT_DIR/soniqboom/native/midirender/midirender.c" | head -1)"
 ADLMIDI_VERSION="$(_dockerfile_arg ADLMIDI_VERSION)"
@@ -1239,6 +1255,25 @@ _install_native "XMI / MUS / HMI songs and the OPL3 / OPN2 / MT-32 MIDI synths" 
   ADLMIDI_VERSION="${ADLMIDI_VERSION:-1.6.2.1}" ADLMIDI_SHA256="$(_dockerfile_arg ADLMIDI_SHA256)" \
   OPNMIDI_VERSION="$(_dockerfile_arg OPNMIDI_VERSION)" OPNMIDI_SHA256="$(_dockerfile_arg OPNMIDI_SHA256)" \
   MUNT_VERSION="$(_dockerfile_arg MUNT_VERSION)" MUNT_SHA256="$(_dockerfile_arg MUNT_SHA256)"
+
+# sc68render — an Atari ST .sc68 tune's voices and YM register log for the
+# Logic export (soniqboom/native/sc68render): sc68 2.2.1's own libraries, from
+# the Docker image's pinned release archive (SHA-256 checked) with the same
+# three build fixes, linked into one binary.  Needs make, a C compiler and
+# zlib's headers, and automake's config.guess / config.sub (the archive's of
+# 2003 know no arm64).  Without it a .sc68 Logic export holds the full mix only.
+if command -v sc68 &>/dev/null; then
+  if [ "$PLATFORM" = "macos" ] && command -v brew &>/dev/null \
+      && ! ls "$(brew --prefix)"/share/automake-*/config.sub &>/dev/null; then
+    brew install automake || warn "automake install failed — sc68render can't be built"
+  fi
+  SC68RENDER_STAMP="$(sed -n 's/^#define SC68RENDER_VERSION "\([^"]*\)".*/\1/p' \
+    "$SCRIPT_DIR/soniqboom/native/sc68render/sc68render.c" | head -1)"
+  _install_native "the separate voices of .sc68 Logic exports" sc68render \
+    "sc68render ${SC68RENDER_STAMP:-1.0} (sc68 2.2.1)" \
+    "$SCRIPT_DIR/soniqboom/native/sc68render/build.sh" \
+    SC68_URL="$(_dockerfile_arg SC68_URL)" SC68_SHA256="$(_dockerfile_arg SC68_SHA256)"
+fi
 
 # ─────────────────────────────────────────────────────────────────────────────
 # zxtune123 (PSF console-music family: PSF/PSF2/USF/GSF/2SF/SSF/DSF/NCSF;
@@ -1434,7 +1469,7 @@ _ver_line() { printf '  %-18s %s\n' "$1" "$2"; }
 _ver_line "python" "$("$VENV/bin/python" --version 2>&1)"
 for _bin in ffmpeg sidplayfp fluidsynth openmpt123 uade123 adplay lha sc68 psgplay \
     kssrender dsfrender milkyrender mlrender mdxrender gt2reloc sunvoxrender \
-    furnace-headless xmprender sawteethrender midirender zxtune123; do
+    furnace-headless xmprender sawteethrender soundmonrender midirender zxtune123; do
   if ! command -v "$_bin" &>/dev/null; then
     _ver_line "$_bin" "not installed"
   elif [ "$_bin" = gt2reloc ]; then
@@ -1452,6 +1487,12 @@ if [ -x "$DATA_DIR/bin/ffmpeg" ]; then
 else
   _ver_line "ffmpeg (bundled)" "not installed"
 fi
+
+# What this run installed outside Python (system packages, native renderers),
+# as a digest: the in-app upgrade compares a release's with it to say when a
+# new release needs this script again (soniqboom/core/install_inputs.py).
+"$VENV/bin/python" -I "$SCRIPT_DIR/soniqboom/core/install_inputs.py" "$SCRIPT_DIR" \
+  > "$VENV/soniqboom-install-inputs" 2>/dev/null || rm -f "$VENV/soniqboom-install-inputs"
 
 # ─────────────────────────────────────────────────────────────────────────────
 # Done

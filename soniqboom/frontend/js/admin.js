@@ -11,14 +11,20 @@ import { STRONG_RULE, passwordHint, passwordProblem,
          strongPasswordsRequired, setStrongPasswordsKnown } from './password-rule.js';
 import { Player }         from './player.js';
 import { Toast, trapFocus } from './utils.js';
+import { esc, esc as _esc, esc as _escAttr } from './utils.js';
+import { multiroomOn, MULTIROOM_URL } from './multiroom_entry.js';
+import { setSharingOn } from './share_link.js';
 import { getUiStyle, setUiStyle, onUiStyleChange } from './ui_style.js';
 import { confirmKeyAction, confirmInitialFocus } from './confirm_keys.js';
+import { rootLabel } from './mobile/folders.js';
+import { createScanRate, feedScan, scanLine } from './scan_eta.js';
 import { vizGroupEnabled, getVizSettings, setVizSettings } from './viz/engine.js';
 // Experimental in-browser SID playback toggle (see sid-wasm-player.js).
 import { sidWasmPlaybackEnabled, setSidWasmPlayback } from './sid-wasm-player.js';
 import { mountScanFlow }   from './viz/scanflow.js';
 import { mountCacheCascade } from './viz/cachecascade.js';
 import { mountFtpLanes }   from './viz/ftplanes.js';
+import { logicTracks, setLogicTracks, exportOptionsChanged, exportOptions } from './export_audio.js';
 
 // ── Admin visualizations (#1 scan flow, #2 cache cascade, #3 FTP lanes) ──
 // Lazily mounted into their admin sections.  Each is gated on the "admin"
@@ -36,8 +42,8 @@ function _ensureAdminViz() {
 
 // ── Visualization settings UI (client-side preference, applies instantly) ──
 // The viz settings live in localStorage (sb_viz_settings), read by the viz
-// engine.  These controls are NOT part of the server-persisted Save Settings
-// flow — each change is applied live via setVizSettings().
+// engine.  These controls are not server settings — each change is applied
+// live via setVizSettings().
 let _vizSettingsWired = false;
 function _initVizSettingsUI() {
   const s = getVizSettings();
@@ -154,6 +160,7 @@ let _isOpen = false;
 // user was on before it opened.  Captured by ``open()``, restored by
 // ``close()`` — same pattern the password / trackinfo dialogs use.
 let _adminFocusBefore = null;
+let _adminTrapRelease = null;      // Tab stays inside the panel while it is open
 
 // ── Reusable styled confirm dialog (replaces native confirm()) ───────────────
 
@@ -266,8 +273,10 @@ async function open() {
   if (_isOpen) { close(); return; }
   _isOpen = true;
   // Capture focus before the overlay grabs it.  Restored by close()
-  // when the user dismisses the panel (Esc / Cancel / X / scrim).
-  _adminFocusBefore = document.activeElement;
+  // when the user dismisses the panel (Esc / Cancel / X / scrim).  Safari does
+  // not focus a clicked <button>, so <body> means "the gear".
+  const _was = document.activeElement;
+  _adminFocusBefore = (_was && _was !== document.body) ? _was : document.getElementById('btn-admin');
 
   // Reset all child dialogs to a clean state
   _hideAllDialogs();
@@ -286,6 +295,12 @@ async function open() {
     }
     adminPanel.classList.remove('hidden');
     overlay.classList.remove('hidden');
+    // A modal dialog (role=dialog aria-modal in index.html): focus moves in, to
+    // the selected tab, and Tab / Shift+Tab stay inside until close().
+    if (_adminTrapRelease) _adminTrapRelease();
+    _adminTrapRelease = trapFocus(adminPanel);
+    (adminPanel.querySelector('.admin-tab[aria-selected="true"]')
+      || document.getElementById('btn-admin-close'))?.focus();
     loadStats();
     loadDirs();
     loadModlandStatus();
@@ -319,6 +334,8 @@ async function open() {
 
 function close() {
   _isOpen = false;
+  _flushSystemRows();              // a field still being typed in is saved, not dropped
+  if (_adminTrapRelease) { _adminTrapRelease(); _adminTrapRelease = null; }
   _clearRevealedSecrets();         // a just-generated Subsonic password is shown once
   _hideAllDialogs();
   overlay.classList.add('hidden');
@@ -1111,6 +1128,7 @@ async function scanDir(path, row) {
  *   "Scan complete for ftp://…" (no plan available)
  */
 function _formatScanCompleteMsg(path, status) {
+  if (status && status.stopped) return `Scan of ${path} stopped \u2014 what was read so far is kept.`;
   const plan = (status && status.last_plan) || {};
   // Only include the plan summary when it actually pertains to THIS
   // path — backend overwrites last_plan per scan, so for a
@@ -1129,6 +1147,9 @@ function _formatScanCompleteMsg(path, status) {
 
 let _pollTimer = null;
 const _scanDoneCallbacks = [];
+// The scan's rate and time left (scan_eta.js), fed by this poll.
+const _scanRate = createScanRate();
+let _scanStopAsked = false;        // this page pressed Stop (its end says so)
 
 function pollScanDone(onDone) {
   if (onDone) _scanDoneCallbacks.push(onDone);
@@ -1153,6 +1174,8 @@ async function pollScanStatus() {
 
     const hasQueue = (s.current_dirs || []).length > 0 || (s.queue_depth || 0) > 0;
     const active = s.running || s.embedding || hasQueue;
+    const now = Date.now();
+    feedScan(_scanRate, active ? s : null, now);
 
     if (active) {
       // Show progress section
@@ -1169,11 +1192,9 @@ async function pollScanStatus() {
       // static for the entire scan and looks frozen.
       if (_reindexActive && s.running) {
         const pct = s.pct || 0;
-        const proc = (s.processed || 0).toLocaleString();
-        const total = (s.total || 0).toLocaleString();
         const dirs = (s.current_dirs || []).length;
         showMsg('admin-index-msg',
-                `Scanning ${pct}% — ${proc} / ${total} files`
+                scanLine(s, _scanRate, now)
                 + (dirs > 1 ? ` (${dirs} shares in parallel)` : ''),
                 'ok');
         // Reflect progress on the button label too — at a glance the
@@ -1189,10 +1210,22 @@ async function pollScanStatus() {
       // the button doesn't linger on a stale section.
       const pauseBtn = document.getElementById('btn-scan-pause');
       if (pauseBtn) {
+        // (hidden while focused: focus goes to the tab, not <body>)
+        if (!s.running && document.activeElement === pauseBtn) {
+          document.querySelector('#admin-panel [role="tab"][aria-selected="true"]')?.focus({ preventScroll: true });
+        }
         pauseBtn.style.display = s.running ? '' : 'none';
         pauseBtn.textContent = s.paused ? 'Resume' : 'Pause';
         pauseBtn.classList.toggle('is-paused', !!s.paused);
         pauseBtn.dataset.paused = s.paused ? '1' : '0';
+      }
+      // Stop: while anything scans or waits in the queue (also while files
+      // are still being listed); "Stopping…" until the scans have ended.
+      const stopBtn = document.getElementById('btn-scan-stop');
+      if (stopBtn) {
+        stopBtn.style.display = '';
+        _softDisable(stopBtn, !!s.stopping);
+        stopBtn.textContent = s.stopping ? 'Stopping\u2026' : 'Stop';
       }
 
       // Progress bar
@@ -1201,15 +1234,14 @@ async function pollScanStatus() {
 
       // Text \u2014 when paused, swap the prefix so the user sees
       // "Paused at N% (M/Total)" rather than "Scanning\u2026".
+      // "Scanning 42% — 113,400 / 270,000 · 38 files/s · about 1 h 10 min
+      // left" (rate + time left once stable — scan_eta.js); "Paused at …",
+      // "Stopping… …".
       const txt = document.getElementById('scan-progress-text');
       if (s.running) {
-        const prefix = s.paused ? 'Paused at' : '';
-        const count = `${s.processed.toLocaleString()} / ${s.total.toLocaleString()} files`;
-        txt.textContent = prefix
-          ? `${prefix} ${s.pct}% \u2014 ${count}`
-          : `${s.pct}% \u2014 ${count}`;
+        txt.textContent = scanLine(s, _scanRate, now);
       } else {
-        txt.textContent = 'Discovering files\u2026';
+        txt.textContent = s.stopping ? 'Stopping\u2026' : 'Discovering files\u2026';
       }
 
       // Current file
@@ -1248,8 +1280,19 @@ async function pollScanStatus() {
       }
     } else {
       // Scan finished
-      if (section) section.style.display = 'none';
+      if (section) {
+        // Focus inside it (Stop, Pause) would drop to <body> as it hides:
+        // hand it to the selected Settings tab first.
+        if (section.contains(document.activeElement) && section.style.display !== 'none') {
+          document.querySelector('#admin-panel [role="tab"][aria-selected="true"]')?.focus({ preventScroll: true });
+        }
+        section.style.display = 'none';
+      }
       stopScanPoller();
+      if (_scanStopAsked) {
+        _scanStopAsked = false;
+        if (s.stopped) showMsg('admin-dir-msg', 'Scan stopped \u2014 what was read so far is kept.', 'ok');
+      }
       // A finished share scan may have started the length backfill.
       setTimeout(() => loadLengthBackfill().catch(() => {}), 1500);
       // Fire all done callbacks.  Pass the final status object
@@ -1918,6 +1961,14 @@ document.getElementById('btn-admin-add-dir').addEventListener('click', async () 
   } catch { showMsg('admin-dir-msg', 'Network error.', 'err'); addBtn.disabled = false; }
 });
 
+// Busy, but still focused: ``disabled`` on the focused button would drop
+// keyboard focus to <body>.  aria-disabled (app.css: no pointer events) plus
+// the early return in the click handlers keep it where it is.
+function _softDisable(btn, on) {
+  if (on) btn.setAttribute('aria-disabled', 'true'); else btn.removeAttribute('aria-disabled');
+}
+const _isSoftDisabled = (btn) => btn.getAttribute('aria-disabled') === 'true';
+
 // ── Scan pause / resume ──────────────────────────────────────────────────────
 //
 // Single button toggles between Pause and Resume.  Reads the current
@@ -1927,8 +1978,9 @@ document.getElementById('btn-admin-add-dir').addEventListener('click', async () 
 // flip here (and avoid a flicker if the API call fails).
 document.getElementById('btn-scan-pause')?.addEventListener('click', async (e) => {
   const btn = e.currentTarget;
+  if (_isSoftDisabled(btn)) return;
   const paused = btn.dataset.paused === '1';
-  btn.disabled = true;
+  _softDisable(btn, true);
   const wasLabel = btn.textContent;
   btn.textContent = paused ? 'Resuming…' : 'Pausing…';
   try {
@@ -1945,8 +1997,33 @@ document.getElementById('btn-scan-pause')?.addEventListener('click', async (e) =
     showMsg('admin-dir-msg', 'Network error.', 'err');
     btn.textContent = wasLabel;
   } finally {
-    btn.disabled = false;
+    _softDisable(btn, false);
   }
+});
+
+// ── Scan stop ────────────────────────────────────────────────────────────────
+// POST /admin/scan/stop: the running scans end early — what they read is kept,
+// nothing is removed — and the queued ones are dropped.  The button reads
+// "Stopping…" until the poll sees them end (its end message: "Scan stopped").
+document.getElementById('btn-scan-stop')?.addEventListener('click', async (e) => {
+  const btn = e.currentTarget;
+  if (_isSoftDisabled(btn)) return;
+  _softDisable(btn, true);
+  btn.textContent = 'Stopping\u2026';
+  _scanStopAsked = true;
+  try {
+    // (allowNonOK: a 409 — the scan ended just before the click — is no error)
+    const res = await api('/admin/scan/stop', { method: 'POST', allowNonOK: true });
+    if (!res.ok && res.status !== 409) {
+      const d = await res.json().catch(() => ({}));
+      showMsg('admin-dir-msg', d.detail || 'Stop failed.', 'err');
+      _scanStopAsked = false;
+    }
+  } catch {
+    showMsg('admin-dir-msg', 'Network error.', 'err');
+    _scanStopAsked = false;
+  }
+  pollScanStatus();           // (the label follows the scans' state)
 });
 
 
@@ -1962,6 +2039,20 @@ let _reindexActive = false;
 
 document.getElementById('btn-admin-reindex').addEventListener('click', async () => {
   const btn = document.getElementById('btn-admin-reindex');
+  // Asks first (styledConfirm: its keys are confirm_keys.js; not destructive,
+  // so it opens on OK).
+  let n = 0;
+  try {
+    const r = await api('/admin/dirs');
+    // (a collection's catalogue root is never re-read: not counted)
+    if (r.ok) n = ((await r.json()).dirs || []).filter(d => !d.catalogue).length;
+  } catch { /* the count is only for the question */ }
+  const what = n ? `all ${n.toLocaleString()} folder${n === 1 ? '' : 's'}` : 'all folders';
+  const ok = await styledConfirm(
+    `Re-read ${what}? This can take a long time on network shares. `
+    + 'The library stays usable while it runs.',
+    { title: 'Rebuild Index', okLabel: 'Rebuild', dangerColor: false });
+  if (!ok) return;
   btn.textContent = 'Rebuilding...';
   btn.disabled = true;
   showMsg('admin-index-msg', 'Rebuilding schema and scanning all folders\u2026', 'info');
@@ -2009,6 +2100,7 @@ document.getElementById('btn-admin-reindex').addEventListener('click', async () 
 });
 
 function _formatRebuildCompleteMsg(status) {
+  if (status && status.stopped) return 'Rebuild stopped \u2014 what was read so far is kept.';
   const plan = (status && status.last_plan) || {};
   // last_plan reflects the LAST scan to finish (one share); for a
   // multi-share rebuild we can't easily aggregate without backend
@@ -2398,7 +2490,7 @@ async function loadRendererStatus() {
                  'psgplay', 'ym2wav', 'sc68', 'zxtune123', 'kssrender', 'dsfrender',
                  'milkyrender', 'mlrender', 'mdxrender',
                  'gt2reloc', 'sunvoxrender', 'furnace', 'xmprender', 'sawteethrender',
-                 'midirender'];
+                 'soundmonrender', 'midirender'];
   // Set all to loading state \u2014 ``renderer-loading`` adds a subtle pulse
   // animation so the user sees the row is actively probing rather than
   // frozen at "\u2026".
@@ -2660,7 +2752,7 @@ async function loadConvCacheStats() {
 // two can never drift apart again.
 const CONV_CACHE_TYPES = ['sid', 'midi', 'tracker', 'uade', 'hvl', 'gme',
                           'adlib', 'imf', 'sndh', 'ym', 'sc68', 'psf',
-                          'transcoded'];
+                          'transcoded', 'stem'];
 
 document.getElementById('btn-cache-refresh')?.addEventListener(
   'click', loadConvCacheStats,
@@ -3200,9 +3292,6 @@ async function saveAlias() {
 
 // ── Utils ─────────────────────────────────────────────────────────────────────
 
-function esc(s) {
-  return String(s ?? '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
-}
 
 function showMsg(id, text, type = 'ok') {
   const el = document.getElementById(id);
@@ -3569,9 +3658,7 @@ function _bindServerToggle(id, key, msgId, { describe, pending, done } = {}) {
     cb.setAttribute('aria-disabled', 'true');
     showMsg(msgId, pending ? pending(on) : 'Saving\u2026', 'info');
     try {
-      const res = await api('/admin/settings', {
-        method: 'PUT', body: JSON.stringify({ [key]: on }),
-      });
+      const res = await _putSettings({ [key]: on });   // (one PUT at a time, as the System rows')
       const r = await res.json().catch(() => ({}));
       if (r.album_pass_error) {
         // The choice itself was saved; only the pass failed.
@@ -3800,20 +3887,10 @@ const _SERVICE_HINTS = {
   // privacy implication of turning it ON so the user can make an informed
   // decision (Nielsen H5: error prevention).
   dlna_server: 'Beta — incoming DLNA Media Server; exposes your library to every DLNA/UPnP client on this network. Off by default; turning on lets phones, TVs, and speakers browse and play tracks anonymously.',
+  channels:    'Lets admin and edit accounts turn a playlist or smart playlist into an MP3 / AAC internet-radio stream with its own URL, for VLC and devices that play internet-radio URLs. Off by default; turning off stops every channel within seconds — no restart needed.',
+  sharing:     'Lets admin and edit accounts make public links (and Subsonic shares) that play chosen tracks in any browser without an account. Off by default; turning off stops every link at once — no restart needed.',
 };
 
-// Helper: HTML-escape any text we interpolate into innerHTML attributes
-// or content.  Service names + labels come from the backend (so they're
-// trustworthy in practice), but defence-in-depth — UX-2 P0 flagged the
-// missing escape on s.label inside title= / aria-label= attributes.
-function _escAttr(s) {
-  return String(s ?? '')
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#39;');
-}
 
 let _servicesDirty = false;
 
@@ -3826,6 +3903,7 @@ async function loadServices() {
     const data = await r.json();
     const services = (data && data.services) || [];
     _renderServices(root, services);
+    _loadCastLinkCap();
   } catch (err) {
     root.innerHTML = (
       '<div class="services-empty">' +
@@ -3837,6 +3915,44 @@ async function loadServices() {
     console.error('[services] load failed:', err);
   }
 }
+
+// ── Cast (Beta): the longest a sender link lives ───────────────────────────
+// conf ``cast_link_max_hours`` (1–168 h, applied live) through the System rows'
+// PUT /admin/settings queue (_putSettings); saves on change like such a row.
+const _CAST_CAP_ID = 'setting-cast-link-max-hours';
+async function _loadCastLinkCap() {
+  const el = document.getElementById(_CAST_CAP_ID);
+  if (!el) return;
+  try {
+    await _sysPut;
+    const s = await (await api('/admin/settings')).json();
+    const h = Number(s.cast_link_max_hours);
+    if (Number.isInteger(h) && document.activeElement !== el) {
+      el.value = String(h);
+      el.dataset.saved = el.value;
+    }
+  } catch { /* the field keeps its value; a change is still sent */ }
+}
+document.getElementById(_CAST_CAP_ID)?.addEventListener('change', async (e) => {
+  const el = e.currentTarget;
+  const notes = [];
+  const prev = el.dataset.saved;
+  const v = String(_sysNum(el, 1, 168, Number(prev) || 24, notes, true));
+  if (prev !== undefined && v === prev) {
+    if (notes.length) _sysStatus(el, notes.join(' '), 'ok');
+    return;
+  }
+  el.dataset.saved = v;
+  _sysStatus(el, 'Saving\u2026', 'info');
+  try {
+    await _putSettings({ cast_link_max_hours: Number(v) });
+    _sysStatus(el, ['Saved for all users. Links made from now on.', ...notes].join(' '), 'ok');
+  } catch (err) {
+    if (prev === undefined) delete el.dataset.saved;
+    else { el.value = prev; el.dataset.saved = prev; }
+    _sysStatus(el, `Not saved: ${String(err.message || 'no connection').replace(/\.$/, '')}.`, 'err');
+  }
+});
 
 function _renderServices(root, services) {
   root.innerHTML = '';
@@ -3877,6 +3993,18 @@ function _renderServices(root, services) {
     row.querySelector('.service-name').textContent = s.label || s.name;
     row.querySelector('.service-hint').textContent =
       _SERVICE_HINTS[s.name] || '';
+    // Multi-room's page, while this run serves it (ui-config; a switch
+    // flipped here counts from the restart, as the page does).
+    if (s.name === 'multiroom' && multiroomOn(window.__sbConfig)) {
+      const a = document.createElement('a');
+      a.className = 'service-link';
+      a.href = MULTIROOM_URL;
+      a.target = '_blank';
+      a.rel = 'noopener';
+      a.textContent = 'Open multi-room \u2197';
+      a.setAttribute('aria-label', 'Open multi-room (opens a new tab)');
+      row.querySelector('.service-info').appendChild(a);
+    }
 
     const cb = row.querySelector('input[type="checkbox"]');
     // Inline error slot used when the PUT fails — UX-2 P1 (errors should
@@ -3893,6 +4021,29 @@ function _renderServices(root, services) {
       // ON exposes the library to anyone on the LAN.  Match Synology /
       // QNAP DLNA toggles.  Skip the confirm if the user already opted
       // in via the cli on a previous session.
+      if (s.name === 'sharing' && wantOn && !s.enabled) {
+        const ok = window.confirm(
+          'Public share links play the tracks they name to anyone who has the ' +
+          'link — no account needed — until the link expires or is revoked.\n\nTurn sharing on?'
+        );
+        if (!ok) {
+          cb.checked = false;
+          cb.disabled = false;
+          return;
+        }
+      }
+      if (s.name === 'channels' && wantOn && !s.enabled) {
+        const ok = window.confirm(
+          'A channel plays its playlist to anyone who has its URL — no account ' +
+          'needed — until the URL is revoked. Each playing channel runs an ' +
+          'encoder on this server.\n\nTurn channels on?'
+        );
+        if (!ok) {
+          cb.checked = false;
+          cb.disabled = false;
+          return;
+        }
+      }
       if (s.name === 'dlna_server' && wantOn && !s.enabled) {
         const ok = window.confirm(
           'Enabling the DLNA Media Server exposes your entire library to ' +
@@ -3921,7 +4072,13 @@ function _renderServices(root, services) {
         // "restart pending" is added next to it only when this row's
         // state differs from the at-load snapshot.
         const loadedOn = row.dataset.enabledAtLoad === '1';
-        const dirty    = (wantOn ? '1' : '0') !== row.dataset.enabledAtLoad;
+        // (a service that applies at once — sharing — has nothing pending)
+        const dirty    = !s.live && (wantOn ? '1' : '0') !== row.dataset.enabledAtLoad;
+        if (s.name === 'sharing') setSharingOn(wantOn);
+        if (s.name === 'channels') {
+          if (window.__sbConfig) window.__sbConfig = { ...window.__sbConfig, channels: wantOn };
+          document.dispatchEvent(new CustomEvent('sb:channels-changed'));
+        }
         status.textContent = wantOn ? 'On' : 'Off';
         // Per-row "restart pending" badge (sits next to status pill,
         // only present for actually-modified rows).
@@ -4063,6 +4220,11 @@ function _openDevicePrefs() {
     <label style="${row}" for="dp-stereo-width">Stereo width of retro tunes
       <select id="dp-stereo-width" aria-describedby="dp-stereo-width-hint" class="pl-modal-input" style="width:150px;margin:0"><option value="">Same as server</option><option value="0">Mono (0 %)</option><option value="25">25 %</option><option value="50">50 %</option><option value="60">Headphones (60 %)</option><option value="75">75 %</option><option value="100">As rendered (100 %)</option><option value="125">Wider (125 %)</option><option value="150">Wider (150 %)</option></select></label>
     <div id="dp-stereo-width-hint" style="${hint}">Narrows the hard-panned stereo of chip, tracker and Amiga tunes — Headphones is easier on the ears. Applies at once.</div>
+    <div id="dp-logic-tracks-row" hidden>
+    <label style="${row}" for="dp-logic-tracks">Logic Pro export: audio tracks
+      <select id="dp-logic-tracks" aria-describedby="dp-logic-tracks-hint" class="pl-modal-input" style="width:220px;flex:none;margin:0"><option value="channel">Per channel</option><option value="instrument">Per channel and instrument</option></select></label>
+    <div id="dp-logic-tracks-hint" style="${hint}">A tracker module’s audio tracks in a Logic Pro project: one per channel, or one for each instrument a channel plays. The MIDI tracks are always per channel and instrument.</div>
+    </div>
     <label style="${row}" for="dp-endless">Play looping tunes endlessly
       <input id="dp-endless" aria-describedby="dp-endless-hint" type="checkbox"></label>
     <div id="dp-endless-hint" style="color:var(--text2,#bbb);font-size:12px;margin:2px 0 10px">Tracker, console and Amiga tunes go on through their own loop until you skip. Repeat-One does this for the tune it repeats either way.</div>
@@ -4094,6 +4256,8 @@ function _openDevicePrefs() {
       <div style="color:var(--text2,#bbb);font-size:12px;margin:0 0 8px">Your account (saved on the server):</div>
       <div id="dp-sspw" style="font-size:13px"></div>
       <div id="dp-apikeys" style="font-size:13px;margin-top:14px"></div>
+      <div id="dp-shares" style="font-size:13px;margin-top:14px" hidden></div>
+      <div id="dp-channels" style="font-size:13px;margin-top:14px" hidden></div>
     </div>
     <div class="pl-modal-actions">
       <button class="pl-modal-btn pl-modal-cancel" type="button">Cancel</button>
@@ -4108,6 +4272,9 @@ function _openDevicePrefs() {
   $('dp-delay').value = _prefValue('sb_convert_delay');
   $('dp-shuffle-replay').checked = localStorage.getItem('sb_shuffle_replay') === '1';
   _fillWidthSelect($('dp-stereo-width'), Player.stereoWidthOwn);
+  $('dp-logic-tracks').value = logicTracks();
+  // (offered while the server offers Logic Pro exports — exportOptions().logic)
+  exportOptions().then((o) => { if (o && o.logic === true && $('dp-logic-tracks-row')) $('dp-logic-tracks-row').hidden = false; });
   $('dp-endless').checked = Player.endlessPref;
   $('dp-queue-sync').checked = Player.queueSync;
   $('dp-theme').value = localStorage.getItem('sb_theme') || 'dark';
@@ -4123,15 +4290,18 @@ function _openDevicePrefs() {
   backdrop._close = close;
   _mountSubsonicPassword($('dp-sspw'), 'dp');
   _mountApiKeys($('dp-apikeys'), 'dp');
+  _mountShares($('dp-shares'));
+  _mountChannels($('dp-channels'));
   dialog.querySelector('.pl-modal-cancel').addEventListener('click', close);
   backdrop.addEventListener('click', (e) => { if (e.target === backdrop) close(); });
   // A modal: Escape closes, Enter saves, and Tab stays inside it (the page behind
   // is neither inert nor hidden from assistive tech, so focus must not wander out).
   dialog.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') { e.stopPropagation(); close(); return; }
-    if (e.key === 'Enter' && e.target.tagName !== 'BUTTON') { e.preventDefault(); dialog.querySelector('.pl-modal-ok').click(); return; }
+    // (Enter on a button or a link is that button's or link's own)
+    if (e.key === 'Enter' && e.target.tagName !== 'BUTTON' && e.target.tagName !== 'A') { e.preventDefault(); dialog.querySelector('.pl-modal-ok').click(); return; }
     if (e.key !== 'Tab') return;
-    const f = [...dialog.querySelectorAll('input, select, button')];
+    const f = [...dialog.querySelectorAll('input, select, button, a[href]')].filter((x) => !x.disabled && x.offsetParent !== null);
     const first = f[0], last = f[f.length - 1];
     if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
     else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
@@ -4144,6 +4314,7 @@ function _openDevicePrefs() {
     localStorage.setItem('sb_convert_delay', String(Math.round(_readNumPref($('dp-delay'), 'sb_convert_delay', 0, 30000, '\u201cConverting\u2026\u201d notice delay', notes))));
     localStorage.setItem('sb_shuffle_replay', $('dp-shuffle-replay').checked ? '1' : '0');
     Player.setStereoWidth($('dp-stereo-width').value === '' ? null : Number($('dp-stereo-width').value));
+    if (!$('dp-logic-tracks-row').hidden && $('dp-logic-tracks').value !== logicTracks()) setLogicTracks($('dp-logic-tracks').value);
     Player.setEndlessPref($('dp-endless').checked);
     Player.setStreamQuality($('dp-quality').value);
     Player.setQueueSync($('dp-queue-sync').checked);
@@ -4163,7 +4334,16 @@ function _openDevicePrefs() {
   $('dp-crossfade').focus();
 }
 
-let _loadedDedupFolders = null;   // value the form was loaded with → Save knows if it changed
+// This browser's Logic Pro layout changed (Settings › System, or Preferences):
+// the other one shows it too.
+globalThis.addEventListener?.('sb:logic-tracks', () => {
+  const v = logicTracks();
+  const grid = document.getElementById('setting-logic-tracks');
+  if (grid && grid.value !== v) { grid.value = v; grid.dataset.saved = v; }
+  const dp = document.getElementById('dp-logic-tracks');
+  if (dp && dp.value !== v) dp.value = v;
+});
+
 // Server toggles that save on change (see _bindServerToggle): filled — and only
 // then enabled — from the server's settings.
 const _SAVE_ON_CHANGE_TOGGLES = [
@@ -4198,6 +4378,8 @@ async function loadSettings() {
   const shufReplayEl = document.getElementById('setting-shuffle-replay');
   if (shufReplayEl) shufReplayEl.checked = localStorage.getItem('sb_shuffle_replay') === '1';
   _fillWidthSelect(document.getElementById('setting-stereo-width-own'), Player.stereoWidthOwn);
+  const logicTracksEl = document.getElementById('setting-logic-tracks');
+  if (logicTracksEl) logicTracksEl.value = logicTracks();
   const endlessEl = document.getElementById('setting-endless');
   if (endlessEl) endlessEl.checked = Player.endlessPref;
   const qsyncEl = document.getElementById('setting-queue-sync');
@@ -4209,9 +4391,11 @@ async function loadSettings() {
   if (styleEl) styleEl.value = styleEl.dataset.loaded = getUiStyle();
   // Visualization preference controls (client-side, applies live).
   _initVizSettingsUI();
+  _markSystemRowsSaved(false);
   // Populate the About panel each time settings load (cheap, idempotent)
   loadAbout();
   try {
+    await _sysPut;                 // (a row's save still on its way lands first — _putSettings)
     const res = await api('/admin/settings');
     const s = await res.json();
     const zipEl = document.getElementById('setting-scan-zips');
@@ -4229,7 +4413,6 @@ async function loadSettings() {
     if (dupEl) dupEl.checked = !!s.filter_duplicates;
     const dedupFoldersEl = document.getElementById('setting-dedup-folders');
     if (dedupFoldersEl) dedupFoldersEl.checked = !!s.dedup_folders;
-    _loadedDedupFolders = !!s.dedup_folders;
     const offlineEl = document.getElementById('setting-offline-tracks');
     if (offlineEl && ['mark', 'hide', 'show'].includes(s.offline_tracks)) offlineEl.value = s.offline_tracks;
     const unplayEl = document.getElementById('setting-unplayable-tracks');
@@ -4253,6 +4436,8 @@ async function loadSettings() {
     if (genCoverEl) genCoverEl.checked = s.generated_covers !== false;
     const csdbEl = document.getElementById('setting-csdb-lookup');
     if (csdbEl) csdbEl.checked = s.csdb_lookup !== false;
+    const dawEl = document.getElementById('setting-daw-exports');
+    if (dawEl) dawEl.checked = s.daw_exports !== false;
     const lyricsWbEl = document.getElementById('setting-lyrics-writeback');
     if (lyricsWbEl) lyricsWbEl.checked = !!s.lyrics_writeback;
     const lyricsCountEl = document.getElementById('lyrics-cache-count');
@@ -4306,10 +4491,11 @@ async function loadSettings() {
                         'zxtune123', 'kssrender', 'dsfrender',
                       'milkyrender', 'mlrender', 'mdxrender',
                  'gt2reloc', 'sunvoxrender', 'furnace', 'xmprender', 'sawteethrender',
-                 'midirender']) {
+                 'soundmonrender', 'midirender']) {
       const el = document.getElementById(`setting-path-${name}`);
       if (el) el.value = r[`${name}_path`] || '';
     }
+    _markSystemRowsSaved(true);
   } catch { /* non-fatal */ }
   // Refresh the HVSC hint on the SID-duration field so opening the
   // System tab reflects whether HVSC is in charge of per-tune lengths.
@@ -4343,108 +4529,186 @@ async function loadAbout() {
   } catch {
     verEl.textContent = 'unknown';
   }
+  // The update notice and upgrade (admins only; update_notice.js).
+  import('./update_notice.js').then((m) => m.loadUpdatePanel()).catch(() => {});
 }
 
-document.getElementById('btn-save-settings')?.addEventListener('click', async () => {
-  const _notes = [];
-  const xfade   = _readNumPref(document.getElementById('setting-crossfade'),      'sb_crossfade',      0, 12,    'Crossfade', _notes);
-  const preload = _readNumPref(document.getElementById('setting-preload-buffer'), 'sb_preload_buffer', 0, 30,    'Preload buffer', _notes);
-  const delay   = Math.round(_readNumPref(document.getElementById('setting-convert-delay'), 'sb_convert_delay', 0, 30000, '\u201cConverting\u2026\u201d notice delay', _notes));
-  const theme    = document.getElementById('setting-theme')?.value || 'dark';
-  localStorage.setItem('sb_crossfade',      String(xfade));
-  const _qualityEl = document.getElementById('setting-stream-quality');
-  if (_qualityEl) Player.setStreamQuality(_qualityEl.value);                // from the next track
-  localStorage.setItem('sb_preload_buffer', String(Math.max(0, preload))); // takes effect on next track
-  localStorage.setItem('sb_convert_delay',  String(delay));
-  // Read by the player at the next shuffle deal (player.js ``sb_shuffle_replay``).
-  localStorage.setItem('sb_shuffle_replay',
-    document.getElementById('setting-shuffle-replay')?.checked ? '1' : '0');
-  // Stereo width (applies at once) and endless play (from the next track).
-  const _widthOwnEl = document.getElementById('setting-stereo-width-own');
-  if (_widthOwnEl) Player.setStereoWidth(_widthOwnEl.value === '' ? null : Number(_widthOwnEl.value));
-  const _endlessEl = document.getElementById('setting-endless');
-  if (_endlessEl) Player.setEndlessPref(_endlessEl.checked);
-  const _qsyncEl = document.getElementById('setting-queue-sync');
-  if (_qsyncEl) Player.setQueueSync(_qsyncEl.checked);
-  localStorage.setItem('sb_theme', theme);
-  // (only a changed select: the equalizer or another tab may have switched it since)
-  const _styleEl = document.getElementById('setting-ui-style');
-  if (_styleEl && _styleEl.value !== _styleEl.dataset.loaded) { setUiStyle(_styleEl.value); _styleEl.dataset.loaded = _styleEl.value; }
-  // Apply the theme immediately so the user sees the flip without reload.
-  if (theme === 'light') document.documentElement.setAttribute('data-theme', 'light');
-  else                   document.documentElement.removeAttribute('data-theme');
-  try {
-    const scanZips = document.getElementById('setting-scan-zips')?.checked ?? true;
-    const scanRemoteZips = document.getElementById('setting-scan-remote-zips')?.checked ?? true;
-    const startupReconcile = document.getElementById('setting-startup-reconcile-scan')?.checked ?? true;
-    const sidDur = parseInt(document.getElementById('setting-sid-duration')?.value || '180');
-    const filterDups = document.getElementById('setting-filter-duplicates')?.checked ?? false;
-    const dedupFolders = document.getElementById('setting-dedup-folders')?.checked ?? false;
-    const offlineTracks = document.getElementById('setting-offline-tracks')?.value || 'mark';
-    const unplayableTracks = document.getElementById('setting-unplayable-tracks')?.value || 'mark';
-    const skipShort = Number(document.getElementById('setting-skip-short-tunes')?.value || 0);
-    const useFolderArt = document.getElementById('setting-use-folder-art')?.checked ?? true;
-    const onlineCovers = document.getElementById('setting-online-cover-lookup')?.checked ?? true;
-    const genCovers = document.getElementById('setting-generated-covers')?.checked ?? true;
-    const csdbLookup = document.getElementById('setting-csdb-lookup')?.checked ?? true;
-    // ``folder_art_names`` is a CSV the server trims, lower-cases, and
-    // dedupes server-side (api/art.py:_parse_folder_art_names).  We send
-    // the raw textbox value so the user's capitalisation round-trips for
-    // display, but the lookup itself is case-insensitive.  Empty string =
-    // "use the built-in default".
-    const folderArtNames = (document.getElementById('setting-folder-art-names')?.value ?? '').trim();
-    const remoteCacheMb = parseInt(document.getElementById('setting-remote-cache-mb')?.value || '2048');
-    const logLevel  = document.getElementById('setting-log-level')?.value  || 'normal';
-    const accessLog = document.getElementById('setting-access-log')?.value || 'problems';
-    await api('/admin/settings', {
-      method: 'PUT',
-      body: JSON.stringify({
-        scan_zips: scanZips,
-        scan_remote_zips: scanRemoteZips,
-        startup_reconcile_scan: startupReconcile,
-        renderers: { sid_default_duration: sidDur },
-        filter_duplicates: filterDups,
-        dedup_folders: dedupFolders,
-        offline_tracks: offlineTracks,
-        unplayable_tracks: unplayableTracks,
-        skip_short_tunes: skipShort,
-        use_folder_art: useFolderArt,
-        online_cover_lookup: onlineCovers,
-        generated_covers: genCovers,
-        csdb_lookup: csdbLookup,
-        folder_art_names: folderArtNames,
-        remote_cache_max_mb: remoteCacheMb,
-        log_level: logLevel,
-        access_log: accessLog,
-      }),
-    });
-    // Rebuild the sidebar tree so the hide-empty toggle takes effect
-    // immediately.  ``FolderTree.refresh()`` rewinds every expanded node
-    // — without this the user has to collapse + re-expand to see the
-    // filter applied to nodes whose children are already cached
-    // client-side.  Imported dynamically because admin.js may load
-    // before the foldertree module attaches its scan-root list.
-    try {
-      const mod = await import('./foldertree.js');
-      mod.FolderTree?.refresh?.();
-    } catch { /* non-fatal — next page reload picks it up anyway */ }
-    // A folder that is open behind this panel lists by the folder-duplicates
-    // setting — redraw it in place so the change is visible without re-navigating.
-    if (dedupFolders !== _loadedDedupFolders) {
-      _loadedDedupFolders = dedupFolders;
-      try { (await import('./library.js')).Library?.refreshCurrentFolderInPlace?.(); } catch { /* non-fatal */ }
-    }
-    // "Tracks on unavailable drives" / "Tracks that can't be played": re-read
-    // the state now (the WebSocket event follows too) so the open view, the
-    // counts and the queue follow at once.
-    try { (await import('./offline.js')).Offline?.refresh?.(); } catch { /* non-fatal */ }
-    showMsg('admin-settings-msg', ['Settings saved.', ..._notes].join(' '), 'ok');
-  } catch {
-    // The browser-local half (crossfade, preload, convert delay, shuffle, theme)
-    // was written before the request — say so, or the user re-does it for nothing.
-    showMsg('admin-settings-msg', 'Saved for this browser. The server settings could not be saved \u2014 check the connection and try again.', 'err');
+// ── Settings › System: every row saves as it changes ────────────────────────
+// No Save button (it used to be the only place these rows were stored, and
+// closing the panel dropped what it hadn't stored).  A row of this browser's
+// preferences applies and stores at once; a server row sends only its own key —
+// PUT /admin/settings merges a partial body, as the Renderers / Metadata
+// toggles' does.  Server PUTs go one at a time: each request loads, edits and
+// writes SoniqBoom.conf, so two in flight could undo each other.  The row says
+// "Saved" (in this browser / for all users) under it, or why not.  A number or
+// text field saves on ``change`` (Enter, or leaving it), and close() saves one
+// still being typed in (_flushSystemRows).  ``dataset.saved`` holds the value
+// the row was loaded with or last saved — a server row gets one only once the
+// server's settings loaded, so a failed load never sends the HTML defaults.
+let _sysPut = Promise.resolve();
+function _putSettings(body) {
+  const run = _sysPut.then(() => api('/admin/settings', { method: 'PUT', body: JSON.stringify(body) }));
+  _sysPut = run.catch(() => {});
+  return run;
+}
+// A number field: blank / unreadable keeps ``fallback`` (never a silent 0);
+// out of range is clamped and the field shows the value used.
+function _sysNum(el, lo, hi, fallback, notes, round = false) {
+  let v = parseFloat(el.value);
+  if (!Number.isFinite(v)) { notes.push('Left unchanged.'); v = fallback; }
+  else {
+    if (round) v = Math.round(v);
+    const c = Math.max(lo, Math.min(hi, v));
+    if (c !== v) notes.push(`Set to ${c} (${lo}–${hi} allowed).`);
+    v = c;
   }
-});
+  el.value = String(v);
+  return v;
+}
+const _localNum = (key, lo, hi, round) => (el, notes) =>
+  localStorage.setItem(key, String(_sysNum(el, lo, hi, _prefValue(key), notes, round)));
+const _refreshTree = async () => {
+  try { (await import('./foldertree.js')).FolderTree?.refresh?.(); } catch { /* next load */ }
+};
+const _refreshOffline = async () => {
+  // Re-read the state now (the WebSocket event follows too) so the open view,
+  // the counts and the queue follow at once.
+  try { (await import('./offline.js')).Offline?.refresh?.(); } catch { /* non-fatal */ }
+  _refreshTree();
+};
+// id → { local(el, notes) } for this browser, or { body(el, notes), after?(),
+// note? } for the server.  (Visualization rows: their own handlers apply them —
+// _initVizSettingsUI; the row only reports it.)
+const _SYSTEM_ROWS = {
+  'setting-crossfade':       { local: _localNum('sb_crossfade', 0, 12) },
+  'setting-stereo-width-own': { local: el => Player.setStereoWidth(el.value === '' ? null : Number(el.value)) },
+  // (the Voices tab's note says which: repainted)
+  'setting-logic-tracks':    { local: el => setLogicTracks(el.value), note: 'From the next Logic Pro export.' },
+  // (the keys and menu rows of every view follow: the options read again)
+  'setting-daw-exports':     { body: el => ({ daw_exports: el.checked }), after: exportOptionsChanged },
+  'setting-endless':         { local: el => Player.setEndlessPref(el.checked), note: 'From the next track.' },
+  'setting-stream-quality':  { local: el => Player.setStreamQuality(el.value), note: 'From the next track.' },
+  'setting-preload-buffer':  { local: _localNum('sb_preload_buffer', 0, 30), note: 'From the next track.' },
+  'setting-convert-delay':   { local: _localNum('sb_convert_delay', 0, 30000, true) },
+  'setting-shuffle-replay':  { local: el => localStorage.setItem('sb_shuffle_replay', el.checked ? '1' : '0'),
+                               note: 'From the next time shuffle is turned on.' },
+  'setting-queue-sync':      { local: el => Player.setQueueSync(el.checked) },
+  'setting-theme':           { local: (el) => {
+    const theme = el.value === 'light' ? 'light' : 'dark';
+    localStorage.setItem('sb_theme', theme);
+    if (theme === 'light') document.documentElement.setAttribute('data-theme', 'light');
+    else                   document.documentElement.removeAttribute('data-theme');
+  } },
+  'setting-ui-style':        { local: (el) => {
+    // (only a change: the equalizer or another tab may have switched it since)
+    if (el.value !== el.dataset.loaded) { setUiStyle(el.value); el.dataset.loaded = el.value; }
+  } },
+  'setting-viz-enabled':     { local: () => {} },
+  'setting-viz-nowplaying':  { local: () => {} },
+  'setting-viz-admin':       { local: () => {} },
+  'setting-viz-vustyle':     { local: () => {} },
+  'setting-sid-wasm-playback': { local: () => {} },
+  'setting-scan-zips':       { body: (el) => {
+    const addZipEl = document.getElementById('admin-scan-zips');   // the add-folder form follows
+    if (addZipEl) addZipEl.checked = el.checked;
+    return { scan_zips: el.checked };
+  }, note: 'From the next scan.' },
+  'setting-scan-remote-zips': { body: el => ({ scan_remote_zips: el.checked }), note: 'From the next scan.' },
+  'setting-startup-reconcile-scan': { body: el => ({ startup_reconcile_scan: el.checked }), note: 'From the next start.' },
+  'setting-filter-duplicates': { body: el => ({ filter_duplicates: el.checked }), after: _refreshTree },
+  'setting-dedup-folders':   { body: el => ({ dedup_folders: el.checked }), after: async () => {
+    // A folder open behind this panel lists by it — redrawn in place.
+    try { (await import('./library.js')).Library?.refreshCurrentFolderInPlace?.(); } catch { /* non-fatal */ }
+    _refreshTree();
+  } },
+  'setting-offline-tracks':  { body: el => ({ offline_tracks: el.value }), after: _refreshOffline },
+  'setting-unplayable-tracks': { body: el => ({ unplayable_tracks: el.value }), after: _refreshOffline },
+  'setting-skip-short-tunes': { body: el => ({ skip_short_tunes: Number(el.value) || 0 }) },
+  'setting-use-folder-art':  { body: el => ({ use_folder_art: el.checked }) },
+  // A CSV the server trims, lower-cases and dedupes (api/art.py
+  // _parse_folder_art_names); empty = the built-in default.
+  'setting-folder-art-names': { body: (el) => { el.value = el.value.trim(); return { folder_art_names: el.value }; } },
+  'setting-online-cover-lookup': { body: el => ({ online_cover_lookup: el.checked }) },
+  'setting-generated-covers': { body: el => ({ generated_covers: el.checked }) },
+  'setting-csdb-lookup':     { body: el => ({ csdb_lookup: el.checked }) },
+  'setting-sid-duration':    { body: (el, notes) => ({ renderers: {
+    sid_default_duration: _sysNum(el, 30, 600, Number(el.dataset.saved) || 180, notes, true) } }) },
+  'setting-remote-cache-mb': { body: (el, notes) => ({
+    remote_cache_max_mb: _sysNum(el, 100, 50000, Number(el.dataset.saved) || 2048, notes, true) }) },
+  'setting-log-level':       { body: el => ({ log_level: el.value }) },
+  'setting-access-log':      { body: el => ({ access_log: el.value }) },
+};
+const _sysVal = el => (el.type === 'checkbox' ? String(el.checked) : el.value);
+// Record what each row shows as saved (loadSettings: ``server`` false for this
+// browser's rows, true once the server's settings arrived).
+function _markSystemRowsSaved(server) {
+  for (const [id, row] of Object.entries(_SYSTEM_ROWS)) {
+    const el = document.getElementById(id);
+    if (el && !row.local === server) el.dataset.saved = _sysVal(el);
+  }
+}
+function _sysStatus(el, text, kind) {
+  const row = el.closest('.admin-setting');
+  if (!row) return;
+  let st = row.querySelector('.admin-setting-saved');
+  if (!st) {
+    st = document.createElement('span');
+    st.className = 'admin-setting-sub admin-setting-saved';
+    st.setAttribute('role', 'status');
+    row.classList.add('admin-setting--sub');       // (the line spans the row)
+    row.appendChild(st);
+  }
+  clearTimeout(st._t);
+  st.classList.toggle('is-err', kind === 'err');
+  st.textContent = text;
+  if (kind === 'ok') st._t = setTimeout(() => { st.textContent = ''; }, 4000);
+}
+async function _saveSystemRow(el) {
+  const row = _SYSTEM_ROWS[el.id];
+  if (!row) return;
+  const notes = [];
+  if (row.local) {
+    if (el.dataset.saved !== undefined && _sysVal(el) === el.dataset.saved) return;   // (saved by close() already)
+    row.local(el, notes);
+    el.dataset.saved = _sysVal(el);
+    _sysStatus(el, ['Saved in this browser.', row.note, ...notes].filter(Boolean).join(' '), 'ok');
+    return;
+  }
+  const body = row.body(el, notes);
+  const prev = el.dataset.saved;
+  const val = _sysVal(el);
+  if (prev !== undefined && val === prev) {      // (clamped back to what is stored)
+    if (notes.length) _sysStatus(el, notes.join(' '), 'ok');
+    return;
+  }
+  el.dataset.saved = val;                        // (a second change event is a no-op)
+  _sysStatus(el, 'Saving…', 'info');
+  try {
+    await _putSettings(body);
+    _sysStatus(el, ['Saved for all users.', row.note, ...notes].filter(Boolean).join(' '), 'ok');
+    if (row.after) row.after();
+  } catch (err) {
+    // Not stored: the row goes back to the value the server has.
+    if (prev !== undefined && el.dataset.saved === val) {
+      if (el.type === 'checkbox') el.checked = prev === 'true'; else el.value = prev;
+      el.dataset.saved = prev;
+    } else if (prev === undefined) delete el.dataset.saved;
+    const why = `Not saved: ${String(err.message || 'no connection').replace(/\.$/, '')}.`;
+    _sysStatus(el, why, 'err');
+    // (saved by close(): the panel is gone, so the page says it)
+    if (!_isOpen) Toast.error?.(`${el.closest('.admin-setting')?.querySelector('label')?.firstChild?.textContent.trim() || 'Setting'} \u2014 ${why}`);
+  }
+}
+for (const id of Object.keys(_SYSTEM_ROWS)) {
+  document.getElementById(id)?.addEventListener('change', (e) => _saveSystemRow(e.currentTarget));
+}
+// close(): a number / text field still being edited (no ``change`` yet) is saved.
+function _flushSystemRows() {
+  for (const id of Object.keys(_SYSTEM_ROWS)) {
+    const el = document.getElementById(id);
+    if (el && el.dataset.saved !== undefined && _sysVal(el) !== el.dataset.saved) _saveSystemRow(el);
+  }
+}
 
 // ── Source toggle (Local / Network) ──────────────────────────────────────────
 
@@ -5615,7 +5879,7 @@ document.getElementById('btn-save-renderer-paths')?.addEventListener('click', as
                       'zxtune123', 'kssrender', 'dsfrender',
                       'milkyrender', 'mlrender', 'mdxrender',
                  'gt2reloc', 'sunvoxrender', 'furnace', 'xmprender', 'sawteethrender',
-                 'midirender']) {
+                 'soundmonrender', 'midirender']) {
     const el = document.getElementById(`setting-path-${name}`);
     if (el) renderers[`${name}_path`] = el.value.trim();
   }
@@ -6247,13 +6511,15 @@ document.getElementById('md-hvsc-rescan')?.addEventListener('click', async (e) =
   cpw?.addEventListener('click', async () => {
     const r = await styledPasswordDialog({
       title:   'Change password',
-      message: 'You stay signed in on this device.  Other sessions sign out.',
+      message: 'You stay signed in on this device.  Other sessions sign out, and your '
+               + 'Subsonic API keys and generated Subsonic app password are revoked.',
       requireCurrent: true,
     });
     if (!r) return;
     try {
       await Auth.changePassword(r.current, r.password);
       showMsg('admin-account-msg', 'Password updated.', 'ok');
+      _afterOwnPasswordChange();
     } catch (err) {
       showMsg('admin-account-msg', `Failed: ${err.message}`, 'err');
     }
@@ -6269,12 +6535,33 @@ document.getElementById('md-hvsc-rescan')?.addEventListener('click', async (e) =
 // or removing one takes a second click within a few seconds (no modal, so this
 // works inside the Preferences dialog too).
 const _subsonicPwReveals = new Set();
+const _pwGates = new Set();              // the "your password" rows (_pwGate)
 function _clearRevealedSecrets() {
   for (const el of _subsonicPwReveals) {
     el.textContent = '';
     el.closest('.subsonic-pw-reveal')?.setAttribute('hidden', '');
     if (!el.isConnected) _subsonicPwReveals.delete(el);     // a closed dialog's copy
   }
+  for (const g of _pwGates) {
+    g.close(false);                      // (wipes a closed dialog's row too)
+    if (!g.isConnected()) _pwGates.delete(g);
+  }
+}
+// A change of one's own password revokes the Subsonic API keys and a generated
+// app password (server side): show that in every block that is mounted.
+const _sspwSyncers = new Set();
+async function _afterOwnPasswordChange() {
+  try {
+    const res = await fetch('/api/auth/me', { credentials: 'same-origin' });
+    const u = res.ok ? ((await res.json()) || {}).user : null;
+    if (u && Auth.user) {
+      Auth.user.subsonic_password = u.subsonic_password;
+      Auth.user.subsonic_password_custom = u.subsonic_password_custom;
+    }
+  } catch { /* the blocks repaint from what they know */ }
+  _clearRevealedSecrets();               // (a key or app password shown is revoked now)
+  for (const sync of _sspwSyncers) if (!sync()) _sspwSyncers.delete(sync);
+  _apiKeyRefreshers.forEach(r => r());
 }
 function _randomSubsonicPassword(len = 24) {
   // Unambiguous alphabet (no 0/O, 1/l/I); rejection sampling keeps it unbiased.
@@ -6289,13 +6576,94 @@ function _randomSubsonicPassword(len = 24) {
   }
   return out;
 }
+// Making an app password or an API key asks for the SoniqBoom password again
+// (the server refuses without it, so a browser left signed in can't make a
+// credential that outlives the session).  An inline row after ``after`` — no
+// modal, so it works inside the Preferences dialog too.  open() shows it;
+// OK / Enter runs ``submit(password)``, which answers true (done: the row
+// closes) or an error text (shown in the block's message line; the row stays).
+// Cancel / Escape closes it, and the typed value is wiped whenever it closes.
+function _pwGate(after, msgId, okLabel, cancelLabel, submit) {
+  const row = document.createElement('div');
+  row.className = 'admin-io-row';
+  row.style.cssText = 'display:none;flex-wrap:wrap;margin-top:8px';
+  row.innerHTML = `
+    <input type="password" class="pl-modal-input" autocomplete="current-password" spellcheck="false"
+           placeholder="Your SoniqBoom password" aria-label="Your SoniqBoom password"
+           style="flex:1 1 160px;min-width:0;width:auto;margin:0">
+    <button type="button"></button>
+    <button type="button" class="btn-secondary">Cancel</button>`;
+  const [input, ok, cancel] = row.children;
+  ok.textContent = okLabel;
+  cancel.setAttribute('aria-label', cancelLabel);
+  after.after(row);
+  let opener = null, busy = false;
+  const close = (refocus = true) => {
+    const inside = row.contains(document.activeElement);
+    row.style.display = 'none';
+    input.value = '';
+    if (refocus && inside && opener?.isConnected) opener.focus();
+  };
+  const go = async () => {
+    if (busy) return;
+    if (!input.value) { input.focus(); return; }
+    busy = true;
+    input.disabled = ok.disabled = cancel.disabled = true;
+    let res;
+    try { res = await submit(input.value); } catch (err) { res = err?.message || String(err); }
+    busy = false;
+    input.disabled = ok.disabled = cancel.disabled = false;
+    if (res === true) { close(false); return; }
+    showMsg(msgId, res, 'err');
+    input.focus();
+    input.select();
+  };
+  const dismiss = () => { close(); showMsg(msgId, ''); };
+  // (stopped here: Enter would save, and Escape close, a dialog around it)
+  input.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') { e.preventDefault(); e.stopPropagation(); go(); }
+  });
+  row.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); if (!busy) dismiss(); }
+  });
+  ok.addEventListener('click', go);
+  cancel.addEventListener('click', dismiss);
+  const gate = {
+    open(from) {
+      opener = from || null;
+      // An account single sign-on created has no password anyone knows: the
+      // server takes a recent sign-in at the provider instead (api/users.py
+      // _verify_own_password).
+      if (['oidc', 'proxy'].includes(Auth.user?.auth_source)) {
+        if (busy) return;
+        busy = true;
+        Promise.resolve(submit('')).catch((err) => err?.message || String(err))
+          .then((res) => { busy = false; if (res !== true) showMsg(msgId, res, 'err'); });
+        return;
+      }
+      row.style.display = 'flex';
+      input.value = '';
+      input.focus();
+    },
+    close,
+    isConnected: () => row.isConnected,
+  };
+  _pwGates.add(gate);
+  return gate;
+}
 function _mountSubsonicPassword(host, idPrefix) {
   if (!host) return;
   const msgId = `${idPrefix}-sspw-msg`;
+  // "Password sign-in for administrators only": a non-admin's SoniqBoom
+  // password signs in to no app — only an app password or an API key does.
+  const appOnly = Auth.passwordHidden && !Auth.isAdmin;
+  const intro = appOnly
+    ? 'On this server your SoniqBoom password doesn’t sign in to apps: generate an app password (or create an API key) and use it in every Subsonic app. It is shown once &mdash; copy it into the app. Changing your password revokes it.'
+    : 'Apps that sign in with a token (salt + hash) work with your SoniqBoom password. Optionally generate a separate app password so apps never hold your login password; once you do, token apps must use it. It is shown once &mdash; copy it into the app. Changing your password revokes it.';
   host.innerHTML = `
     <div style="font-size:13px;font-weight:600;margin-bottom:4px">Subsonic app password</div>
     <div class="admin-hint sspw-status" role="status" aria-live="polite" style="margin-bottom:4px"></div>
-    <div class="admin-hint" style="font-size:11px;margin-bottom:8px">Apps that sign in with a token (salt + hash) work with your SoniqBoom password. Optionally generate a separate app password so apps never hold your login password; once you do, token apps must use it. It is shown once &mdash; copy it into the app.</div>
+    <div class="admin-hint sspw-intro" style="font-size:11px;margin-bottom:8px">${intro}</div>
     <div class="admin-io-row">
       <button type="button" class="sspw-generate">Generate new password</button>
       <button type="button" class="btn-secondary sspw-remove">Remove</button>
@@ -6322,6 +6690,7 @@ function _mountSubsonicPassword(host, idPrefix) {
     status.textContent = !has
       ? 'Token sign-in is off \u2014 generate an app password to let apps that sign in with a token connect.'
       : custom === true ? 'A generated Subsonic app password is in use \u2014 token apps must use it.'
+      : appOnly ? 'No app password yet \u2014 generate one: apps can\u2019t sign in with your SoniqBoom password here.'
       : custom === false ? 'Token apps can sign in with your SoniqBoom password.'
       : 'Token sign-in is on \u2014 with your SoniqBoom password, or with your generated app password if you created one.';
     rem.hidden = !has || custom === false;   // nothing generated to remove
@@ -6333,13 +6702,15 @@ function _mountSubsonicPassword(host, idPrefix) {
     clearTimeout(armTimer);
     armTimer = setTimeout(() => { if (armed === what) { disarm(); showMsg(msgId, ''); } }, 8000);
   };
-  const put = async (password) => {
+  // true, or the error text.  Setting one sends the login password (``current``).
+  const put = async (password, current) => {
     // Disabling the clicked button drops keyboard focus to <body>: put it back
     // (on Generate if Remove has just hidden itself).
     const had = document.activeElement;
     gen.disabled = rem.disabled = true;
     try {
-      await api('/me/subsonic-password', { method: 'PUT', body: JSON.stringify({ password }) });
+      const body = current ? { password, current_password: current } : { password };
+      await api('/me/subsonic-password', { method: 'PUT', body: JSON.stringify(body) });
       has = !!password;
       custom = has;
       if (Auth.user) {
@@ -6348,8 +6719,7 @@ function _mountSubsonicPassword(host, idPrefix) {
       }
       return true;
     } catch (err) {
-      showMsg(msgId, `Could not save: ${err.message}`, 'err');
-      return false;
+      return `Could not save: ${err.message}`;
     } finally {
       gen.disabled = rem.disabled = false;
       paint();
@@ -6358,30 +6728,50 @@ function _mountSubsonicPassword(host, idPrefix) {
       }
     }
   };
-  gen.addEventListener('click', async () => {
-    if (has && armed !== 'generate') {
-      arm('generate', custom === false
-        ? 'After this, apps that sign in with a token must use the new app password instead of your SoniqBoom password. Click \u201cGenerate new password\u201d again to confirm.'
-        : 'This replaces your current Subsonic app password \u2014 apps using it will need the new one. Click \u201cGenerate new password\u201d again to confirm.');
-      return;
-    }
-    disarm();
+  // Generate asks for the SoniqBoom password (the confirmation too).
+  const gate = _pwGate(gen.parentElement, msgId, 'Generate', 'Cancel generating an app password', async (current) => {
     const pw = _randomSubsonicPassword();
-    if (!(await put(pw))) return;
+    const r = await put(pw, current);
+    if (r !== true) return r;
     value.textContent = pw;
     reveal.hidden = false;
     copy.focus();                            // the next step: copy it
     showMsg(msgId, 'Saved. Copy it into your Subsonic app now \u2014 it is not shown again.', 'ok');
+    return true;
+  });
+  gen.addEventListener('click', () => {
+    disarm();
+    if (!has) showMsg(msgId, 'Enter your SoniqBoom password to generate an app password.', 'info');
+    else showMsg(msgId, (custom === false
+      ? 'After this, apps that sign in with a token must use the new app password instead of your SoniqBoom password.'
+      : 'This replaces your current Subsonic app password \u2014 apps using it will need the new one.')
+      + ' Enter your SoniqBoom password to continue.', 'warn');
+    gate.open(gen);
   });
   rem.addEventListener('click', async () => {
     if (armed !== 'remove') {
+      gate.close(false);
       arm('remove', 'Apps that sign in with a token will stop connecting. Click \u201cRemove\u201d again to confirm.');
       return;
     }
     disarm();
-    if (!(await put(''))) return;
+    const r = await put('');
+    if (r !== true) { showMsg(msgId, r, 'err'); return; }
     _clearRevealedSecrets();
     showMsg(msgId, 'Removed.', 'ok');
+  });
+  // After a change of the login password (_afterOwnPasswordChange): what the
+  // server says now; false once this block is gone (a closed dialog's).
+  _sspwSyncers.add(() => {
+    if (!host.isConnected) return false;
+    has = !!(Auth.user && Auth.user.subsonic_password);
+    custom = (Auth.user && typeof Auth.user.subsonic_password_custom === 'boolean')
+      ? Auth.user.subsonic_password_custom : undefined;
+    if (!custom) { value.textContent = ''; reveal.hidden = true; }   // (revoked)
+    disarm();
+    showMsg(msgId, '');
+    paint();
+    return true;
   });
   copy.addEventListener('click', async () => {
     try {
@@ -6415,7 +6805,7 @@ function _mountApiKeys(host, idPrefix) {
   const msgId = `${idPrefix}-apikey-msg`;
   host.innerHTML = `
     <div style="font-size:13px;font-weight:600;margin-bottom:4px">API keys for Subsonic apps</div>
-    <div class="admin-hint" style="font-size:11px;margin-bottom:8px">Apps that support OpenSubsonic API keys can sign in with a key instead of a password. A new key is shown once &mdash; copy it into the app. Revoke a key to sign that app out.</div>
+    <div class="admin-hint" style="font-size:11px;margin-bottom:8px">Apps that support OpenSubsonic API keys can sign in with a key instead of a password. A new key is shown once &mdash; copy it into the app. Revoke a key to sign that app out; changing your password revokes every key.</div>
     <div class="apikey-list" role="list" style="display:none;flex-direction:column;gap:6px;margin-bottom:8px"></div>
     <div class="admin-hint apikey-empty" style="font-size:11px;margin-bottom:8px;display:none">No API keys yet.</div>
     <div class="admin-io-row" style="flex-wrap:wrap">
@@ -6502,21 +6892,35 @@ function _mountApiKeys(host, idPrefix) {
       showMsg(msgId, `Could not load API keys: ${err.message}`, 'err');
     } finally { loading = null; }
   })());
-  create.addEventListener('click', async () => {
+  // Create key asks for the SoniqBoom password first.
+  const gate = _pwGate(create.parentElement, msgId, 'Create key', 'Cancel creating a key', async (current) => {
     create.disabled = true;
     try {
-      const res = await api('/me/api-keys', { method: 'POST', body: JSON.stringify({ name: name.value.trim() }) });
+      const res = await api('/me/api-keys', {
+        method: 'POST', body: JSON.stringify({ name: name.value.trim(), current_password: current }),
+      });
       const j = await res.json();
       value.textContent = j.key || '';
       reveal.hidden = !j.key;
       name.value = '';
       showMsg(msgId, 'Key created. Copy it into your Subsonic app now \u2014 it is not shown again.', 'ok');
+      if (j.key) copy.focus();
+      refresh();
+      return true;
     } catch (err) {
-      showMsg(msgId, `Could not create a key: ${err.message}`, 'err');
+      return `Could not create a key: ${err.message}`;
     } finally {
       create.disabled = false;
-      refresh();
     }
+  });
+  create.addEventListener('click', () => {
+    showMsg(msgId, 'Enter your SoniqBoom password to create the key.', 'info');
+    gate.open(create);
+  });
+  _sspwSyncers.add(() => {               // (after a password change: the keys are revoked)
+    if (!host.isConnected) return false;
+    showMsg(msgId, '');
+    return true;
   });
   // Enter in the label field creates the key (and must not submit a dialog around it).
   name.addEventListener('keydown', (e) => {
@@ -6546,10 +6950,67 @@ function _mountApiKeys(host, idPrefix) {
   if (r) _apiKeyRefreshers.push(r);
 }
 
+// Public share links (share_dialog.js, loaded on first use): the user's own
+// under My Account and Preferences, everyone's under Users (admins).  Hidden
+// while sharing is off (the list answers 404).
+function _mountShares(host, opts = {}) {
+  if (!host) return;
+  import('./share_dialog.js')
+    .then((m) => {
+      const sect = opts.section || null;
+      const refresh = m.mountSharesList(host, opts);
+      if (sect) {
+        // (the section heading follows the list's own visibility)
+        new MutationObserver(() => { sect.hidden = host.hidden; })
+          .observe(host, { attributes: true, attributeFilter: ['hidden'] });
+      }
+      return refresh;
+    })
+    .catch(() => { host.hidden = true; });
+}
+_mountShares(document.getElementById('my-shares'));
+
+// Channels (channels.js, loaded on first use): the user's own under My
+// Account and Preferences, everyone's under Users (admins).  Hidden while
+// there is nothing to show.
+function _mountChannels(host, opts = {}) {
+  if (!host) return;
+  import('./channels.js')
+    .then((m) => m.mountChannelsList(host, opts))
+    .catch(() => { host.hidden = true; });
+}
+_mountChannels(document.getElementById('my-channels'));
+
 // ── Users tab (admin-only) ───────────────────────────────────────────────────
 
 async function loadUsers() {
   loadAccountSettings();
+  // Settings › Users › Sign-in (proxy header, OpenID Connect)
+  import('./sso_settings.js')
+    .then((m) => m.loadSsoSettings(document.getElementById('sso-settings'), { api, showMsg }))
+    .catch(() => {});
+  {
+    const host = document.getElementById('all-shares');
+    const sect = document.getElementById('all-shares-section');
+    if (host && !host.dataset.mounted) {
+      host.dataset.mounted = '1';
+      host.hidden = true;
+      _mountShares(host, { all: true, section: sect });
+    } else if (host) {
+      document.dispatchEvent(new CustomEvent('sb:shares-changed'));
+    }
+  }
+  {
+    const host = document.getElementById('all-channels');
+    const sect = document.getElementById('all-channels-section');
+    if (host && !host.dataset.mounted) {
+      host.dataset.mounted = '1';
+      host.hidden = true;
+      _mountChannels(host, { all: true, section: sect });
+    } else if (host) {
+      document.dispatchEvent(new CustomEvent('sb:channels-changed'));
+    }
+  }
   const list = document.getElementById('users-list');
   const status = document.getElementById('users-list-status');
   if (!list || !status) return;
@@ -6651,7 +7112,7 @@ function _renderUserRow(u) {
   tr.innerHTML = `
     <span class="users-avatar" aria-hidden="true">${_esc(initial.toUpperCase())}</span>
     <div class="users-ident">
-      <div class="users-name"><span class="users-name-text">${_esc(shown)}</span>${isSelf ? '<span class="users-tag users-tag-you">You</span>' : ''}<span class="users-tag users-tag-off">Disabled</span></div>
+      <div class="users-name"><span class="users-name-text">${_esc(shown)}</span>${isSelf ? '<span class="users-tag users-tag-you">You</span>' : ''}<span class="users-tag users-tag-off">Disabled</span><span class="users-tag users-tag-lib" hidden>Limited library</span></div>
       <div class="users-sub"></div>
     </div>
     <select class="role-select" aria-label="Role of ${name}">
@@ -6663,14 +7124,18 @@ function _renderUserRow(u) {
       <input type="checkbox" class="enabled-toggle" aria-label="${name} can sign in"> Enabled
     </label>
     <div class="users-row-actions">
+      <button type="button" class="btn-alias-edit btn-lib" aria-expanded="false" aria-controls="users-lib-${_esc(u.id)}">Library</button>
       <button type="button" class="btn-alias-edit btn-set-pw" aria-label="${isSelf ? 'Change your password' : `Set a new password for ${name}`}" title="${isSelf ? 'Change your password' : `Set a new password for ${name}`}">Password</button>
       <button type="button" class="btn-danger btn-delete" ${isSelf
         ? 'aria-disabled="true" aria-label="Delete your own account (not possible while signed in)" title="You can\'t delete the account you\'re signed in with"'
         : `aria-label="Delete ${name}"`}>Delete</button>
     </div>
+    <div class="users-lib" id="users-lib-${_esc(u.id)}" hidden></div>
   `;
   const roleSel  = tr.querySelector('.role-select');
   const enToggle = tr.querySelector('.enabled-toggle');
+  const libBtn   = tr.querySelector('.btn-lib');
+  const libPanel = tr.querySelector('.users-lib');
 
   // Paint the row from ``u`` — after a save, and to undo a refused change.
   const paint = () => {
@@ -6679,6 +7144,22 @@ function _renderUserRow(u) {
     roleSel.className = `role-select role-${u.role}`;
     tr.querySelector('.users-avatar').className = `users-avatar role-${u.role}`;
     enToggle.checked = !!u.enabled;
+    // Library access: admins always see everything (the button explains why).
+    // An admin keeps a list it had (greyed): it applies again if the account
+    // stops being an admin.
+    const admin = u.role === 'admin';
+    const kept = admin && !!u.library_access;
+    const libTag = tr.querySelector('.users-tag-lib');
+    libTag.hidden = !u.library_access;
+    libTag.classList.toggle('users-tag-dim', kept);
+    libTag.textContent = kept ? 'Limited library (off)' : 'Limited library';
+    libTag.title = kept ? 'Admins see the whole library. This list applies again if the account stops being an admin.' : '';
+    libBtn.toggleAttribute('aria-disabled', admin);
+    libBtn.title = kept ? 'Admins see the whole library. The saved list applies again if the account stops being an admin.'
+      : admin ? 'Admins always see the whole library'
+      : `Choose which folders and collections ${u.username} sees`;
+    libBtn.setAttribute('aria-label', libBtn.title);
+    if (admin && !libPanel.hidden) _closeLib();
     const last = u.last_login_at
       ? new Date(u.last_login_at * 1000).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })
       : null;
@@ -6742,13 +7223,167 @@ function _renderUserRow(u) {
     await save({ enabled });
   });
 
+  // ── Library access: "All folders and collections" or a checklist ────────
+  // (GET /api/users/library-sources, PUT /api/users/{id}/library-access)
+  function _closeLib() {
+    libPanel.hidden = true;
+    libPanel.replaceChildren();
+    libBtn.setAttribute('aria-expanded', 'false');
+  }
+  libBtn.addEventListener('click', async () => {
+    if (u.role === 'admin') {
+      showMsg('users-list-msg', u.library_access
+        ? `Admins see the whole library. ${u.username}'s saved list applies again if it stops being an admin.`
+        : 'Admins always see the whole library.', 'warn');
+      return;
+    }
+    if (!libPanel.hidden) { _closeLib(); return; }
+    libPanel.hidden = false;
+    libBtn.setAttribute('aria-expanded', 'true');
+    libPanel.innerHTML = '<div class="users-lib-status" role="status">Loading…</div>';
+    let sources;
+    try {
+      ({ sources } = await (await api('/users/library-sources')).json());
+    } catch (err) {
+      libPanel.innerHTML = '';
+      const e = document.createElement('div');
+      e.className = 'users-lib-status users-empty-err';
+      e.setAttribute('role', 'status');
+      e.textContent = `Couldn't load the folders: ${_apiErrText(err)}`;
+      libPanel.append(e);
+      return;
+    }
+    if (libPanel.hidden) return;                     // closed while loading
+    _renderLib(sources || []);
+  });
+
+  function _renderLib(sources) {
+    const acc = u.library_access;
+    const have = new Set([...(acc?.roots || []), ...(acc?.collections || []).map((k) => `c:${k}`)]);
+    const kindText = { folder: 'Folder', share: 'Network share', collection: 'Online collection' };
+    const grp = `lib-mode-${u.id}`;
+    libPanel.innerHTML = `
+      <fieldset class="users-lib-set">
+        <legend class="users-lib-legend">Library of ${name}</legend>
+        <label class="users-lib-mode"><input type="radio" name="${_esc(grp)}" value="all"> All folders and collections</label>
+        <label class="users-lib-mode"><input type="radio" name="${_esc(grp)}" value="some"> Only these:</label>
+        <div class="users-lib-list" role="group" aria-label="Folders and collections ${name} sees"></div>
+        <p class="users-lib-hint"></p>
+        <div class="users-lib-actions">
+          <button type="button" class="users-add-btn users-lib-save">Save</button>
+          <button type="button" class="btn-alias-edit users-lib-cancel">Cancel</button>
+        </div>
+      </fieldset>`;
+    const list = libPanel.querySelector('.users-lib-list');
+    for (const src of sources) {
+      const row = document.createElement('label');
+      row.className = 'users-lib-item';
+      const box = document.createElement('input');
+      box.type = 'checkbox';
+      box.value = src.id;
+      box.checked = have.has(src.id);
+      // A folder's name (its alias, or the last part of its path) over its
+      // path; a share's address shows no user name or password.
+      const txt = document.createElement('span');
+      txt.className = 'users-lib-text';
+      const lab = document.createElement('span');
+      lab.className = 'users-lib-label';
+      const coll = src.kind === 'collection';
+      lab.textContent = coll || (src.label && src.label !== src.path) ? src.label
+        : rootLabel({ path: src.path });
+      txt.append(lab);
+      if (!coll && src.path) {
+        const where = document.createElement('span');
+        where.className = 'users-lib-path';
+        where.textContent = src.path;
+        txt.title = src.path;
+        txt.append(where);
+      }
+      const meta = document.createElement('span');
+      meta.className = 'users-lib-meta';
+      const n = Number(src.tracks) || 0;
+      meta.dataset.text = `${kindText[src.kind] || 'Folder'} · ${n.toLocaleString()} track${n === 1 ? '' : 's'}`;
+      meta.textContent = meta.dataset.text;
+      if (!coll) box.dataset.root = src.path || '';
+      box.dataset.name = lab.textContent;
+      row.append(box, txt, meta);
+      list.append(row);
+    }
+    if (!sources.length) {
+      const none = document.createElement('div');
+      none.className = 'users-lib-status';
+      none.textContent = 'No music folders or collections yet.';
+      list.append(none);
+    }
+    const radios = [...libPanel.querySelectorAll(`input[type="radio"]`)];
+    const boxes  = [...list.querySelectorAll('input[type="checkbox"]')];
+    const hint   = libPanel.querySelector('.users-lib-hint');
+    // A folder inside a ticked one is in the library with it (its tracks lie
+    // under the ticked path): shown ticked and locked, and not saved itself.
+    const own = new Map(boxes.map((b) => [b, b.checked]));
+    const outer = new Map(boxes.map((b) => [b, boxes.filter((a) => a !== b
+      && a.dataset.root && b.dataset.root
+      && b.dataset.root.startsWith(a.dataset.root.replace(/\/+$/, '') + '/'))]));
+    const insideOf = (b) => outer.get(b).find((a) => own.get(a)) || null;
+    const sync = () => {
+      const some = radios[1].checked;
+      list.classList.toggle('is-off', !some);
+      for (const b of boxes) {
+        const by = some ? insideOf(b) : null;
+        b.checked = by ? true : own.get(b);
+        b.disabled = !some || !!by;
+        const meta = b.closest('.users-lib-item').querySelector('.users-lib-meta');
+        meta.textContent = by ? `In ${by.dataset.name}` : meta.dataset.text;
+      }
+      hint.textContent = some
+        ? `A folder or collection added later stays hidden from ${u.username} until you tick it here.`
+        : `${u.username} sees every folder and collection, including ones added later.`;
+    };
+    radios[acc ? 1 : 0].checked = true;
+    for (const r of radios) r.addEventListener('change', sync);
+    for (const b of boxes) b.addEventListener('change', () => { own.set(b, b.checked); sync(); });
+    sync();
+    libPanel.querySelector('.users-lib-cancel').addEventListener('click', () => { _closeLib(); libBtn.focus(); });
+    const saveBtn = libPanel.querySelector('.users-lib-save');
+    saveBtn.addEventListener('click', async () => {
+      if (saveBtn.disabled) return;
+      let spec = null;
+      if (radios[1].checked) {
+        const ids = boxes.filter((b) => own.get(b) && !insideOf(b)).map((b) => b.value);
+        spec = {
+          roots: ids.filter((i) => !i.startsWith('c:')),
+          collections: ids.filter((i) => i.startsWith('c:')).map((i) => i.slice(2)),
+        };
+      }
+      saveBtn.disabled = true;
+      try {
+        const { user } = await (await api(`/users/${u.id}/library-access`, {
+          method: 'PUT', body: JSON.stringify({ library_access: spec }),
+        })).json();
+        Object.assign(u, user);
+        const cnt = spec ? spec.roots.length + spec.collections.length : 0;
+        showMsg('users-list-msg', !spec ? `${u.username} sees the whole library.`
+          : cnt ? `${u.username} sees ${cnt} folder${cnt === 1 ? '' : 's'} or collection${cnt === 1 ? '' : 's'}.`
+          : `${u.username} sees no music until you tick a folder or collection.`, 'ok');
+        _closeLib();
+        paint();
+        libBtn.focus();
+      } catch (err) {
+        saveBtn.disabled = false;
+        showMsg('users-list-msg', `Couldn't save the library of ${u.username}: ${_apiErrText(err)}`, 'err');
+      }
+    });
+    (radios.find((r) => r.checked) || radios[0]).focus();
+  }
+
   tr.querySelector('.btn-set-pw').addEventListener('click', async () => {
     const strong = await strongPasswordsRequired({ refresh: true });
     // Own row: the change-password flow that asks for the current password.
     if (isSelf) {
       const r = await styledPasswordDialog({
         title:   'Change my password',
-        message: 'You stay signed in on this device.  Other sessions sign out.',
+        message: 'You stay signed in on this device.  Other sessions sign out, and your '
+               + 'Subsonic API keys and generated Subsonic app password are revoked.',
         requireCurrent: true,
         strong,
       });
@@ -6756,6 +7391,7 @@ function _renderUserRow(u) {
       try {
         await Auth.changePassword(r.current, r.password);
         showMsg('users-list-msg', 'Password updated.', 'ok');
+        _afterOwnPasswordChange();
       } catch (err) {
         showMsg('users-list-msg', _passwordError(err), 'err');
       }
@@ -6763,7 +7399,8 @@ function _renderUserRow(u) {
     }
     const r = await styledPasswordDialog({
       title:   `Set password for ${u.username}`,
-      message: 'The user will need to sign back in with the new password.',
+      message: 'The user will need to sign back in with the new password.  Their '
+             + 'Subsonic API keys and generated Subsonic app password are revoked.',
       requireCurrent: false,
       strong,
     });
@@ -6830,11 +7467,6 @@ document.getElementById('users-new-form')?.addEventListener('submit', async (e) 
   }
 });
 
-function _esc(s) {
-  return String(s ?? '').replace(/[&<>"']/g, c => ({
-    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
-  }[c]));
-}
 
 // ── Friendly error messages ────────────────────────────────────────────
 // Convert raw HTTP failures into human-readable strings.  The previous

@@ -82,6 +82,25 @@ def estimated_content_length(duration_s: float | None):
         _estimate_len_ctx.reset(tok)
 
 
+# A share link visitor's request (api/shares.py sets it around its in-process
+# call of the stream route — never from a request; the render tasks that call
+# starts inherit it): the WebKit WAV layout as for the web player
+# (``_webkit_pad_wanted``), renders at background priority in a pool of their
+# own (``_RenderSlots.acquire``, ``_SHARE_SID_SLOTS``), and no Voices source or
+# VU-meter pass (``_spawn_sid_vu`` …): a visitor never competes with the
+# owner's plays for a slot or evicts the owner's mixer source.
+_SHARE_PLAYER: "contextvars.ContextVar[bool]" = contextvars.ContextVar(
+    "soniqboom_share_player", default=False)
+# A channel's player (core/channel_stream.py sets it, with ``_SHARE_PLAYER``,
+# in its feeder's context): everything a share visitor's play is, except that
+# it is live listening, already capped by ``channels.MAX_RUNNING`` /
+# ``MAX_RUNNING_PER_USER`` — its renders take none of the visitors' turns
+# (``_share_turn_acquire``) and wait at ``PRIO_CHANNEL``, and its progressive
+# SID renders count in a pool of their own (``_SID_CHANNEL_ACTIVE``).
+_CHANNEL_PLAYER: "contextvars.ContextVar[bool]" = contextvars.ContextVar(
+    "soniqboom_channel_player", default=False)
+
+
 def _set_cast_internal_bypass(value: bool):
     """Used ONLY by in-process callers that authenticated the request
     themselves (cast_stream.py, subsonic.py) — set the bypass flag in the
@@ -101,6 +120,7 @@ from soniqboom.core import forksafe
 from soniqboom.core.conversion_cache import _cache_key as _ck
 from soniqboom.core.silence import AudibilityMeter as _AudibilityMeter
 from soniqboom.core.data import get_track
+from soniqboom.core import access as _access
 from soniqboom.core import remote_zip as _remote_zip
 from soniqboom.core.filesource import is_remote_path
 
@@ -618,6 +638,20 @@ def _gme_renderer_name(ext: str) -> str:
     return "kssrender" if _gme_variant(ext) == "kss1" else "gme"
 
 
+async def _gme_rendered_by(track_id: str, path, ext: str) -> str:
+    """``_gme_renderer_name`` of a play or prewarm of ``path`` — zxtune123
+    for a VGM using a chip libgme lacks (``_render_gme`` hands it on),
+    remembered then for ``renderer_key_for`` (an export's About names it).
+    Reads the file's header."""
+    who = _gme_renderer_name(ext)
+    if ext in (".vgm", ".vgz"):
+        from soniqboom.core import gme_render
+        if await _pb(gme_render.vgm_needs_other_engine, path):
+            who = "zxtune123"
+            _note_rendered_by(track_id, who)
+    return who
+
+
 def _cleanup_paths(*paths: Path | None):
     """Remove temp files after response is sent."""
     for p in paths:
@@ -1009,6 +1043,9 @@ class _RenderSlots:
         self._waiters: "list[dict]" = []
         self._holders: "dict[asyncio.Task, int]" = {}
         self._reserved: "dict[asyncio.Task, dict]" = {}   # stopped holder → waiter
+        # share visitors' and channels' slots (``acquire``): per task, a
+        # stack of "was it a channel's turn" for ``_share_turn_release``
+        self._share_holders: "dict[asyncio.Task, list]" = {}
 
     # -- introspection -------------------------------------------------------
     def held_by(self, task) -> bool:
@@ -1063,6 +1100,32 @@ class _RenderSlots:
     # -- acquire / release ---------------------------------------------------
     async def acquire(self, timeout: "float | None" = None) -> bool:
         task = _current_task_or_none()
+        # A share link's visitor (``_SHARE_PLAYER``, inherited by the render
+        # tasks its request starts) renders at background priority: first a
+        # turn of the visitors' own gate (``_SHARE_RENDER_SLOTS``), then one
+        # of ``_bg_render_sem`` (with every other background render, so they
+        # hold at most ``_RENDER_SLOTS - 1`` slots together and a listener's
+        # play always finds one), then the slot.
+        # A channel's render (``_CHANNEL_PLAYER``) takes only the background
+        # gate, at ``PRIO_CHANNEL``.
+        share = (_SHARE_PLAYER.get() and _BG_PRIO.get() is None
+                 and task is not None and task not in self._holders)
+        chan = bool(share and _CHANNEL_PLAYER.get())
+        if share:
+            # (False: a listener waits for this very render — it goes on at
+            # the listener's priority, holding no visitor turn)
+            share = await _share_turn_acquire(timeout, channel=chan)
+        try:
+            got = await self._acquire_slot(task, timeout)
+        except BaseException:
+            if share:
+                _share_turn_release(channel=chan)
+            raise
+        if share:
+            self._share_holders.setdefault(task, []).append(chan)
+        return got
+
+    async def _acquire_slot(self, task, timeout: "float | None") -> bool:
         if self._value > 0 and not any(not w["fut"].done() for w in self._waiters):
             self._value -= 1
             self._hold(task)
@@ -1102,6 +1165,12 @@ class _RenderSlots:
 
     def release(self) -> None:
         task = _current_task_or_none()
+        kinds = self._share_holders.get(task) if task is not None else None
+        if kinds:
+            chan = kinds.pop()
+            if not kinds:
+                self._share_holders.pop(task, None)
+            _share_turn_release(channel=chan)
         self._unhold(task)
         w = self._reserved.pop(task, None) if task is not None else None
         if w is not None and not w["fut"].done():
@@ -1130,6 +1199,8 @@ _render_sem = _RenderSlots(_RENDER_SLOTS)
 # slot look again (``_preempt_abandoned_render``).
 from soniqboom.core import conversion_cache as _conversion_cache_mod  # noqa: E402
 _conversion_cache_mod.on_interest_dropped = _poke_slot_waiters
+# (a share visitor's interest in a render lifts nothing — _share_turn_acquire)
+_conversion_cache_mod.is_share_request = lambda: bool(_SHARE_PLAYER.get())
 # A render landing in the cache is measured for loudness (``core/loudness``).
 from soniqboom.core import loudness as _loudness  # noqa: E402
 _conversion_cache_mod.on_stored = _loudness.note_render_stored
@@ -1228,9 +1299,102 @@ PRIO_NEXT = 0      # the track that plays next (queue N+1)
 PRIO_AHEAD = 1     # further lookahead (N+2 / N+3) and hover-to-click
 PRIO_PROBE = 2     # duration probes for rows on screen
 PRIO_VU = 3        # per-voice VU sidecars (cosmetic)
+# A channel's track (``_CHANNEL_PLAYER``): live listening — after the owner's
+# next track, before lookahead and Save audio / stems exports (``PRIO_AHEAD``),
+# probes, VU passes and share visitors, so a queue of exports never holds a
+# channel past its start limit (``channel_stream.OPEN_STALL_S``).
+PRIO_CHANNEL = 0.5
 
 _BG_SLOTS = max(1, _RENDER_SLOTS - 1)
 _bg_render_sem = _PriorityGate(_BG_SLOTS)
+
+# A share link visitor's renders (``_RenderSlots.acquire``): at most this many
+# at once, each also under ``_bg_render_sem`` at ``PRIO_SHARE`` — the lowest
+# priority, below every background render of the owner's (next track,
+# lookahead, probes, VU passes).  A visitor's render that a LISTENER also
+# waits for (``conversion_cache.listener_waits`` on its ``rendering_key``)
+# leaves the visitors' queue at once and takes the listener's priority
+# (priority inheritance): the owner never waits behind a visitor's queue.
+_SHARE_RENDER_SLOTS = 2
+PRIO_SHARE = 4
+_SHARE_BOOST_POLL_S = 0.05
+_share_gate: "asyncio.Semaphore | None" = None
+
+
+def _share_gate_sem() -> "asyncio.Semaphore":
+    global _share_gate
+    if _share_gate is None:
+        _share_gate = asyncio.Semaphore(_SHARE_RENDER_SLOTS)
+    return _share_gate
+
+
+async def _turn_or_boost(acquire, release, key, deadline) -> bool:
+    """Await ``acquire()`` (a semaphore turn) — True once it is held; False
+    (nothing held) as soon as a listener waits for ``key``'s render.
+    ``deadline``: asyncio.TimeoutError past it."""
+    loop = asyncio.get_running_loop()
+    if _conversion_cache_mod.listener_waits(key):
+        return False
+    t = asyncio.ensure_future(acquire())
+    try:
+        while True:
+            wait_s = _SHARE_BOOST_POLL_S
+            if deadline is not None:
+                remaining = deadline - loop.time()
+                if remaining <= 0:
+                    raise asyncio.TimeoutError()
+                wait_s = min(wait_s, remaining)
+            done, _ = await asyncio.wait({t}, timeout=wait_s)
+            if done:
+                t.result()
+                return True
+            if _conversion_cache_mod.listener_waits(key):
+                return False
+    except BaseException:
+        if not t.done():
+            t.cancel()
+        raise
+    finally:
+        if not t.done():
+            t.cancel()
+            try:
+                await t
+            except BaseException:                       # noqa: BLE001
+                pass
+            if t.done() and not t.cancelled() and t.exception() is None:
+                release()                               # (granted as we gave up)
+
+
+async def _share_turn_acquire(timeout: "float | None", channel: bool = False) -> bool:
+    """A share visitor's render waits for a turn of the visitors' gate and of
+    the background gate (``timeout``: for both together).  True: both held;
+    False: a listener waits for this render — it goes on at the listener's
+    priority, holding neither.  ``channel``: a channel's render, which takes
+    only the background gate, at ``PRIO_CHANNEL`` (no visitor's turn)."""
+    key = _conversion_cache_mod.rendering_key.get()
+    gate = _share_gate_sem()
+    loop = asyncio.get_running_loop()
+    deadline = None if timeout is None else loop.time() + timeout
+    if channel:
+        return await _turn_or_boost(lambda: _bg_render_sem.acquire(PRIO_CHANNEL),
+                                    _bg_render_sem.release, key, deadline)
+    if not await _turn_or_boost(gate.acquire, gate.release, key, deadline):
+        return False
+    try:
+        if not await _turn_or_boost(lambda: _bg_render_sem.acquire(PRIO_SHARE),
+                                    _bg_render_sem.release, key, deadline):
+            gate.release()
+            return False
+    except BaseException:
+        gate.release()
+        raise
+    return True
+
+
+def _share_turn_release(channel: bool = False) -> None:
+    _bg_render_sem.release()
+    if not channel:
+        _share_gate_sem().release()
 
 
 def _renders_busy() -> bool:
@@ -1558,6 +1722,26 @@ _SID_PROG_FINALISERS: set = set()
 # ``global`` declaration.  (A killed victim's slot is released synchronously at
 # eviction; its finaliser's own release is idempotent.)
 _SID_PROG_ACTIVE = [0]
+# A share link's visitor (api/shares.py — ``_SHARE_PLAYER``) renders in a pool
+# of its own beside this one: at most ``_SHARE_SID_SLOTS`` progressive SID
+# renders (live or finishing for the cache), never counted in nor taken from
+# the listeners' pool — a visitor stepping through a multi-tune share evicts
+# only the visitors' own finishing renders, and when theirs are all live the
+# visitor gets a 429 ("busy"), never the blocking render the listeners'
+# overflow uses.  The owner's plays never wait behind a visitor's.
+_SHARE_SID_SLOTS = 2
+_SID_SHARE_ACTIVE = [0]
+# A channel's (``_CHANNEL_PLAYER``) progressive SID renders count here, in
+# neither pool above: channels are capped by ``channels.MAX_RUNNING``, one
+# track at a time each, so this pool holds at most that many (plus a stopped
+# channel's render finishing for the cache).  Full (never in practice), a
+# channel's play gets the visitors' 429, which the channel waits out.
+_SID_CHANNEL_ACTIVE = [0]
+
+
+def _sid_channel_slots() -> int:
+    from soniqboom.core import channels as _ch
+    return 2 * _ch.MAX_RUNNING
 
 # Detached renders: a listener skipped away mid-tune, but the render is left
 # to FINISH and be cached — previously the temp was discarded on disconnect,
@@ -1616,13 +1800,17 @@ def _kill_detached(entry: dict) -> None:
     entry["release"]()
 
 
-def _evict_oldest_detached() -> bool:
+def _evict_oldest_detached(share: "bool | str" = False) -> bool:
     """Free a pool slot for a LIVE play by sacrificing the oldest detached
     render (a background cache-warm loses to a person listening, always).
-    False when there is nothing detached to evict — every slot is live."""
-    if not _SID_DETACHED:
+    False when there is nothing detached to evict — every slot is live.
+    ``share``: a share visitor's play (True), which frees only the visitors'
+    pool (``_SHARE_SID_SLOTS``); a channel's ("channel"), only the channels'
+    (``_SID_CHANNEL_ACTIVE``) — a render is evicted only for its own pool."""
+    keys = [k for k, e in _SID_DETACHED.items() if (e.get("share") or False) == share]
+    if not keys:
         return False
-    key = min(_SID_DETACHED, key=lambda k: _SID_DETACHED[k]["t"])
+    key = min(keys, key=lambda k: _SID_DETACHED[k]["t"])
     _kill_detached(_SID_DETACHED.pop(key))
     return True
 
@@ -2139,6 +2327,10 @@ async def _tune_audible_run(family: str, path: Path, index: int, *, base: int = 
             return None
         try:
             async with _xpk_unpacked(path) as src:
+                if await _pb(_soundmon1_route, src):
+                    # (soundmonrender's: each tune starts at a position the
+                    # tunes before it never reach, the first at position 0)
+                    return True
                 # (a Musicline tune uade renders as silence is mlrender's)
                 ml, plays = await _musicline_route(src, index, base, slot_held=True)
                 if ml:
@@ -2510,7 +2702,9 @@ _TUNE_LIST_TASKS: "dict[str, asyncio.Task]" = {}
 def _tune_list_family(ext: str) -> "str | None":
     """Which tune list ``tune_list_backfill`` reads for a play routed as
     ``ext`` (``_render_ident``'s): "gme" (a header count), "hes_kss"
-    (probed), "tracker", "goat", "fami" — else None."""
+    (probed), "tracker", "goat", "fami", "xmidi" — else None."""
+    if ext == ".xmi":
+        return "xmidi"
     if ext in _GME_COUNTED_EXTS:
         return "gme"
     if ext in (".hes", ".kss"):
@@ -2528,7 +2722,8 @@ def _read_tune_list(family: str, path: Path) -> "dict | None":
     """The fields a record of ``family`` takes from the local file ``path``:
     ``{"subsongs": n}`` (a tracker module also its ``tune_lengths`` and its
     first tune's ``duration`` — ``openmpt_vu.subsong_lengths``), or None for
-    a file with one tune / one that can't be read.  Blocking."""
+    a file with one tune / one that can't be read — an XMIDI file's
+    ``metadata.xmidi_tune_fields`` also for one tune.  Blocking."""
     from soniqboom.core import metadata as _md
     if family == "tracker":
         from soniqboom.core import openmpt_vu
@@ -2548,6 +2743,9 @@ def _read_tune_list(family: str, path: Path) -> "dict | None":
         head = _md.famitracker_header(_md._read_head(path, _md._FAMI_HEAD_MAX)) or {}
         n = int(head.get("tracks") or 1)
         return {"subsongs": n} if n > 1 else None
+    if family == "xmidi":
+        # (its songs that play a note; ``tune_slots`` also when one: the mark "read")
+        return _md.xmidi_tune_fields(path) or None
     return None
 
 
@@ -2575,7 +2773,7 @@ async def tune_list_backfill(track_id: str, track, path: "Path | None", ext: "st
         if ext is None:
             ext = _render_ident(str(_tfield(track, "path") or path), track)[0]
         family = _tune_list_family(ext)
-        if family is None:
+        if family is None or (family == "xmidi" and _tfield(track, "tune_slots") is not None):
             return track
         if family == "gme":
             return await _gme_backfill_tune_count(track_id, track, path)
@@ -2585,15 +2783,26 @@ async def tune_list_backfill(track_id: str, track, path: "Path | None", ext: "st
         seen = (track_id, _tfield(track, "mtime"), _tfield(track, "file_size"), family)
         if seen in _TUNE_LIST_READ:
             return track
-        fields = await asyncio.wait_for(asyncio.to_thread(_read_tune_list, family, Path(path)),
-                                        timeout=10.0)
+        try:
+            fields = await asyncio.wait_for(
+                asyncio.to_thread(_read_tune_list, family, Path(path)),
+                timeout=30.0 if family == "xmidi" else 10.0)
+        except asyncio.TimeoutError:
+            # (not waited for again by every play of it: the start-up pass
+            # reads it — ``repair.fill_tune_lengths``)
+            log.debug("tune list read timed out for %s", track_id)
+            fields = None
         if not fields:
             _TUNE_LIST_READ[seen] = True
             while len(_TUNE_LIST_READ) > 8192:
                 _TUNE_LIST_READ.popitem(last=False)
             return track
         from soniqboom.core.store import get_store
+        if family == "xmidi":
+            await xmidi_list_found([(track_id, fields)])
         get_store().update_track_fields(track_id, fields)
+        if family == "xmidi":
+            xmidi_list_written(track_id, fields)
         return _with_fields(track, fields)
     except Exception:                                   # noqa: BLE001
         log.debug("tune list backfill skipped for %s", track_id, exc_info=True)
@@ -2601,9 +2810,10 @@ async def tune_list_backfill(track_id: str, track, path: "Path | None", ext: "st
 
 
 def _start_tune_list_backfill(track_id: str, track, path: Path, ext: str) -> None:
-    """``tune_list_backfill`` in the background (a play: it never waits)."""
+    """``tune_list_backfill`` in the background (a play: it never waits —
+    but for an XMIDI file's songs, which its play reads first: ``xmidi_tunes``)."""
     family = _tune_list_family(ext)
-    if track is None or _tune_count(track) or family is None:
+    if track is None or _tune_count(track) or family in (None, "xmidi"):
         return
     if family == "hes_kss":
         _start_hes_kss_tune_list(track_id, track, path)   # (its own task)
@@ -2732,6 +2942,17 @@ async def _hes_kss_tune_list(track_id: str, track, path: Path) -> "dict | None":
     return fields
 
 
+async def purge_gme_renders(track_id: str) -> int:
+    """Drop every libgme render of ``track_id`` (all its tunes), their
+    per-voice VU sidecars and the Save audio stems made from them — what a
+    remap of its song slots (``tune_slots``) made wrong.  (The Voices tab's
+    mixer runs and jobs give way by themselves: they carry the slot they
+    render, ``voices._gme_slot``.)  How many entries went."""
+    from soniqboom.core.conversion_cache import purge_entries_for
+    return (await purge_entries_for([track_id], "gme", sidecars=True)
+            + await purge_entries_for([track_id], "stem"))
+
+
 def _start_hes_kss_tune_list(track_id: str, track, path: Path) -> None:
     """``_hes_kss_tune_list`` in the background, once per file version in this
     run; its result is written to the record (journaled).  The bare play
@@ -2754,18 +2975,21 @@ def _start_hes_kss_tune_list(track_id: str, track, path: Path) -> None:
         if fields:
             from soniqboom.core.store import get_store
             slots = fields.get("tune_slots")
-            if slots and slots[0] != 0:
-                # A render (and its measurement) made before the list — a bare
-                # play renders slot 0 — is not tune 0's: dropped.
-                from soniqboom.core.conversion_cache import purge_entries_for
-                with contextlib.suppress(Exception):
-                    await purge_entries_for([track_id], "gme")
+            remapped = bool(slots and slots[0] != 0)
+            if remapped:
                 rec = get_store().get_track(track_id) or {}
                 if isinstance(rec.get("loudness"), dict):
                     fields["loudness"] = {k: v for k, v in rec["loudness"].items()
                                           if not (k.isdigit() and int(k) < len(slots)
                                                   and slots[int(k)] != int(k))} or None
             get_store().update_track_fields(track_id, fields)
+            if remapped:
+                # A render (and its measurement) made before the list — a bare
+                # play renders slot 0 — is not tune 0's: dropped, once the
+                # record names the slots (a render asked for from now on is
+                # of the right one).
+                with contextlib.suppress(Exception):
+                    await purge_gme_renders(track_id)
             log.info("Tune list of %s: %d tune(s)%s", Path(path).name,
                      int(fields.get("subsongs") or 1),
                      f", slots {fields['tune_slots']}" if "tune_slots" in fields else "")
@@ -3227,8 +3451,9 @@ def _spawn_sid_vu(full_key: str, cached_wav: Path, sid_path: Path,
     ``cached_wav`` is only an ANCHOR for the sidecar's name — the render reads
     the source ``sid_path``, so the WAV need not exist (``ensure_sid_vu_sidecar``
     passes the cache key's would-be path for a SID whose audio isn't cached).
-    No-op if too long, already present, or in flight."""
-    if dur <= 0 or dur > _SID_VU_MAX_DURATION:
+    No-op if too long, already present, or in flight — and for a share link's
+    visitor (``_SHARE_PLAYER``: its player has no meter)."""
+    if dur <= 0 or dur > _SID_VU_MAX_DURATION or _SHARE_PLAYER.get():
         return
     if full_key in _SID_VU_INFLIGHT or _sid_vu_no_result(full_key):
         return
@@ -3680,9 +3905,18 @@ async def _serve_sid_progressive(
     # Live-first admission: a full pool evicts the oldest DETACHED render (a
     # background cache-warm) to make room; only when every slot is a live
     # stream does the cold play fall back to the blocking render (None).
-    if _SID_PROG_ACTIVE[0] >= _sid_render_cap() and not _evict_oldest_detached():
+    # (``_share``: False, True for a share visitor, "channel" for a channel)
+    _share = "channel" if _CHANNEL_PLAYER.get() else bool(_SHARE_PLAYER.get())
+    _pool = (_SID_CHANNEL_ACTIVE if _share == "channel"
+             else _SID_SHARE_ACTIVE if _share else _SID_PROG_ACTIVE)
+    if _share:
+        _cap = _sid_channel_slots() if _share == "channel" else _SHARE_SID_SLOTS
+        if _pool[0] >= _cap and not _evict_oldest_detached(share=_share):
+            raise HTTPException(429, "Busy — try again in a moment.",
+                                headers={"Retry-After": "5"})
+    elif _pool[0] >= _sid_render_cap() and not _evict_oldest_detached():
         return None
-    _SID_PROG_ACTIVE[0] += 1
+    _pool[0] += 1
     _SID_PROG_GEN[0] += 1
     _my_gen = _SID_PROG_GEN[0]
     _SID_PROG_INFLIGHT[full_key] = _my_gen     # I am now the latest render for this key
@@ -3693,7 +3927,7 @@ async def _serve_sid_progressive(
     def _release_slot() -> None:
         if not _slot_released["v"]:
             _slot_released["v"] = True
-            _SID_PROG_ACTIVE[0] -= 1
+            _pool[0] -= 1
 
     # The render's shared state (see ``_SID_PROG_RENDERS``).  ``readers``:
     # bodies being iterated now; ``started``: one ever was (else the response
@@ -3709,7 +3943,7 @@ async def _serve_sid_progressive(
           "readers": 0, "started": False, "streamed_all": False, "stalled": False,
           "detached": None, "fd_open": False, "promoted": False,
           "verdict": None, "verdict_ev": asyncio.Event(), "wake": asyncio.Event(),
-          "release": _release_slot, "done_ev": _done_ev}
+          "release": _release_slot, "done_ev": _done_ev, "share": _share}
     _SID_PROG_RENDERS[full_key] = rd
 
     def _drop_inflight() -> None:
@@ -3897,6 +4131,11 @@ async def _serve_sid_progressive(
             hard_end = start_by + int(duration) + 45
             while not (rd["started"] and rd["readers"] == 0):
                 if proc.returncode is not None and not rd["promoted"]:
+                    # The pool caps sidplayfp processes: one that ended
+                    # holds none, however long its readers go on reading
+                    # (each through its own descriptor) — a channel or a
+                    # slow player read a tune at real time for minutes.
+                    _release_slot()
                     await _promote()
                     continue
                 now = time.monotonic()
@@ -4139,7 +4378,7 @@ def _sid_reader_response(rd: dict, handle: "_FdHandle", start: int, end_excl: in
                         pass
                 else:
                     entry = {"proc": proc, "release": rd["release"],
-                             "t": time.monotonic()}
+                             "t": time.monotonic(), "share": rd.get("share") or False}
                     _SID_DETACHED[full_key] = entry
                     rd["detached"] = entry
                     log.info("progressive SID: listener left — finishing %s in "
@@ -4449,8 +4688,8 @@ def _render_ident(path_str: str, track=None) -> tuple[str, bool]:
         from soniqboom.core.metadata import C64_SIDPLAYER_FORMAT
         if _tfield(track, "format") == C64_SIDPLAYER_FORMAT:
             return _SIDPLAYER_ROUTE, False   # (a C64 Sidplayer song: the PSF route)
-        if _tfield(track, "format") == _md_exts.DMX_MUS_FORMAT:
-            return _DMXMUS_ROUTE, False      # (a DMX MUS song: the MIDI route)
+        if _tfield(track, "format") in (_md_exts.DMX_MUS_FORMAT, _md_exts.GAME_MIDI_FORMATS[".gmf"]):
+            return _DMXMUS_ROUTE, False      # (a DMX MUS song, a GMF song named .mus: the MIDI route)
     if ext in _md_exts.ADLIB_SHARED_FORMATS:
         if _tfield(track, "format") in _md_exts.ADLIB_SHARED_FORMAT_NAMES:
             return _ADLIB_ROUTE, False       # (an AdLib tune AdPlug reads)
@@ -5797,6 +6036,10 @@ async def _probe_one_rendered_duration(track_id: str, *,
     upcoming tracks" (``render_prewarm``) is on, where the render IS the
     play's render (see ``_UADE_PROBE_KEEP_FRACTION``), registered at the
     eviction end of the cache so it never pushes out a played render.
+    Without headroom a uade probe still renders nothing when the tune's
+    render is in the cache or under way (a play, a prewarm): it reads that
+    one's length — after waiting for it, holding no slot (a share visitor's
+    render waits for a ``_bg_render_sem`` turn itself).
     Returns None for other formats, already-known durations, or render
     failures (e.g. a missing companion bank → 422, which just leaves the
     placeholder in place).  ``sink`` collects the duration write for a
@@ -5858,6 +6101,8 @@ async def _probe_one_rendered_duration(track_id: str, *,
         return None           # a catalogue tune is fetched only when played
     wav = None
     key = None
+    cached_path = None
+    under_way = None
     pinned = False
     try:
         try:
@@ -5932,13 +6177,36 @@ async def _probe_one_rendered_duration(track_id: str, *,
                 _bg_keep(task)
                 cached_path, _hit = await _hold_until_done(task)
             elif is_uade:
-                wav = await _render_uade(local, subsong=d, with_vu=False,
-                                         subsong_base=base)
+                # No room to keep a render — but the play's render of this
+                # tune, cached or under way right now (waited for below), is
+                # read instead of rendering it a second time.  Pinned like a
+                # kept one until its length is read; ``touch=False``: a probe
+                # is not a play.
+                from soniqboom.core.conversion_cache import (
+                    get_cached, inflight_event, pin)
+                key = uade_cache_key(track_id, d, base)
+                pin(key)
+                under_way = inflight_event(key)
+                if under_way is None:
+                    cached_path = await get_cached(key, touch=False)
+                    if cached_path is None:
+                        wav = await _render_uade(local, subsong=d, with_vu=False,
+                                                 subsong_base=base)
             else:
                 wav = await _render_adlib(local)
+        if under_way is not None:
+            # Outside the slot: the render waited for may itself be waiting
+            # for one (a share visitor's, a channel's).  It stored nothing
+            # (failed, stopped): the probe's own throw-away render after all.
+            await under_way.wait()
+            cached_path = await get_cached(key, touch=False)
+            if cached_path is None:
+                async with _bg_render_sem.slot(PRIO_PROBE):
+                    wav = await _render_uade(local, subsong=d, with_vu=False,
+                                             subsong_base=base)
         # Reading the length and the store write happen outside the slot.
         _rev = _uade_render_rev() if is_uade else None
-        if keep:
+        if keep or cached_path is not None:
             return await _backfill_rendered_duration(
                 track_id, track, cached_path, placeholder, subsong=d,
                 authoritative=True, sink=sink, rev=_rev)
@@ -5980,6 +6248,9 @@ _GAME_MIDI_RENDER_EXTS = frozenset({*_md_exts.GAME_MIDI_EXTS, ".mus", _DMXMUS_RO
 # GMF, HMI's for HMI / HMP, DMXOPL3 (a free remake of Doom's instruments — the
 # originals aren't included) for DMX MUS; Standard MIDI on OPL3: the Fat Man's
 # General MIDI set of the Windows 9x OPL3 driver.
+# (A GMF song named ``.mus`` is rendered with ``.gmf``'s bank under the
+# ``.mus`` cache variant — ``_midirender_song_args``: a change of ``.gmf``'s
+# bank needs ``MIDIRENDER_REV`` bumped to reach those renders.)
 _OPL3_BANKS = {".xmi": "AIL (The Fat Man 2op set, default AIL)",
                ".gmf": "AIL (The Fat Man 2op set, default AIL)",
                ".klm": "AIL (The Fat Man 2op set, default AIL)",
@@ -5988,6 +6259,35 @@ _OPL3_BANKS = {".xmi": "AIL (The Fat Man 2op set, default AIL)",
                _DMXMUS_ROUTE: "WOPL (DMXOPL3 bank by Sneakernets)"}
 _OPL3_GM_BANK = "WOPL (The Fat Man 2op set; Win9x)"
 _MIDI_SYNTH_NAMES = {"opl3": "OPL3", "opn2": "OPN2", "mt32": "MT-32"}
+
+
+_MIDIRENDER_SMF: "dict[tuple, bool]" = {}
+
+
+def midirender_smf_ok() -> bool:
+    """Does the installed midirender write a song as a Standard MIDI File
+    (``-s midi``: 1.1 and later — ``midirender -L`` names it among its
+    synths)?  Blocking; asked once per binary."""
+    binary = _find_renderer(settings.midirender_path, "midirender")
+    if not binary:
+        return False
+    try:
+        st = os.stat(binary)
+        key = (binary, st.st_mtime_ns, st.st_size)
+    except OSError:
+        return False
+    got = _MIDIRENDER_SMF.get(key)
+    if got is None:
+        got = False
+        try:
+            r = forksafe.run([binary, "-L"], capture_output=True, timeout=20)
+            first = (r.stdout or b"").decode("utf-8", "replace").split("\n", 1)[0]
+            got = first.startswith("synths=") and "midi" in first[7:].strip().split(",")
+        except (OSError, subprocess.SubprocessError):
+            got = False
+        _MIDIRENDER_SMF.clear()
+        _MIDIRENDER_SMF[key] = got
+    return got
 
 
 def midi_synth_for(path) -> str:
@@ -6020,6 +6320,24 @@ def _midirender_args(path, synth: str) -> list[str]:
     if synth == "opn2":
         return ["-s", "opn2", "-c", chips]
     return ["-s", "mt32", "-R", str(getattr(settings, "mt32_rom_dir", "") or "")]
+
+
+def _midirender_song_args(path: Path, synth: str) -> list[str]:
+    """``_midirender_args`` for the render of the file ``path`` itself: a GMF
+    song named ``.mus`` (Simon the Sorcerer's ``MOD<n>.MUS``) plays with the
+    bank GMF songs play with, not DMX MUS's.  (Its cache key stays the
+    ``.mus`` one — ``midi_variant`` goes by the name, which is all some of
+    its callers have: the track is part of the key.)  Blocking (a 16-byte
+    read)."""
+    if Path(path).suffix.lower() == ".mus":
+        try:
+            with open(path, "rb") as fh:
+                head = fh.read(16)
+        except OSError:
+            head = b""
+        if _md_exts.is_gmf_song(head):
+            return _midirender_args(".gmf", synth)
+    return _midirender_args(path, synth)
 
 
 def _mt32_rom_tag(folder: str) -> str:
@@ -6066,6 +6384,94 @@ def midi_renderer_name(path) -> str:
     """The renderer a MIDI-family file plays through now (X-Rendered):
     "fluidsynth" or "midirender"."""
     return "fluidsynth" if midi_synth_for(path) == "soundfont" else "midirender"
+
+
+# An XMIDI file holding several songs (``metadata.xmidi_tune_fields``): each
+# song that plays a note is a tune of its own — the record's ``subsongs``, the
+# song each tune plays ``tune_slots`` (midirender ``-n``).  Its renders are
+# keyed per tune (``midi_cache_key``); every other MIDI-family file keeps the
+# one key it always had, and renders with the command it always had.
+
+def _midi_tuned(track) -> bool:
+    """Is ``track`` a MIDI-family file played tune by tune (several songs)?"""
+    return _tune_count(track) > 1
+
+
+def _midi_tune(track, index: "int | None") -> int:
+    """The tune a render of ``index`` of the MIDI-family file ``track`` is
+    (and is keyed as): 0 but for a file played tune by tune, where an index
+    past its last tune is the last (as ``midi_song_args`` plays it)."""
+    n = _tune_count(track)
+    return min(max(0, int(index or 0)), n - 1) if n > 1 else 0
+
+
+def midi_cache_key(track_id: str, track, subsong: int, variant: "str | None") -> str:
+    """The conversion-cache key of tune ``subsong`` (an index) of the MIDI-family
+    file ``track_id`` on the synth ``variant`` (``midi_variant``) names."""
+    return _ck(track_id, "midi", _midi_tune(track, subsong), variant,
+               tuned=_midi_tuned(track))
+
+
+def midi_song_args(track, index: int) -> "list[str]":
+    """midirender's ``["-n", song]`` for tune ``index`` of an XMIDI file whose
+    record lists its songs (``tune_slots``) — none for one whose single tune
+    is its first song, nor for any other file.  ``track``: the record, or its
+    id (read from the store).  O(1)."""
+    if isinstance(track, str):
+        try:
+            from soniqboom.core.store import get_store
+            track = get_store().get_track(track)
+        except Exception:                               # noqa: BLE001 — never fails a render
+            return []
+    slots = _tfield(track, "tune_slots")
+    if not isinstance(slots, list) or not slots or slots == [0]:
+        return []
+    song = slots[min(max(0, int(index or 0)), len(slots) - 1)]   # (past the last tune: the last)
+    return ["-n", str(song)] if isinstance(song, int) else []
+
+
+async def xmidi_tunes(track_id: str, track, path: "Path | None", ext: str):
+    """An XMIDI file's songs read from the local file ``path`` before it is
+    rendered, for a record scanned before they were listed
+    (``tune_list_backfill``): a play of it renders a tune that plays.  The
+    track as it is now; unchanged for another format or a record that lists
+    them."""
+    if ext != ".xmi" or track is None or _tfield(track, "tune_slots") is not None:
+        return track
+    return await tune_list_backfill(track_id, track, path, ext)
+
+
+async def xmidi_list_found(items: "list[tuple[str, dict]]") -> None:
+    """Before XMIDI song lists (``(track id, fields)``) are written: the
+    renders of the files that hold several tunes made under the file's one
+    key (song 0) are dropped — ``key_matches`` would take them for every
+    tune's from then on.  Renders already keyed per tune stay."""
+    multi = [tid for tid, f in items if int(f.get("subsongs") or 0) > 1]
+    if multi:
+        from soniqboom.core.conversion_cache import purge_untuned_entries_for
+        with contextlib.suppress(Exception):
+            await purge_untuned_entries_for(multi, "midi")
+
+
+def xmidi_list_written(track_id: str, fields: dict) -> None:
+    """After an XMIDI song list was written: a can't-play mark its bare play
+    earned before (its song 0, a song without a note, "played nothing") is
+    taken off when its tune 1 is another song."""
+    slots = fields.get("tune_slots")
+    if isinstance(slots, list) and slots and slots[0] != 0:
+        with contextlib.suppress(Exception):
+            _unplayable.clear(track_id, "its songs were listed: tune 1 is a song that plays")
+
+
+async def midi_tune_plan(track_id: str, track, path: "Path | None", ext: str,
+                         index: "int | None") -> tuple:
+    """``(track, tune, tuned, song_args)`` of a render of tune ``index`` of
+    the MIDI-family file ``path`` (routed as ``ext``): the track after
+    ``xmidi_tunes``, the tune its key names (0 but for an XMIDI file
+    holding several songs — ``tuned``) and midirender's ``-n`` for it."""
+    track = await xmidi_tunes(track_id, track, path, ext)
+    tune = _midi_tune(track, index)
+    return track, tune, _midi_tuned(track), midi_song_args(track, tune)
 
 
 _MT32_STATE: "dict[tuple, dict]" = {}
@@ -6125,11 +6531,13 @@ def mt32_rom_state(folder: "str | None" = None) -> dict:
 
 
 async def _render_midirender(path: Path, synth: str, *, live_key: "str | None" = None,
-                             expected_seconds: float = 0.0) -> Path:
+                             expected_seconds: float = 0.0,
+                             song_args: "list[str] | tuple" = ()) -> Path:
     """Render the MIDI-family file ``path`` on ``synth`` ("opl3" / "opn2" /
     "mt32") with midirender to a temp WAV, 44.1 kHz stereo: the song once to
     its end, then its release / reverb tail until silence (at most 6 s).  It
-    writes as it renders: ``live_key`` plays it meanwhile.  No midirender: a
+    writes as it renders: ``live_key`` plays it meanwhile.  ``song_args``:
+    the song of a file holding several (``midi_song_args``).  No midirender: a
     501; the MT-32 with no ROM folder set: a 501, with one libmt32emu finds
     no ROMs in: a 503 (``mt32_rom_state``)."""
     kind = f"{_MIDI_SYNTH_NAMES[synth]} MIDI"
@@ -6150,7 +6558,8 @@ async def _render_midirender(path: Path, synth: str, *, live_key: "str | None" =
                                      "synths.")
     tmp_wav = tempfile.NamedTemporaryFile(dir=_rtmp(), suffix=".wav", delete=False)
     tmp_wav.close()
-    cmd = [binary, *_midirender_args(path, synth), str(path), tmp_wav.name]
+    cmd = [binary, *await _pb(_midirender_song_args, path, synth), *song_args, str(path),
+           tmp_wav.name]
     _unplayable.renderer_ran("midirender", "midi")
     if live_key:
         return await _tail_render(cmd, Path(tmp_wav.name), live_key, kind=kind, timeout=600,
@@ -6159,10 +6568,12 @@ async def _render_midirender(path: Path, synth: str, *, live_key: "str | None" =
     return Path(tmp_wav.name)
 
 
-async def _render_midi(path: Path, *, live_key: str | None = None) -> Path:
+async def _render_midi(path: Path, *, live_key: str | None = None,
+                       song_args: "list[str] | tuple" = ()) -> Path:
     """Render MIDI file to a temp WAV via FluidSynth and return the path —
     or through midirender, on the synth the file plays on now
-    (``midi_synth_for``: ``_render_midirender``).
+    (``midi_synth_for``: ``_render_midirender``; ``song_args``: the song of
+    an XMIDI file holding several — a game format, never FluidSynth's).
 
     ``live_key``: a live render (``_LiveWav``) — fluidsynth writes its WAV
     as it renders (first audio ~0.2 s in, a 3-minute song in ~1.5 s), and
@@ -6171,7 +6582,8 @@ async def _render_midi(path: Path, *, live_key: str | None = None) -> Path:
     given to FluidSynth as the Standard MIDI file it holds."""
     synth = midi_synth_for(path)
     if synth != "soundfont":
-        return await _render_midirender(Path(path), synth, live_key=live_key)
+        return await _render_midirender(Path(path), synth, live_key=live_key,
+                                        song_args=song_args)
     binary = _find_renderer(settings.fluidsynth_path, "fluidsynth")
     if not binary:
         raise HTTPException(501, "FluidSynth not installed")
@@ -6298,6 +6710,79 @@ _OPENMPT_END_FADE_S = 0.1
 _TRACKER_MAX_EXPECTED_S = 3 * 3600.0
 
 
+async def tracker_render_plan(path: Path, subsong: int = 0,
+                              data: "bytes | None" = None) -> dict:
+    """What ``_render_tracker`` asks openmpt123 for, for tune ``subsong`` of
+    the module at ``path`` (``data``: its bytes, read here when None) — the
+    voice mixer's tracker runs (``api/voices.py``) render from the same plan:
+
+    ``data`` (the bytes), ``args`` (openmpt123's options after
+    ``_TRACKER_RENDER_ARGS``: the Amiga resampler ctls, ``--subsong``,
+    ``--end-time`` / ``--repeat``), ``cut_kw`` (the capture's
+    ``stop_after_s`` / ``fade_s``), ``expected_s`` (the render's length, 0
+    unknown), ``vu_repeat`` / ``vu_total`` (the VU pass of a looped render)
+    and ``end_at`` (where a song-end loop first repeats, or None)."""
+    if data is None:
+        try:
+            data = await _pb_at(path, path.read_bytes)
+        except OSError:
+            data = b""
+    plan = None
+    if data:
+        from soniqboom.core import openmpt_vu
+        plan = await asyncio.to_thread(openmpt_vu.plan, data, subsong)
+    play_s, end_at, n_subsongs = plan if plan else (0.0, None, 0)
+    # A loop count / fade set (``render_options.tracker_ending``): the song's
+    # passes are planned in-process (its restart position as a time).
+    n_loops, fade_s = _render_options.tracker_ending()
+    loop_plan = None
+    if n_loops and end_at is None and data:
+        from soniqboom.core import openmpt_vu
+        loop_plan = await asyncio.to_thread(openmpt_vu.loop_plan, data, subsong)
+
+    # (the Amiga resampler setting — ``render_options.openmpt_ctl_args`` —
+    # changes only the modules libopenmpt treats as Amiga ones)
+    args = list(_render_options.openmpt_ctl_args())
+    if subsong > 0 or n_subsongs > 1:
+        # Each subsong of a module with several is a tune of its own — tune 0
+        # its first (openmpt123 without ``--subsong`` plays them all in turn).
+        args.extend(["--subsong", str(subsong)])
+    cut_kw: dict = {}
+    expected_s = play_s + _OPENMPT_END_FADE_S if play_s > 0 else 0.0
+    vu_repeat, vu_total = 0, 0.0
+    if end_at is not None:
+        # Ended as libopenmpt ends a song that jumps back: the music up to
+        # the loop point, then its 100 ms fade over what follows (or the fade
+        # set).  openmpt123 is stopped a little after that (``--end-time``) —
+        # the capture stops it at the fade's end anyway.
+        end_fade = fade_s if n_loops else _OPENMPT_END_FADE_S
+        stop = end_at + end_fade
+        args.extend(["--end-time", f"{stop + 0.5:.3f}"])
+        cut_kw = {"stop_after_s": stop, "fade_s": end_fade}
+        expected_s = stop
+    elif loop_plan is not None:
+        # ``n_loops`` passes, then the fade over the start of the next one
+        # (``--repeat n_loops`` plays that pass; the capture cuts it).
+        once, restart = loop_plan
+        stop = once + (n_loops - 1) * (once - restart) + fade_s
+        if 0 < stop <= _TRACKER_MAX_EXPECTED_S:
+            args.extend(["--repeat", str(n_loops)])
+            cut_kw = {"stop_after_s": stop, "fade_s": fade_s}
+            expected_s = stop
+            vu_repeat, vu_total = n_loops, stop
+    # The length is exact: libopenmpt's own computed length, and the capture
+    # is cut there (``stop_after_s`` — the render lands within milliseconds of
+    # it; ``_LiveWav.finish`` pads a few ms short).  So every client may play
+    # the growing file, not only the web player: a Subsonic / DLNA ``raw``
+    # first play starts on the render's first audio instead of its end — which
+    # matters since the Amiga resampler (2.3.0) renders about 12× slower than
+    # libopenmpt's own interpolation (a 96 s module: 1.25 s instead of 0.1 s).
+    if expected_s > 0 and not cut_kw:
+        cut_kw = {"stop_after_s": expected_s, "fade_s": 0.0}
+    return {"data": data, "args": args, "cut_kw": cut_kw, "expected_s": expected_s,
+            "vu_repeat": vu_repeat, "vu_total": vu_total, "end_at": end_at}
+
+
 async def _render_tracker(path: Path, subsong: int = 0, *,
                           live_key: "str | None" = None) -> Path:
     """Render tracker module to a temp WAV via openmpt123 and return the path.
@@ -6356,72 +6841,21 @@ async def _render_tracker(path: Path, subsong: int = 0, *,
 
     # The module's bytes, read ONCE (a flaky network share / ZIP virtual
     # path), for the length plan and the VU pass — both in-process libopenmpt.
-    try:
-        data = await _pb_at(path, path.read_bytes)
-    except OSError:
-        data = b""
-    plan = None
-    if data:
-        from soniqboom.core import openmpt_vu
-        plan = await asyncio.to_thread(openmpt_vu.plan, data, subsong)
-    play_s, end_at, n_subsongs = plan if plan else (0.0, None, 0)
-    # A loop count / fade set (``render_options.tracker_ending``): the song's
-    # passes are planned in-process (its restart position as a time).
-    n_loops, fade_s = _render_options.tracker_ending()
-    loop_plan = None
-    if n_loops and end_at is None and data:
-        from soniqboom.core import openmpt_vu
-        loop_plan = await asyncio.to_thread(openmpt_vu.loop_plan, data, subsong)
+    plan = await tracker_render_plan(path, subsong)
+    data, cut_kw, expected_s = plan["data"], plan["cut_kw"], plan["expected_s"]
+    vu_repeat, vu_total = plan["vu_repeat"], plan["vu_total"]
+    if plan["end_at"] is not None:
+        log.info("Tracker %s ends in a loop repeated note for note — rendered to "
+                 "%.3f s, where the loop first repeats", path.name, plan["end_at"])
 
     tmp_wav = tempfile.NamedTemporaryFile(dir=_rtmp(), suffix=".wav", delete=False)
     tmp_wav.close()
     tmp = Path(tmp_wav.name)
     vu_tmp = tmp.with_suffix(".vu")
 
-    # (the Amiga resampler setting — ``render_options.openmpt_ctl_args`` —
-    # changes only the modules libopenmpt treats as Amiga ones)
-    cmd = [binary, "--batch", "--quiet", "--force", *_TRACKER_RENDER_ARGS,
-           *_render_options.openmpt_ctl_args()]
-    if subsong > 0 or n_subsongs > 1:
-        # Each subsong of a module with several is a tune of its own — tune 0
-        # its first (openmpt123 without ``--subsong`` plays them all in turn).
-        cmd.extend(["--subsong", str(subsong)])
-    cut_kw: dict = {}
-    expected_s = play_s + _OPENMPT_END_FADE_S if play_s > 0 else 0.0
-    vu_repeat, vu_total = 0, 0.0
-    if end_at is not None:
-        # Ended as libopenmpt ends a song that jumps back: the music up to
-        # the loop point, then its 100 ms fade over what follows (or the fade
-        # set).  openmpt123 is stopped a little after that (``--end-time``) —
-        # the capture stops it at the fade's end anyway.
-        end_fade = fade_s if n_loops else _OPENMPT_END_FADE_S
-        stop = end_at + end_fade
-        cmd.extend(["--end-time", f"{stop + 0.5:.3f}"])
-        cut_kw = {"stop_after_s": stop, "fade_s": end_fade}
-        expected_s = stop
-        log.info("Tracker %s ends in a loop repeated note for note — rendered to "
-                 "%.3f s, where the loop first repeats", path.name, end_at)
-    elif loop_plan is not None:
-        # ``n_loops`` passes, then the fade over the start of the next one
-        # (``--repeat n_loops`` plays that pass; the capture cuts it).
-        once, restart = loop_plan
-        stop = once + (n_loops - 1) * (once - restart) + fade_s
-        if 0 < stop <= _TRACKER_MAX_EXPECTED_S:
-            cmd.extend(["--repeat", str(n_loops)])
-            cut_kw = {"stop_after_s": stop, "fade_s": fade_s}
-            expected_s = stop
-            vu_repeat, vu_total = n_loops, stop
-    cmd.extend(["-o", str(tmp), "--", str(path)])
-    # The length is exact: libopenmpt's own computed length, and the capture
-    # is cut there (``stop_after_s`` — the render lands within milliseconds of
-    # it; ``_LiveWav.finish`` pads a few ms short).  So every client may play
-    # the growing file, not only the web player: a Subsonic / DLNA ``raw``
-    # first play starts on the render's first audio instead of its end — which
-    # matters since the Amiga resampler (2.3.0) renders about 12× slower than
-    # libopenmpt's own interpolation (a 96 s module: 1.25 s instead of 0.1 s).
+    cmd = [binary, "--batch", "--quiet", "--force", *_TRACKER_RENDER_ARGS, *plan["args"],
+           "-o", str(tmp), "--", str(path)]
     exact = expected_s > 0
-    if exact and not cut_kw:
-        cut_kw = {"stop_after_s": expected_s, "fade_s": 0.0}
 
     # Kick off the VU extraction concurrently — it runs against the
     # source module bytes via libopenmpt directly and doesn't share I/O
@@ -6698,6 +7132,7 @@ async def _extract_vu_sidecar(
 # player set and libopenmpt can't load it either, so it has its own renderer
 # below (bundled HivelyTracker replay → hvl2wav).
 from soniqboom.core import rip_repairs as _rip_repairs
+from soniqboom.core import soundmon1 as _soundmon1
 from soniqboom.core import uade_formats as _uade_formats
 from soniqboom.core import xpk as _xpk
 
@@ -7530,12 +7965,17 @@ async def _render_uade(path: Path, *args, **kwargs) -> Path:
     (``_ahx_play_seconds``), not at uade's subsong timeout (GitHub #38); a
     Delta Music 2 module where all four voices have started over
     (``dm2_length.song_seconds``; uade plays it with ``-n``,
-    ``uade_formats.player_args``).  A Musicline Editor tune uade renders only
+    ``uade_formats.player_args``).  A SoundMon 1.0 module, which uade's
+    SoundMon players refuse, is rendered by soundmonrender
+    (``_render_soundmon1``).  A Musicline Editor tune uade renders only
     as silence is rendered by mlrender (``_musicline_route``); when its probe
     couldn't decide (``_musicline_after_uade``), a uade render that fails or
     comes out silent is rendered by mlrender instead."""
     async with _xpk_unpacked(path) as src:
         subsong = args[0] if args else kwargs.get("subsong", 0)
+        if await _pb(_soundmon1_route, src):
+            return await _render_soundmon1(src, int(subsong or 0),
+                                           live_key=kwargs.get("live_key"))
         ml_base = int(kwargs.get("subsong_base", 0) or 0)
         ml, ml_plays = await _musicline_route(src, int(subsong or 0), ml_base)
         if ml:
@@ -7603,6 +8043,45 @@ async def _musicline_after_uade(src: Path, index: int, base: int, uade_render) -
         else:
             _musicline.note_mlrender_made(sha, index, base)
     return out
+
+
+def _soundmon1_route(src: Path) -> bool:
+    """Is ``src`` (a module as uade gets it, ``_xpk_unpacked``; a packed one
+    is unpacked to look) a SoundMon 1.0 module under a SoundMon name —
+    soundmonrender's, not uade's (``core/soundmon1.py``)?  Blocking (reads
+    30 bytes)."""
+    return _soundmon1.is_soundmon_name(src.name) and _soundmon1.file_is_module(src)
+
+
+async def _render_soundmon1(src: Path, subsong: int = 0, *,
+                            live_key: "str | None" = None) -> Path:
+    """Render tune ``subsong`` (0-based) of the SoundMon 1.0 module ``src``
+    with ``soundmonrender`` (soniqboom/native/soundmonrender) to a temp WAV,
+    44.1 kHz stereo: to its end, cut at ``soundmon1.MAX_S`` with a fade
+    (``soundmon1.render_args``; ``soundmon1.info`` measures it first, so a
+    live render declares its exact length).  A module soundmonrender can't
+    load is a 422 refusal under its name, a tune the module hasn't a 404; no
+    soundmonrender a 501.  The render names soundmonrender as its renderer
+    (``unplayable.renderer_ran``): one stored and audible proves it, not
+    uade123."""
+    binary = _renderer_or_501(_soundmon1.SETTING, _soundmon1.RENDERER, "SoundMon 1.0 modules")
+    secs = _md_exts._info_seconds(await _pb(_soundmon1.info, src, binary, subsong))
+    if secs <= 0 and subsong > 0 and _md_exts._info_seconds(
+            await _pb(_soundmon1.info, src, binary, 0)) > 0:
+        # (the request, never the file: a tune the module hasn't)
+        raise HTTPException(404, f"This SoundMon module has no tune {subsong + 1}.")
+    if secs <= 0:
+        raise _unplayable.RenderRefusal(
+            422, "soundmonrender can't play this SoundMon 1.0 module.",
+            renderer=_soundmon1.RENDERER, why="can't load this module", diagnosed=False)
+    frames = int(round(secs * 44100))
+    tmp_wav = tempfile.NamedTemporaryFile(dir=_rtmp(), suffix=".wav", delete=False)
+    tmp_wav.close()
+    cmd = [binary, *_soundmon1.render_args(subsong), str(src), tmp_wav.name]
+    _unplayable.renderer_ran(_soundmon1.RENDERER, "uade")
+    return await _tail_render(cmd, Path(tmp_wav.name), live_key, kind=_soundmon1.FORMAT,
+                              timeout=_soundmon1.MAX_S + 120,
+                              expected_seconds=frames / 44100, exact=frames > 0)
 
 
 def _is_ahx(path: Path) -> bool:
@@ -8088,6 +8567,8 @@ def reset_uade_vu_latch() -> None:
 def _note_uade_vu_wanted(key: str, src_path: Path, subsong: int,
                          zip_pin_id: str | None, *, cache_key: str | None = None,
                          base: int = 0) -> None:
+    if _SHARE_PLAYER.get():               # (a share visitor's player has no meter)
+        return
     prev = _UADE_VU_WANTED.get(key)
     served_at = prev[3] if prev is not None else time.monotonic()
     _UADE_VU_WANTED[key] = (Path(src_path), int(subsong), zip_pin_id, served_at,
@@ -8251,7 +8732,8 @@ async def _serve_uade(request: Request, track_id: str, track, path: Path,
                                        expected_seconds=expected, subsong_base=base),
         cache_kw={"variant": uade_cache_variant(subsong, base)},
         web_session=web_session, background=background, xf=xf,
-        rendered=lambda: _uade_rendered_by(track_id, path, subsong, base),
+        rendered=lambda: (_soundmon1.RENDERER if _tfield(track, "format") == _soundmon1.FORMAT
+                          else _uade_rendered_by(track_id, path, subsong, base)),
         after_render=_after)
 
 
@@ -8637,9 +9119,13 @@ async def _uade_vu_dump(
 ) -> "object | tuple[Path, float] | bool | None":
     """``_uade_vu_dump_file`` on ``path`` — unpacked first when XPK-packed
     (``_xpk_unpacked``); None (no meters for this tune) when it can't be, or
-    when mlrender renders the tune (``_musicline_route``)."""
+    when mlrender renders the tune (``_musicline_route``).  A SoundMon 1.0
+    module's are soundmonrender's (``soundmon1.vu_result``: no uade run)."""
     try:
         async with _xpk_unpacked(path) as src:
+            if await _pb(_soundmon1_route, src):
+                # (soundmonrender renders it: its levels, ``soundmon1.vu_result``)
+                return await _pb(_soundmon1.vu_result, src, subsong)
             if (await _musicline_route(src, subsong, base))[0]:
                 return None               # rendered by mlrender: no uade voices
             return await _uade_vu_dump_file(binary, src, subsong, wav_path, base=base)
@@ -9966,7 +10452,8 @@ def renderer_key_for(track: "dict | None") -> "str | None":
     except Exception:                                   # noqa: BLE001
         return None
     if uade_named:
-        return "uade123"
+        return (_soundmon1.RENDERER if track.get("format") == _soundmon1.FORMAT
+                else "uade123")
     if ext == ".minidsf":
         return _dsf.RENDERER if _dsf.binary() else "zxtune123"
     if _own_engine(ext) and ext in _PSF_STREAM_EXTS:
@@ -10449,13 +10936,16 @@ def _webkit_real_range(first: int, last: int, total: int) -> "tuple[int, int] | 
     return None if lo is None else (lo, hi)
 
 
+
 def _webkit_pad_wanted(request: Request) -> bool:
-    """A GET of the web player (session cookie, no Subsonic auth) in WebKit."""
+    """A GET of the web player (session cookie, no Subsonic auth) or of a
+    share page's player in WebKit."""
     try:
         q = request.query_params
         return (request.method == "GET" and _is_webkit(request)
-                and bool(request.cookies.get("sb_session"))
-                and not (q.get("u") or q.get("s") or q.get("t")))
+                and (_SHARE_PLAYER.get()
+                     or (bool(request.cookies.get("sb_session"))
+                         and not (q.get("u") or q.get("s") or q.get("t")))))
     except Exception:                                   # noqa: BLE001 — a stand-in request
         return False
 
@@ -10624,12 +11114,16 @@ def _webkit_aligned(handler):
             if not _cast_internal_bypass_ctx.get():
                 await _require_stream_auth(request, kwargs.get("sb_session"),
                                            None, None, None, None)
+            if _hidden_from_account(str(kwargs.get("track_id") or "")):
+                raise _track_missing(str(kwargs.get("track_id") or ""))
             return Response(status_code=416, headers={"Content-Range": f"bytes */{padded}"})
         real = _webkit_real_range(first, last, total)
         if real is None:                                # the added chunks alone
             if not _cast_internal_bypass_ctx.get():
                 await _require_stream_auth(request, kwargs.get("sb_session"),
                                            None, None, None, None)
+            if _hidden_from_account(str(kwargs.get("track_id") or "")):
+                raise _track_missing(str(kwargs.get("track_id") or ""))
             m = _WebKitWavMap(total, first, last, total)
             body = m.finish()
             return Response(content=body, status_code=206, media_type="audio/wav", headers={
@@ -11056,8 +11550,11 @@ async def clear_zip_extract_cache() -> dict:
     return out
 
 
+@_access.library_wide
 async def reap_orphan_zip_extracts() -> int:
-    """Drop any on-disk extract whose track_id is no longer in the store.
+    """Drop any on-disk extract whose track_id is no longer in the store
+    (the whole library's: library-wide, core/access.py — a track one account
+    can't see is not an orphan).
 
     Run at startup so a long-uptime install doesn't accumulate extracts
     of files that have been deleted from the library.  Returns the count
@@ -13928,6 +14425,8 @@ async def render_status(
     Same sign-in as the stream itself.
     """
     await _require_stream_auth(request, sb_session, u, p, s, t)
+    if _hidden_from_account(track_id):           # (library access)
+        raise _track_missing(track_id)
     from soniqboom.core.conversion_cache import (
         is_cache_ready, _cache_key, find_shorter_sid_entry, sid_warm_eligible,
         key_matches,
@@ -13975,6 +14474,11 @@ async def render_status(
         # (a multi-chip tune renders in stereo; the browser's WASM core can't)
         "warm_eligible": sid_warm_eligible() and not (track is not None and sid_stereo(track)),
         "track_id": track_id,
+        # The SID fidelity chip model (sidplayfp -mo / -mn [f], _sid_render_cmd):
+        # the Track Info Piano tab plays the tune in the browser's engine on
+        # the same chips, so its registers are the heard render's.
+        "sid_model": (settings.sid_model or "auto").lower(),
+        "sid_model_force": bool(settings.sid_model_force),
     }
     if state == "failed":
         from soniqboom.core.conversion_cache import recent_failure
@@ -14094,6 +14598,8 @@ async def transcode_status(
     ~3 s (Hofman 2009; Card 1983).  Same sign-in as the stream itself.
     """
     await _require_stream_auth(request, sb_session, u, p, s, t)
+    if _hidden_from_account(track_id):           # (library access)
+        raise _track_missing(track_id)
     _prune_transcode_progress()
     entry = _TRANSCODE_PROGRESS.get(track_id)
     if entry is None:
@@ -14496,11 +15002,14 @@ async def _do_prewarm_render(
             # a click while one is still running attaches and plays the
             # growing file.
             _sfp = await midi_variant_async(file_path)
-            _key = _ck(track_id, "midi", 0, _sfp)
+            # (tune ``subsong`` of an XMIDI file holding several, as stream_track)
+            track, _mt, _tuned, _song = await midi_tune_plan(track_id, track, file_path, ext,
+                                                             subsong)
+            _key = midi_cache_key(track_id, track, _mt, _sfp)
             await get_or_render(
-                track_id=track_id, format_type="midi", subsong=0,
-                soundfont_path=_sfp,
-                render_fn=lambda: _render_midi(file_path, live_key=_key),
+                track_id=track_id, format_type="midi", subsong=_mt,
+                soundfont_path=_sfp, tuned=_tuned,
+                render_fn=lambda: _render_midi(file_path, live_key=_key, song_args=_song),
             )
         elif ext in _HVL_EXTS:
             await get_or_render(
@@ -14525,6 +15034,7 @@ async def _do_prewarm_render(
         elif ext in _GME_EXTS_STREAM:
             _var = _gme_variant(ext)
             _key = _ck(track_id, "gme", subsong=subsong, variant=_var)
+            await _gme_rendered_by(track_id, file_path, ext)
             _exp = (0.0 if ext == ".gym" else _stored_render_seconds(
                 track, subsong, track_id, placeholder=float(settings.sid_default_duration)))
             await get_or_render(
@@ -14751,6 +15261,8 @@ async def prewarm(
     plays as it is too.
     """
     await _require_stream_auth(request, sb_session, u, p, s, t)
+    if _hidden_from_account(track_id, file_path):  # (library access)
+        raise _track_missing(track_id)
     track_id = _library_twin(track_id) or track_id     # a collection tune that is a library file
     track = await get_track(track_id)
     if not track:
@@ -15027,7 +15539,7 @@ async def probe_durations(
     ids = payload.get("track_ids") if isinstance(payload, dict) else None
     if not isinstance(ids, list):
         return {}
-    ids = [str(x) for x in ids][:200]          # cap the batch
+    ids = _access.filter_ids([str(x) for x in ids][:200])   # cap the batch
     # Share the single low-priority background gate with web prewarm so probes
     # + prewarms in AGGREGATE never occupy the render slot reserved for a live
     # play (``_bg_render_sem`` = _RENDER_SLOTS-1; foreground never acquires it).
@@ -15082,6 +15594,13 @@ async def _ingest_on_demand(track_id: str, file_path: str):
     expected_id = str(_uuid.uuid5(_uuid.NAMESPACE_URL, file_path))
     if expected_id != track_id:
         log.warning("On-demand ingest: path hash mismatch for %s", track_id)
+        return None
+    # Only a plain path (no ``.`` / ``..`` / empty segment): its row is filed
+    # under the root its text names — ``<root A>/../<root B>/x`` would put a
+    # second row of B's file under A, shown to the accounts that see only A
+    # (library access, core/access.py).
+    if not _access.is_plain(file_path):
+        log.warning("On-demand ingest rejected — %s is not a plain path", track_id)
         return None
 
     # Containment check: resolve any symlinks, then ensure the resulting
@@ -15151,15 +15670,20 @@ async def _ingest_on_demand(track_id: str, file_path: str):
         parent = str(Path(file_path).parent)
     dir_h = path_hash(parent)
 
-    # Find matching scan root (if any registered scan dir contains this path)
+    # The owning scan root: the innermost registered root holding the file
+    # (an archive member: its archive), component-wise — the scanner's rule
+    # (``scanner._innermost_root``; ``list_scan_dirs`` already leaves out the
+    # roots being removed, which own nothing).  A bare prefix test gave
+    # ``/Music2/x`` to ``/Music`` and a nested file to an outer root listed
+    # first: that root's next scan then pruned the row as an orphan.
     root_h = ""
     try:
-        scan_dirs = await list_scan_dirs()
-        for sd in scan_dirs:
-            sd_path = sd.get("path", "")
-            if file_path.startswith(sd_path):
-                root_h = path_hash(sd_path)
-                break
+        from soniqboom.core.scanner import _innermost_root
+        owner = _innermost_root(outer_path,
+                                [str(r.get("path") or "") for r in local_roots
+                                 if r.get("path")])
+        if owner is not None:
+            root_h = path_hash(owner)
     except Exception:
         pass
 
@@ -15246,6 +15770,7 @@ async def _require_stream_auth(
     if sb_session:
         user = store.lookup_session(sb_session)
         if user and user.enabled:
+            _access.bind_user(user)     # (what the account sees — core/access.py)
             return
     _is_locked = getattr(store, "is_locked", None)
     if u:
@@ -15274,19 +15799,47 @@ async def _require_stream_auth(
         # Only a miss on both pays the scrypt check (~60 ms, and the
         # last-login bookkeeping) — off the loop, behind /rest's gate.
         import hmac as _hmac
+        from soniqboom.core import sso as _sso
         cand = store.get_by_username(u) if hasattr(store, "get_by_username") else None
+        if _sso.account_password_refused(cand):
+            # "Password sign-in for administrators only" (as /rest): only a
+            # generated app password; the account password is never checked,
+            # and the refusal takes a wrong password's scrypt time.
+            locked = bool(_is_locked and (_is_locked(u) or _is_locked(u, "p")))
+            if (cand.enabled and not locked
+                    and _sso.is_app_password(store, cand)
+                    and _hmac.compare_digest(plain.encode("utf-8"),
+                                             cand.subsonic_password.encode("utf-8"))):
+                _note_signed_in(store, u)
+                _access.bind_user(cand)
+                return
+            note = getattr(store, "note_failed_attempt", None)
+            if note is not None and not locked:     # (no counting while locked)
+                note(u, "p")
+            from soniqboom.api.subsonic import _scrypt_burn
+            from soniqboom.core.users import _REQUEST_CLIENT
+            await _scrypt_burn(_REQUEST_CLIENT.get(), plain)
+            raise HTTPException(401, "Sign in to stream tracks. " + _sso.STREAM_PASSWORD_HINT)
         if cand and cand.enabled and not (
                 _is_locked and (_is_locked(u) or _is_locked(u, "p"))):
             if (cand.subsonic_password
                     and _hmac.compare_digest(plain.encode("utf-8"),
                                              cand.subsonic_password.encode("utf-8"))):
                 _note_signed_in(store, u)
+                _access.bind_user(cand)
                 return
             cached = getattr(store, "check_cached_password", None)
             if cached is not None and cached(u, plain) is not None:
                 _note_signed_in(store, u)
+                _access.bind_user(cand)
                 return
-        if await _stream_scrypt_check(store, u, plain):
+        signed = await _stream_scrypt_check(store, u, plain)
+        if signed:
+            # (the account the check signed in — fails closed to "nothing"
+            # when it can't be told)
+            who = signed if hasattr(signed, "role") else store.get_by_username(u)
+            _access.bind(_access.for_user(who) if who is not None
+                         else _access.LibraryAccess((), ()))
             return
     if u and s is not None and t is not None:
         # Subsonic token mode.  The token is md5(subsonic_password + salt);
@@ -15301,19 +15854,28 @@ async def _require_stream_auth(
             raise HTTPException(401, "Sign in to stream tracks.")
         import hashlib as _hashlib
         import hmac as _hmac
+        from soniqboom.core import sso as _sso
         cand = store.get_by_username(u) if hasattr(store, "get_by_username") else None
-        if cand and cand.subsonic_password:
+        # (a secret that is the login password's copy is the account
+        # password — refused under "Password sign-in for administrators only")
+        if cand and cand.subsonic_password and not (
+                _sso.account_password_refused(cand) and not _sso.is_app_password(store, cand)):
             expected = _hashlib.md5(
                 (cand.subsonic_password + s).encode("utf-8")
             ).hexdigest()
             if _hmac.compare_digest(expected.lower(), t.lower()):
                 if cand.enabled:
                     _note_signed_in(store, u)
+                    _access.bind_user(cand)
                     return
                 raise HTTPException(401, "Sign in to stream tracks.")
         note = getattr(store, "note_failed_attempt", None)
         if note is not None:
             note(u, "token")
+    from soniqboom.core import sso as _sso
+    if u and _sso.password_hidden():
+        # (the same text for every account name: it tells nothing about one)
+        raise HTTPException(401, "Sign in to stream tracks. " + _sso.STREAM_PASSWORD_HINT)
     raise HTTPException(401, "Sign in to stream tracks.")
 
 
@@ -16043,7 +16605,12 @@ def catalogue_read_for_list(ids, owner: str) -> int:
     return len(picked)
 
 
+@_access.library_wide
 async def _list_read_worker() -> None:
+    # One worker for every listener's queue (the newest request's ids win),
+    # each id filtered by its requester's access before it was queued: it
+    # runs unrestricted (core/access.py) — a worker a restricted account's
+    # request started would otherwise skip the ids other listeners queue.
     from soniqboom.core import catalogue, modland_catalog
     from soniqboom.core.filesource import get_source as _get_source
     while _list_read_queue:
@@ -16132,12 +16699,32 @@ def _track_missing(track_id: str) -> HTTPException:
     playable (it left the library), else 404."""
     try:
         from soniqboom.core import online_catalog
-        why = online_catalog.gone_reason(track_id)
+        why = online_catalog.gone_reason(track_id, _access.current())
     except Exception:                                   # noqa: BLE001
         why = None
     if why:
         return HTTPException(410, why)
     return HTTPException(404, "Track not found")
+
+
+def _hidden_from_account(track_id: str, file_path: "str | None" = None) -> bool:
+    """The signed-in account doesn't see ``track_id`` (library access,
+    core/access.py): its stream endpoints answer as for an id the library
+    doesn't hold (``_track_missing``) — and so, for that account, do ids
+    the library doesn't hold at all, so the two can't be told apart.  An id
+    not in the library yet with a ``path`` the account sees (on-demand
+    ingestion from the folder tree) is let through to ``_ingest_on_demand``."""
+    acc = _access.current()
+    if acc is None or acc.allows_id(track_id):
+        return False
+    if file_path:
+        from soniqboom.core.store import get_store
+        # (only a plain path: ``<granted root>/../<other root>/x`` names a
+        # file the account doesn't see — core/access.is_plain)
+        if (get_store()._tracks.get(track_id) is None and _access.is_plain(file_path)
+                and acc.allows_path(file_path)):
+            return False
+    return True
 
 
 async def _catalogue_expand(track_id: str, path_str: str, lane: str) -> str | None:
@@ -16290,9 +16877,10 @@ _conversion_cache_mod.pack_prepare_hook = render_peak
 
 
 def _gain_args(args: "list[str]", gain: float) -> "list[str]":
-    """ffmpeg output ``args`` with ``gain`` (< 1) applied first in the filter
-    chain (merged into an ``-af`` already there)."""
-    if not gain < 1.0:
+    """ffmpeg output ``args`` with ``gain`` applied first in the filter
+    chain (merged into an ``-af`` already there): a render's ``render_gain``
+    (< 1), or a Logic export's ``export_daw.lift`` (a power of two > 1)."""
+    if gain == 1.0:
         return args
     vol = f"volume={gain:.6f}"
     out = list(args)
@@ -17868,9 +18456,12 @@ async def _endless_family(ext: str, uade_named: bool, path: Path) -> "str | None
     """The engine that can play this tune endlessly (``core/endless``):
     "tracker" (openmpt123 — not an old MED / early DSIK module, which other
     engines play), "gme" (libgme — not a KSS kssrender plays, a GYM, or a VGM
-    for chips libgme lacks), "uade"; None for every other tune (SID included
-    — see ``core/endless``)."""
+    for chips libgme lacks), "uade" (not a SoundMon 1.0 module: uade refuses
+    one, soundmonrender renders it to its end); None for every other tune
+    (SID included — see ``core/endless``)."""
     from soniqboom.core import gme_render
+    if uade_named and await _pb_at(path, _soundmon1_route, Path(path)):
+        return None
     if uade_named or (ext in _UADE_EXTS and ext != ".hvl"):
         return "uade" if _find_renderer(settings.uade123_path, "uade123") else None
     if ext in _TRACKER_EXTS:
@@ -17912,6 +18503,8 @@ async def stream_endless(
     (``_endless_family``) — the player then plays it as usual."""
     from soniqboom.core import endless as _endless
     await _require_stream_auth(request, sb_session, u, p, s, t)
+    if _hidden_from_account(track_id):           # (library access)
+        raise _track_missing(track_id)
     track_id = _library_twin(track_id) or track_id
     track = await get_track(track_id)
     if not track:
@@ -17971,7 +18564,9 @@ async def stream_endless(
                     skip_wav_header=False)
             elif family == "gme":
                 data = await _pb_at(path, path.read_bytes)
-                pcm = _endless.gme_pcm(data, index, start_s)
+                # (the song slot a cached play renders — a HES / KSS tune's
+                # ``tune_slots`` entry: the tune index stays the wire's)
+                pcm = _endless.gme_pcm(data, gme_slot(track, index), start_s)
             else:
                 binary = _find_renderer(settings.uade123_path, "uade123")
                 base = await _uade_resolve_base(track_id, track, path, index)
@@ -18067,6 +18662,8 @@ async def stream_track(
     # set the same flag after authenticating the caller themselves.
     if not _cast_internal_bypass_ctx.get():
         await _require_stream_auth(request, sb_session, u, p, s, t)
+    if _hidden_from_account(track_id, file_path):  # (library access)
+        raise _track_missing(track_id)
     # An online collection's tune that is a library file plays that file — and
     # is that file for the bookkeeping below (its renders are the file's).
     track_id = _library_twin(track_id) or track_id
@@ -18218,8 +18815,9 @@ async def stream_track(
                 xf.width = 100                    # (mono: nothing to widen)
             full_key = _cache_key(track_id, "sid", subsong, duration=target_dur, variant=_sv)
             from soniqboom.api import voices as _voices      # (the voice mixer's source)
-            _voices.note_voice_source("sid", track_id, subsong, full_key, path,
-                                      _zip_track_id_for_unpin, duration=target_dur)
+            if not _SHARE_PLAYER.get():     # (a share visitor's play is no mixer source)
+                _voices.note_voice_source("sid", track_id, subsong, full_key, path,
+                                          _zip_track_id_for_unpin, duration=target_dur)
 
             # 1) Exact cache hit (correct duration) — cached packed: answered
             # from its decode while it is written.
@@ -18355,17 +18953,21 @@ async def stream_track(
             # (the synth it plays on now — the SoundFont, OPL3, OPN2 or MT-32 —
             # is the key's variant: ``midi_variant``)
             _sfp = await midi_variant_async(path)
-            _key = _ck(track_id, "midi", 0, _sfp)
+            # (an XMIDI file holding several songs: tune ``subsong`` — its songs
+            # read first for a record scanned before they were listed)
+            track, _mt, _tuned, _song = await midi_tune_plan(track_id, track, path, ext, subsong)
+            _key = midi_cache_key(track_id, track, _mt, _sfp)
             # Played while fluidsynth / midirender renders it (length unknown
             # until the end).  A song scanned with no length (a game MIDI file
             # before midirender was installed) stores its render's.
 
             async def _midi_after(cached_path):
-                await _backfill_rendered_duration(track_id, track, cached_path, 0.0, subsong=0)
+                await _backfill_rendered_duration(track_id, track, cached_path, 0.0, subsong=_mt)
             return await _serve_live(
-                request, track_id=track_id, format_type="midi", subsong=0, key=_key,
-                render_fn=lambda: _render_midi(path, live_key=_key),
-                cache_kw={"soundfont_path": _sfp}, web_session=_web_session,
+                request, track_id=track_id, format_type="midi", subsong=_mt, key=_key,
+                render_fn=lambda: _render_midi(path, live_key=_key, song_args=_song),
+                cache_kw={"soundfont_path": _sfp, "tuned": _tuned},
+                web_session=_web_session,
                 background=_bg, xf=xf, rendered=midi_renderer_name(path),
                 after_render=_midi_after)
         # UADE / HVL go BEFORE the tracker branch — .ahx and .hvl appear in
@@ -18479,8 +19081,9 @@ async def stream_track(
             _fmt = "imf" if ext == ".imf" else "adlib"
             _key = _ck(track_id, _fmt, subsong=subsong)
             from soniqboom.api import voices as _voices      # (per-voice meters, on ask)
-            _voices.note_chip_vu_wanted(_fmt, track_id, subsong, _key, path,
-                                        _zip_track_id_for_unpin)
+            if not _SHARE_PLAYER.get():
+                _voices.note_chip_vu_wanted(_fmt, track_id, subsong, _key, path,
+                                            _zip_track_id_for_unpin)
             _exp = _stored_render_seconds(track, subsong, track_id,
                                           placeholder=_ADLIB_PLACEHOLDER_S)
             _rfn = _render_imf if ext == ".imf" else _render_adlib
@@ -18503,6 +19106,9 @@ async def stream_track(
                 after_render=_after)
         if ext in _TRACKER_EXTS:
             _key = _ck(track_id, "tracker", subsong=subsong)
+            from soniqboom.api import voices as _voices      # (the voice mixer's source)
+            _voices.note_voice_source("tracker", track_id, subsong, _key, path,
+                                      _zip_track_id_for_unpin)
 
             async def _after(cached_path):
                 # The render is the authority on the length: the scan's
@@ -18530,9 +19136,11 @@ async def stream_track(
         if ext in _GME_EXTS_STREAM:
             _var = _gme_variant(ext)
             _key = _ck(track_id, "gme", subsong=subsong, variant=_var)
+            _gme_who = await _gme_rendered_by(track_id, path, ext)
             from soniqboom.api import voices as _voices      # (per-voice meters, on ask)
-            _voices.note_chip_vu_wanted("gme", track_id, subsong, _key, path,
-                                        _zip_track_id_for_unpin)
+            if not _SHARE_PLAYER.get():
+                _voices.note_chip_vu_wanted("gme", track_id, subsong, _key, path,
+                                            _zip_track_id_for_unpin)
             # A GYM's stored length is its frame count, not the render's.
             _exp = (0.0 if ext == ".gym" else _stored_render_seconds(
                 track, subsong, track_id, placeholder=float(settings.sid_default_duration)))
@@ -18555,7 +19163,7 @@ async def stream_track(
                                               live_key=_key, expected_seconds=_exp),
                 cache_kw={"variant": _var} if _var else None,
                 web_session=_web_session, background=_bg, xf=xf,
-                rendered=_gme_renderer_name(ext), after_render=_after)
+                rendered=_gme_who, after_render=_after)
 
         # What to serve: the file as is, the in-flight WAV or a transcode
         # (``_serve_plan`` — the next-track prewarm asks the same question).
@@ -18704,6 +19312,8 @@ def _library_twin(track_id: str) -> "str | None":
     from soniqboom.core.store import get_store
     if get_store()._tracks.get(own) is None or availability.offline_kinds([own]):
         return None
+    if not _access.allows_id(own):
+        return None                     # (a twin the account doesn't see: the tune itself)
     return own
 
 
@@ -18742,6 +19352,8 @@ async def stream_track_head(
     streams it with its exact length: the tune's target seconds)."""
     if not _cast_internal_bypass_ctx.get():
         await _require_stream_auth(request, sb_session, u, p, s, t)
+    if _hidden_from_account(track_id):           # (library access)
+        raise _track_missing(track_id)
     track_id = _library_twin(track_id) or track_id     # a collection tune that is a library file
     track = await get_track(track_id)
     if not track:
@@ -18806,7 +19418,8 @@ async def stream_track_head(
                             variant=_sid_key_variant(track)),
                         uade_cache_key_known(track_id, subsong, track)]
             elif ext in _MIDI_EXTS:
-                keys = [_ck(track_id, "midi", 0, await midi_variant_async(path_str))]
+                keys = [midi_cache_key(track_id, track, subsong,
+                                       await midi_variant_async(path_str))]
             elif ext in _PSF_STREAM_EXTS and not uade_named:
                 _tuned = _psf_tuned(ext, track)
                 keys = [_ck(track_id, "psf", subsong if _tuned else 0, variant=v, tuned=_tuned)

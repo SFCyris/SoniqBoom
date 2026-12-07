@@ -160,7 +160,7 @@ def test_api_keys_authenticate_and_tokeninfo(env, users, monkeypatch):
     assert users.lookup_api_key(key2) is None
 
 
-def test_app_password_survives_login_and_password_change(env, users, monkeypatch):
+def test_app_password_survives_a_login_not_a_password_change(env, users, monkeypatch):
     import hashlib
     _real_auth(monkeypatch)
     bob = users.get_by_username("bob")
@@ -170,11 +170,14 @@ def test_app_password_survives_login_and_password_change(env, users, monkeypatch
     assert users.authenticate("bob", "bobpass12")       # a web login …
     env.ok("ping.view", **tok("AppPw12345678"))         # … keeps the app password
     assert env.fail("ping.view", **tok("bobpass12"))["code"] == 40
-    users.set_password(bob.id, "bobNewPass9")           # … and so does a password change
-    env.ok("ping.view", **tok("AppPw12345678"))
-    env.ok("ping.view", u="bob", p="bobNewPass9")       # p= takes the login password …
-    env.ok("ping.view", u="bob", p="AppPw12345678")     # … or the app password
+    env.ok("ping.view", u="bob", p="AppPw12345678")     # p= takes the app password too
+    users.set_password(bob.id, "bobNewPass9")           # a password change revokes it
+    assert users.get_by_username("bob").subsonic_password == ""
+    assert env.fail("ping.view", **tok("AppPw12345678"))["code"] == 40
+    assert env.fail("ping.view", u="bob", p="AppPw12345678")["code"] == 40
+    env.ok("ping.view", u="bob", p="bobNewPass9")       # p= takes the new login password
     assert env.fail("ping.view", u="bob", p="bobpass12")["code"] == 40
+    users.update(bob.id, subsonic_password="AppPw2345678x")
     users.update(bob.id, subsonic_password="")           # removed: token sign-in off
     assert users.authenticate("bob", "bobNewPass9")
     assert users.get_by_username("bob").subsonic_password == ""     # never re-seeded
@@ -208,7 +211,12 @@ def test_api_key_endpoints_under_api_me(users, monkeypatch):
     app.dependency_overrides[users_api.require_user] = lambda: bob
     monkeypatch.setattr(users_api, "get_user_store", lambda: users)
     c = TestClient(app)
-    made = c.post("/api/me/api-keys", json={"name": "DSub"}).json()
+    assert c.post("/api/me/api-keys", json={"name": "DSub"}).status_code == 403
+    assert c.post("/api/me/api-keys", json={"name": "DSub",
+                                            "current_password": "wrong-one-99"}).status_code == 403
+    assert c.get("/api/me/api-keys").json()["keys"] == []
+    made = c.post("/api/me/api-keys", json={"name": "DSub",
+                                            "current_password": "bobpass12"}).json()
     assert made["name"] == "DSub" and len(made["key"]) >= 40
     listed = c.get("/api/me/api-keys").json()["keys"]
     assert [k["id"] for k in listed] == [made["id"]] and "key" not in listed[0]
@@ -216,7 +224,10 @@ def test_api_key_endpoints_under_api_me(users, monkeypatch):
     assert c.delete(f"/api/me/api-keys/{made['id']}").json() == {"ok": True}
     assert c.delete(f"/api/me/api-keys/{made['id']}").status_code == 404
     # The Subsonic app password endpoint: set, then remove (kept as "").
-    assert c.put("/api/me/subsonic-password", json={"password": "Gen3rated99"}).json()[
+    assert c.put("/api/me/subsonic-password",
+                 json={"password": "Gen3rated99"}).status_code == 403
+    assert c.put("/api/me/subsonic-password", json={"password": "Gen3rated99",
+                                                     "current_password": "bobpass12"}).json()[
         "user"]["subsonic_password"] is True
     assert users.get_by_username("bob").subsonic_password == "Gen3rated99"
     assert c.put("/api/me/subsonic-password", json={"password": ""}).json()[

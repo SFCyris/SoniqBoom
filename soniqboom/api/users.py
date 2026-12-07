@@ -448,7 +448,9 @@ def _registration_open(store) -> bool:
     """Self-registration needs an admin to exist (bootstrap is CLI-only) and
     the "Allow self-registration" setting (Settings → Users) to be on."""
     from soniqboom.config import is_self_registration_enabled
-    return store.has_any_admin() and is_self_registration_enabled()
+    from soniqboom.core.sso import password_hidden
+    # (not while non-admins sign in only with the OIDC provider)
+    return store.has_any_admin() and is_self_registration_enabled() and not password_hidden()
 
 
 @router.get("/auth/status")
@@ -492,7 +494,19 @@ def _auth_status_doc(request: Request, cli: bool = False) -> dict:
         "strong_passwords": is_strong_passwords_required(),
         "session_cookie": _SESSION_COOKIE,
         "data_dir":      str(get_data_dir().absolute()) if show_dir else None,
+        # Single sign-on: the "Sign in with …" button, whether the password
+        # form is for administrators only, a refused proxy sign-in (api/sso.py)
+        "sso":           _sso_status(request),
     }
+
+
+def _sso_status(request: Request) -> dict | None:
+    try:
+        from soniqboom.api.sso import status_doc
+        return status_doc(request)
+    except Exception:                                   # noqa: BLE001
+        log.exception("sign-on status")
+        return None
 
 
 # Headers a reverse proxy adds for the client it relays.  A proxy on this host
@@ -502,21 +516,53 @@ _FORWARDING_HEADERS = ("forwarded", "x-forwarded-for", "x-real-ip",
                        "x-forwarded-host", "x-forwarded-proto", "via")
 
 
-def _is_loopback_request(request: Request) -> bool:
-    """True iff *request* came straight from a process on this host: the peer
-    is a loopback address (``127.0.0.0/8``, ``::1``, or v4-mapped
-    ``::ffff:127.x``) and no proxy-forwarding header is present."""
+def _direct_peer_ip(request: Request):
+    """The peer's address (a v4-mapped IPv6 address as IPv4) when no
+    proxy-forwarding header is present, else None (also for a peer that is
+    not an IP address)."""
     if any(h in request.headers for h in _FORWARDING_HEADERS):
-        return False
+        return None
     import ipaddress
     host = request.client.host if request.client else ""
     try:
         ip = ipaddress.ip_address(host.split("%", 1)[0])
     except ValueError:
-        return False
+        return None
     if ip.version == 6 and ip.ipv4_mapped is not None:
         ip = ip.ipv4_mapped
-    return ip.is_loopback
+    return ip
+
+
+def _is_loopback_request(request: Request) -> bool:
+    """True iff *request* came straight from a process on this host: the peer
+    is a loopback address (``127.0.0.0/8``, ``::1``, or v4-mapped
+    ``::ffff:127.x``) and no proxy-forwarding header is present."""
+    ip = _direct_peer_ip(request)
+    return ip is not None and ip.is_loopback
+
+
+_LAN_NETS = None
+
+
+def is_lan_request(request: Request) -> bool:
+    """True iff *request* came straight from the local network: the peer is a
+    loopback, link-local or private-network address (10/8, 172.16/12 — Docker's
+    bridge networks —, 192.168/16, IPv6 fc00::/7) and no proxy-forwarding
+    header is present.  An explicit list: ``ipaddress.is_private`` also counts
+    documentation, benchmark and Teredo ranges.  (A proxy or port forwarder
+    that adds no header — Docker Desktop's, an SSH tunnel — makes its peers
+    look local.)"""
+    global _LAN_NETS
+    ip = _direct_peer_ip(request)
+    if ip is None:
+        return False
+    if ip.is_loopback or ip.is_link_local:
+        return True
+    if _LAN_NETS is None:
+        import ipaddress
+        _LAN_NETS = tuple(ipaddress.ip_network(n) for n in (
+            "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "fc00::/7"))
+    return any(ip in n for n in _LAN_NETS)
 
 
 @router.post("/auth/reload")
@@ -693,11 +739,30 @@ async def login(body: LoginBody, request: Request, response: Response):
             + ("s" if mins != 1 else "") + ".",
             headers={"Retry-After": str(int(remaining) + 1)},
         )
+    from soniqboom.core import sso as _sso
+    hidden = _sso.password_hidden()
+    wrong = "Wrong username or password."
+    if hidden:
+        # One answer for every failure — a right password of a non-admin
+        # included — so it tells nothing about an account or its password.
+        wrong = (f"Wrong username or password. Only administrators sign in with a "
+                 f"password here; everyone else uses Sign in with {_sso.oidc_conf().label}.")
+        cand = store.get_by_username(body.username or "")
+        if _sso.account_password_refused(cand):
+            # (admins keep their password: the way in when the provider is
+            # down.)  Never checked: a wrong password's scrypt time, one
+            # failed try, no sign-in bookkeeping.
+            await _gated_password_check(request, _sso.burn_password_check, body.password)
+            store.note_failed_attempt(body.username, "")
+            raise HTTPException(401, wrong)
     hit = await _gated_password_check(request, store.authenticate_with_hash,
                                       body.username, body.password)
     if not hit:
-        raise HTTPException(401, "Wrong username or password.")
+        raise HTTPException(401, wrong)
     user, verified = hit
+    if user.role != "admin" and _sso.password_hidden():
+        # (demoted or option turned on meanwhile)
+        raise HTTPException(401, wrong)
     # (bound to the hash just verified: a reset that ran meanwhile ends it)
     token, expiry = _issue_session(store, user.id, verified)
     _set_session_cookie(response, request, token)
@@ -785,15 +850,20 @@ async def me(user: User | None = Depends(current_user)):
 
 @router.post("/auth/logout")
 async def logout(
+    request: Request,
     response: Response,
     sb_session: str | None = Cookie(default=None),
 ):
+    """Sign out.  Signed in through a reverse proxy's user header, the answer
+    carries ``redirect`` — the proxy's logout address when one is set (the
+    proxy would sign the browser in again at once otherwise)."""
     if sb_session:
         import asyncio
         # (writes sessions.json before answering — off the event loop)
         await asyncio.to_thread(get_user_store().revoke_session, sb_session)
     _clear_session_cookie(response)
-    return {"ok": True}
+    from soniqboom.api.sso import proxy_logout_url
+    return {"ok": True, "redirect": proxy_logout_url(request)}
 
 
 @router.post("/auth/change-password")
@@ -825,7 +895,7 @@ async def change_password(
         raise HTTPException(400, str(e))
     try:
         await asyncio.to_thread(store.set_password, user.id, body.new_password, sb_session,
-                                expected_hash=verified_hash)
+                                expected_hash=verified_hash, keep_session_shares=True)
     except PasswordChangedMeanwhile:
         raise HTTPException(409, PASSWORD_CHANGED_MEANWHILE)
     except KeyError:                    # deleted meanwhile
@@ -851,35 +921,88 @@ async def update_my_tokens(body: UpdateTokensBody, user: User = Depends(require_
     return {"user": _pub(u)}
 
 
+async def _verify_own_password(request: Request, user: User, password: str) -> str:
+    """Re-check the signed-in user's login password before a credential that
+    outlives the session is made (an API key, an app password): a session
+    cookie alone — taken from an unlocked browser, say — can't mint one.  The
+    password hash it was verified against, else 403 (not 401: the session
+    itself is fine, and a 401 would open the sign-in overlay).  Wrong guesses
+    count toward the sign-in lockout, as at /auth/login.
+
+    An account single sign-on created (``auth_source``) has no password
+    anyone knows: with an empty password, a sign-in at the provider stands in
+    for it — this request came through the trusted proxy naming the user, or
+    its session began with an OIDC sign-in in the last 10 minutes."""
+    if not password and user.auth_source in ("oidc", "proxy"):
+        from soniqboom.api.sso import proxy_signed_in
+        from soniqboom.core.sso import recent_sso_session
+        if proxy_signed_in(request, user) or recent_sso_session(
+                request.cookies.get(_SESSION_COOKIE), user.id):
+            return user.password_hash
+        raise HTTPException(403, "Sign out and sign in with your provider again, then "
+                                 "create it within 10 minutes.")
+    if not password:
+        raise HTTPException(403, "Enter your current password.")
+    store = get_user_store()
+    bind_request_client(request)
+    remaining = store.sign_in_wait(user.username)
+    if remaining > 0:                   # (as /auth/login: too many wrong guesses)
+        mins = max(1, int(remaining // 60))
+        raise HTTPException(
+            429, f"Too many wrong passwords. Try again in about {mins} minute"
+            + ("s" if mins != 1 else "") + ".",
+            headers={"Retry-After": str(int(remaining) + 1)})
+    hit = await _gated_password_check(request, store.authenticate_with_hash, user.username,
+                                      password)
+    if not hit or hit[0].id != user.id:
+        raise HTTPException(403, "Current password is incorrect.")
+    return hit[1]
+
+
 class SubsonicPasswordBody(BaseModel):
     """``password``: a non-empty string sets the Subsonic app password;
     null / empty removes it.  The client picks the value (the web UI
-    generates a long random one and shows it once)."""
+    generates a long random one and shows it once).  Setting one needs
+    ``current_password`` (the login password); removing one does not."""
     password: str | None = Field(default=None, max_length=1024,
                                  description="Plaintext Subsonic app password, or empty to remove")
+    current_password: str = Field(default="", max_length=4096,
+                                  description="The login password — needed to set one")
 
 
 @router.put("/me/subsonic-password")
 async def update_my_subsonic_password(
     body: SubsonicPasswordBody,
+    request: Request,
     user: User = Depends(require_user),
 ):
     """Set or remove the signed-in user's Subsonic app password — the
     secret Subsonic token-mode sign-in (``t = md5(password + salt)``) is
     checked against, which needs it in plaintext.  Kept separate from the
-    scrypt-hashed login password: a login or a login-password change never
-    overwrites a password set here, and a removal stays a removal (token
-    sign-in off) until a new one is set.  Apps that send the password
-    itself (``p=``) keep working with the login password either way."""
+    scrypt-hashed login password: a login never overwrites a password set
+    here, and a removal stays a removal (token sign-in off) until a new one
+    is set.  A change or reset of the login password revokes it (token
+    sign-in off until a new one is generated).  Setting one needs the
+    current login password (403 without it; 409 when the password was reset
+    meanwhile).  An app password equal to the login password is refused
+    (400): it would count as an app password where the login password may
+    not sign in ("Password sign-in for administrators only").  Apps that
+    send the password itself (``p=``) keep working with the login password
+    unless that option is in force for the account."""
     store = get_user_store()
     pw = (body.password or "").strip()  # empty string → remove; non-empty → set
+    verified = await _verify_own_password(request, user, body.current_password) if pw else None
+    if pw:
+        from soniqboom.core.users import verify_password
+        if await asyncio.to_thread(verify_password, pw, user.password_hash):
+            raise HTTPException(400, "Choose an app password that differs from your "
+                                     "SoniqBoom password.")
     try:
-        await asyncio.to_thread(store.update, user.id, subsonic_password=pw,
-                                subsonic_password_custom=bool(pw))
+        u = await asyncio.to_thread(store.set_subsonic_password, user.id, pw,
+                                    expected_hash=verified)
+    except PasswordChangedMeanwhile:
+        raise HTTPException(409, PASSWORD_CHANGED_MEANWHILE)
     except KeyError:
-        raise HTTPException(404, "User not found.")
-    u = store.get(user.id)
-    if u is None:                       # deleted meanwhile
         raise HTTPException(404, "User not found.")
     return {"user": _pub(u)}
 
@@ -887,6 +1010,8 @@ async def update_my_subsonic_password(
 class CreateApiKeyBody(BaseModel):
     name: str = Field(default="", max_length=64,
                       description="Label shown in the key list (e.g. the client's name)")
+    current_password: str = Field(default="", max_length=4096,
+                                  description="The login password — needed to create a key")
 
 
 # OpenSubsonic ``apiKeyAuthentication``: per-user keys a Subsonic client sends
@@ -900,11 +1025,18 @@ async def list_my_api_keys(user: User = Depends(require_user)):
 
 
 @router.post("/me/api-keys")
-async def create_my_api_key(body: CreateApiKeyBody, user: User = Depends(require_user)):
+async def create_my_api_key(body: CreateApiKeyBody, request: Request,
+                            user: User = Depends(require_user)):
     """Mint a Subsonic API key.  ``key`` in the response is the only time the
-    plaintext is ever shown."""
+    plaintext is ever shown.  Needs the current login password (403 without
+    it; 409 when the password was reset meanwhile).  A change or reset of the
+    login password revokes every key of the account."""
+    verified = await _verify_own_password(request, user, body.current_password)
     try:
-        key, ent = await asyncio.to_thread(get_user_store().create_api_key, user.id, body.name)
+        key, ent = await asyncio.to_thread(get_user_store().create_api_key, user.id, body.name,
+                                           expected_hash=verified)
+    except PasswordChangedMeanwhile:
+        raise HTTPException(409, PASSWORD_CHANGED_MEANWHILE)
     except KeyError:                    # deleted meanwhile
         raise HTTPException(404, "User not found.")
     except ValueError as e:
@@ -943,8 +1075,10 @@ async def get_my_play_queue(user: User = Depends(require_user)):
     """The signed-in user's saved play queue — ``{ids, current,
     current_index, position (ms), changed (epoch s), changed_by}`` — or
     ``{}`` when none is saved."""
+    from soniqboom.core import access as _access
     from soniqboom.core.subsonic_state import get_state
-    return get_state().play_queue(user.id) or {}
+    # (without the songs the account doesn't see — core/access.py)
+    return _access.filter_queue(get_state().play_queue(user.id) or {})
 
 
 @router.put("/me/play-queue")
@@ -1090,6 +1224,16 @@ async def update_user(
                 )
         except Exception:
             log.exception("Error closing WSs for user %s", target.username)
+    elif (target.role == "admin" and role_rank(target.role) > was_rank
+          and target.library_access is not None):
+        # Promoted to admin with a kept library list (core/access.py: admins
+        # see everything, the list applies again on a demotion): its open
+        # pages reconnect and re-read the whole library now.
+        try:
+            from soniqboom.api.library import reconnect_user
+            await reconnect_user(target.id)
+        except Exception:                               # noqa: BLE001
+            log.debug("library sockets of %s not reconnected", target.id, exc_info=True)
     return {"user": _pub(target)}
 
 
@@ -1157,3 +1301,48 @@ async def delete_user(
     except Exception:
         log.exception("Error dropping the data of deleted user %s", user_id)
     return {"ok": True}
+
+
+# ── Admin: per-account library access (core/access.py) ──────────────────────
+
+class LibraryAccessBody(BaseModel):
+    # None: everything; else {"roots": [path hash…], "collections": [key…]}
+    library_access: dict | None = None
+
+
+@router.get("/users/library-sources")
+async def library_sources(_admin: User = Depends(require_admin)):
+    """What an account's library access can name: every music folder, network
+    share and online collection registered now (``access.label_sources``)."""
+    from soniqboom.core import access
+    return {"sources": access.label_sources()}
+
+
+@router.put("/users/{user_id}/library-access")
+async def set_library_access(user_id: str, body: LibraryAccessBody,
+                             admin: User = Depends(require_admin)):
+    """Set which music folders, shares and online collections an account
+    sees: ``{"library_access": null}`` = everything (the default), else an
+    allowlist — a root or collection added later is not in it.  Admins always
+    see everything.  Applies to the account's next request; its open pages
+    reconnect and re-read their lists."""
+    store = get_user_store()
+    target = store.get(user_id)
+    if not target:
+        raise HTTPException(404, "User not found.")
+    if target.role == "admin" and body.library_access is not None:
+        raise HTTPException(400, "Admins always see the whole library.")
+    try:
+        target = await asyncio.to_thread(store.set_library_access, user_id,
+                                         body.library_access)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    except KeyError:
+        raise HTTPException(404, "User not found.")
+    log.info("library access of '%s' changed by '%s'", target.username, admin.username)
+    try:
+        from soniqboom.api.library import reconnect_user
+        await reconnect_user(user_id)
+    except Exception:                                   # noqa: BLE001
+        log.debug("library sockets of %s not reconnected", user_id, exc_info=True)
+    return {"user": _pub(target)}

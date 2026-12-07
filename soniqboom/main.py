@@ -26,10 +26,13 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 
 from soniqboom import __version__
 from soniqboom.api import art, artist, cast, fstree, library, multiroom, playlist, search, smart, stream, subsonic, tracks, users as users_api
+from soniqboom.api import sso as _sso_api
+from soniqboom.core import sso as _sso_core
 from soniqboom.config import settings, get_data_dir, _CONF_PATH
 from soniqboom.core import deadlock_watchdog as _watchdog
 from soniqboom.core import forksafe
 from soniqboom.core import users as _core_users
+from soniqboom.core import access as _core_access
 from soniqboom.plugins import load_all
 from soniqboom.plugins.base import registry
 
@@ -127,6 +130,8 @@ app = FastAPI(
 # CPU + latency and breaks Range without giving up any meaningful bytes.
 _GZIP_SKIP_PREFIXES = (
     "/api/stream",
+    # Public share links: their audio, covers and downloads (api/shares.py).
+    "/s/",
     # Subsonic is mounted at /rest (not /api/rest): audio, art and the radio
     # relay must never be gzipped — it breaks Range and stalls live streams.
     "/rest/stream",
@@ -140,10 +145,15 @@ _GZIP_SKIP_PREFIXES = (
     # Live radio relay — an infinite audio stream; gzip buffering would
     # stall it and the bytes are already compressed audio.
     "/api/stations/relay",
+    # Channels' endless MP3 / AAC streams (api/channels.py).
+    "/channels/",
     # The anonymous Cast / DLNA / AirPlay byte server (/cast/{token}/{file}):
     # ranged audio a renderer seeks in — never gzipped.  (The /api/cast JSON
     # control API is a different prefix and stays compressible.)
     "/cast/",
+    # Save audio / stems downloads (api/export_audio.py): a FLAC or a stored
+    # ZIP of FLACs with an exact Content-Length.
+    "/api/exports/",
 )
 
 
@@ -426,11 +436,19 @@ _SECURITY_HEADERS = tuple(h for h in (
 _NO_SECURITY_HEADER_PREFIXES = ("/rest/", "/cast/", "/dlna/")
 
 
+# A share link's embeddable player (``/s/<token>/embed``, api/shares.py) may
+# be framed by any page: no X-Frame-Options there (its handler sends its own
+# CSP with ``frame-ancestors *``).  Everything else keeps the policy above.
+_FRAMEABLE_RE = __import__("re").compile(r"/s/[A-Za-z0-9_-]{43}/embed")
+
+
 def _add_security_headers(message: dict, path: str) -> dict:
     if path == "/rest" or path.startswith(_NO_SECURITY_HEADER_PREFIXES):
         return message
     raw = list(message.get("headers") or ())
     have = {k.lower() for k, _v in raw}
+    if path.startswith("/s/") and _FRAMEABLE_RE.fullmatch(path):
+        have.add(b"x-frame-options")
     added = [(k, v) for k, v in _SECURITY_HEADERS if k not in have]
     if not added:
         return message
@@ -485,6 +503,8 @@ _PUBLIC_API_PATHS = frozenset({
     "/api/auth/register",
     "/api/auth/me",
     "/api/auth/logout",          # idempotent on a missing session
+    "/api/auth/oidc/start",      # OIDC sign-in: state bound to the browser
+    "/api/auth/oidc/callback",   #   (api/sso.py)
 })
 _API_NO_STORE = "no-store, no-cache, must-revalidate, max-age=0"
 
@@ -554,7 +574,11 @@ def _api_auth_refused(scope: Scope, path: str) -> bool:
     if not store.has_any():
         return False
     cookie = _session_cookie(scope)
-    return not (cookie and store.lookup_session(cookie))
+    user = store.lookup_session(cookie) if cookie else None
+    if user is None:
+        return True
+    scope["soniqboom.user"] = user      # (the library-access binding reads it — one lookup)
+    return False
 
 
 def _add_cache_headers(message: dict, path: str) -> dict:
@@ -634,6 +658,14 @@ def begin_exec_restart() -> None:
         _core_users.get_user_store().close_sign_ins()
     except Exception:                                       # noqa: BLE001
         log.debug("closing sign-ins for the restart failed", exc_info=True)
+
+
+def _gate_user(cookie: str):
+    """The account behind session ``cookie`` (None: none / not loaded)."""
+    try:
+        return _core_users.get_user_store().lookup_session(cookie)
+    except Exception:                                       # noqa: BLE001
+        return None
 
 
 def _lib_gen_for(scope: Scope, path: str) -> "str | None":
@@ -719,10 +751,17 @@ class _RequestGateMiddleware:
                 await send({"type": "websocket.accept"})
                 await send({"type": "websocket.close", "code": 1012})
                 return
+            if scope["type"] == "websocket":
+                # (a reverse proxy's user header: the handshake's cookie is
+                # replaced by that user's session — api/sso.py)
+                await _sso_api.apply_proxy_header(scope)
             await self.app(scope, receive, send)
             return
         path = _request_path(scope)
         is_api = path.startswith("/api/")
+        # A trusted reverse proxy's user header signs the request in (and wins
+        # over another user's stale cookie) before anything reads the cookie.
+        proxy_sso = await _sso_api.apply_proxy_header(scope)
         cookie = _session_cookie(scope) if is_api else None
         client = scope.get("client")
         token = _watchdog.begin_request(
@@ -737,6 +776,8 @@ class _RequestGateMiddleware:
             if message["type"] == "http.response.start":
                 message = _add_cache_headers(message, path)
                 message = _add_security_headers(message, path)
+                if proxy_sso:
+                    message = _proxy_session_cookie(message, scope, proxy_sso)
                 if cookie:
                     message = _cookie_refresh(message, scope, cookie)
                 if lib_gen is not None:
@@ -763,10 +804,41 @@ class _RequestGateMiddleware:
                 await JSONResponse({"detail": "Sign in to access this endpoint."},
                                    status_code=401)(scope, receive, _send)
             else:
-                await self.app(scope, _limited_receive(receive, limit), _send)
+                # The account's library access (core/access.py) for everything
+                # this request reads — None (the fast path) unless restricted.
+                user = scope.get("soniqboom.user")
+                if user is None and cookie:
+                    # (signed in, but the gate let the path through without
+                    # its lookup — a public path, another sign-in route)
+                    user = _gate_user(cookie)
+                acc = _core_access.for_user(user)
+                acc_tok = _core_access.bind(acc) if acc is not None else None
+                try:
+                    if acc is not None and lib_gen is not None:
+                        lib_gen = _lib_gen_for(scope, path)     # (with the account's view)
+                    await self.app(scope, _limited_receive(receive, limit), _send)
+                finally:
+                    if acc_tok is not None:
+                        _core_access.reset(acc_tok)
         finally:
             if not ended:
                 _watchdog.end_request(token)
+
+
+def _proxy_session_cookie(message: dict, scope: Scope, info: dict) -> dict:
+    """The session the proxy header minted (``info["set"]``), or the removal
+    of a stale one (``info["clear"]``), on the response — unless the response
+    sets the session cookie itself (sign-in, sign-out)."""
+    raw = list(message.get("headers") or ())
+    if any(k.lower() == b"set-cookie" and v.lstrip().startswith(b"sb_session=") for k, v in raw):
+        return message
+    secure = users_api.request_is_tls(scope.get("scheme", "http"),
+                                      _header(scope, b"x-forwarded-proto"))
+    if info.get("set"):
+        raw.append((b"set-cookie", users_api.session_cookie_header(info["set"], secure)))
+    else:
+        raw.append((b"set-cookie", b"sb_session=; Max-Age=0; Path=/; HttpOnly; SameSite=lax"))
+    return {**message, "headers": raw}
 
 
 app.add_middleware(_RequestGateMiddleware)
@@ -844,6 +916,34 @@ class _SubsonicCORSMiddleware:
 app.add_middleware(_SubsonicCORSMiddleware)
 
 
+class _PeerMiddleware:
+    """Outermost layer: keeps the TCP peer (``scope["client"]`` as the server
+    gave it) under ``sso.PEER_KEY`` — the address the reverse-proxy header
+    sign-in trusts — and then, when ``soniqboom`` serves the app
+    (``sso.PEER_IS_TCP``, set by ``cli``), applies uvicorn's own proxy-header
+    handling (``X-Forwarded-For`` / ``-Proto`` from ``FORWARDED_ALLOW_IPS``,
+    default loopback) here instead of in uvicorn, so the peer is kept before
+    that rewrite.  Served any other way, uvicorn has rewritten
+    ``scope["client"]`` already and header sign-in stays off."""
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+        from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
+        self.proxied = ProxyHeadersMiddleware(
+            app, trusted_hosts=os.environ.get("FORWARDED_ALLOW_IPS", "127.0.0.1,::1"))
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] in ("http", "websocket"):
+            scope[_sso_core.PEER_KEY] = scope.get("client")
+            if _sso_core.PEER_IS_TCP:
+                await self.proxied(scope, receive, send)
+                return
+        await self.app(scope, receive, send)
+
+
+app.add_middleware(_PeerMiddleware)
+
+
 # ── API routes ────────────────────────────────────────────────────────────────
 
 app.include_router(tracks.router,    prefix="/api")
@@ -856,8 +956,11 @@ app.include_router(fstree.router,  prefix="/api")
 app.include_router(smart.router,   prefix="/api")
 app.include_router(artist.router,  prefix="/api")
 app.include_router(users_api.router, prefix="/api")
+app.include_router(_sso_api.router, prefix="/api")
 from soniqboom.api import voices as _voices_api  # noqa: E402
 app.include_router(_voices_api.router, prefix="/api")
+from soniqboom.api import export_audio as _export_api  # noqa: E402
+app.include_router(_export_api.router, prefix="/api")
 
 from soniqboom.api import stations as _stations_api  # noqa: E402
 app.include_router(_stations_api.router, prefix="/api")
@@ -872,7 +975,10 @@ app.include_router(_stations_api.router, prefix="/api")
 # misconfiguration).
 from soniqboom.config import is_service_enabled as _svc_on
 
-if _svc_on("multiroom"):
+# (read once: the routes are mounted at start — ui-config tells the pages
+# whether this run serves multi-room, for their entry points to it)
+_MULTIROOM_ON = bool(_svc_on("multiroom"))
+if _MULTIROOM_ON:
     app.include_router(multiroom.router, prefix="/api")
 else:
     @app.get("/api/multiroom/{rest:path}", include_in_schema=False)
@@ -910,6 +1016,20 @@ else:
     @app.api_route("/dlna/{rest:path}", methods=["GET", "POST", "SUBSCRIBE", "UNSUBSCRIBE"], include_in_schema=False)
     async def _dlna_disabled(rest: str = ""):
         raise HTTPException(404, "DLNA Media Server is disabled — enable it in Settings → Services.")
+
+# Public share links (Settings → Services → Public share links): always
+# mounted — the switch is read at every request (off: every route 404s), so
+# turning it off ends every link at once.  ``/s/*`` is the only surface a
+# visitor without an account reaches (api/shares.py).
+from soniqboom.api import shares as _shares_api  # noqa: E402
+app.include_router(_shares_api.router, prefix="/api")
+app.include_router(_shares_api.public)
+# Channels: 24/7 streams of a playlist at a capability URL (/channels/<token>/…)
+# and their management API — always routed; Settings › Services › Channels
+# (read at every request) decides whether they answer.
+from soniqboom.api import channels as _channels_api  # noqa: E402
+app.include_router(_channels_api.router, prefix="/api")
+app.include_router(_channels_api.public)
 
 if _svc_on("subsonic"):
     # Subsonic mounts under /rest/* (not /api), matching the Subsonic spec
@@ -965,6 +1085,9 @@ async def _subsonic_validation_handler(request: Request, exc: _ReqValErr):
 try:
     from soniqboom.api import admin as _admin_mod
     app.include_router(_admin_mod.router, prefix="/api")
+    # (admin-only: the update notice and the upgrade — api/update.py)
+    from soniqboom.api import update as _update_api
+    app.include_router(_update_api.router, prefix="/api/admin")
 except Exception as _admin_err:
     log.warning("Admin API not loaded: %s", _admin_err)
 
@@ -1188,6 +1311,12 @@ async def ui_config(request: Request = None):
     aliases = dict(settings.folder_aliases or {}) if signed_in else {}
     for r in (_catalogue.roots() if signed_in else ()):   # catalogue roots show their label
         aliases.setdefault(r["root"], r["label"])
+    cat_roots = [r["root"] for r in _catalogue.roots()] if signed_in else []
+    acc = _ui_config_access(request) if signed_in else None
+    if acc is not None:
+        # (library access, core/access.py: only the folders the account sees)
+        aliases = {k: v for k, v in aliases.items() if acc.allows_path(k)}
+        cat_roots = [r for r in cat_roots if acc.allows_path(r)]
     return {
         "display_startup_logo": settings.display_startup_logo,
         "expose_local_files": settings.expose_local_files,
@@ -1203,13 +1332,33 @@ async def ui_config(request: Request = None):
         # External catalogues: their roots, and whether their tunes shown in a
         # list are read for their details (Modland "Read details of tunes not
         # played yet: For tunes shown in lists").
-        "catalogue_roots": [r["root"] for r in _catalogue.roots()] if signed_in else [],
+        "catalogue_roots": cat_roots,
         "catalogue_list_reads": _catalogue_list_reads(),
         # Renderers → stereo width of retro tunes (percent, the web player's
         # default — core/render_options.py) and its headphone preset.
         **_render_public_config(),
         "placeholder_art_data_uri": f"data:image/jpeg;base64,{placeholder_b64}",
+        # Settings → Services → Multi-room, as this run serves it (/multiroom):
+        # the header ⋯ menu, the Services row and the phone Settings link to it.
+        "multiroom": _MULTIROOM_ON,
+        # Settings → Services → Public share links (read now: it applies at once).
+        "sharing": _svc_on("sharing"),
+        # Settings → Services → Channels (read now: it applies at once).
+        "channels": _svc_on("channels"),
     }
+
+
+def _ui_config_access(request: "Request | None"):
+    """The signed-in caller's library access (None: everything) — the public
+    /api/ui-config isn't behind the gate that binds it."""
+    if request is None:
+        return None
+    try:
+        cookie = request.cookies.get("sb_session")
+        user = _core_users.get_user_store().lookup_session(cookie) if cookie else None
+    except Exception:                                   # noqa: BLE001
+        return None
+    return _core_access.for_user(user)
 
 
 def _render_public_config() -> dict:
@@ -1756,6 +1905,13 @@ async def startup():
     _install_thread_pool()
     data_dir = get_data_dir()
     _setup_logging(data_dir)
+    # The DLNA UDN is kept from the first start on, before anything can create
+    # the credential key file it must not be derived from (core/dlna_server.py).
+    try:
+        from soniqboom.core.dlna_server import _derive_udn
+        _derive_udn()
+    except Exception:                                   # noqa: BLE001
+        log.debug("DLNA UDN not kept", exc_info=True)
     # Attach the access-log filter + set default verbosity dials so ordinary
     # traffic (expected fallback-404s etc.) doesn't read as faults.  The
     # persisted values are re-applied once the store's config is loaded below.
@@ -1871,14 +2027,6 @@ async def startup():
     _get_store()._aof_append = _aof_writer.append
     await _aof_writer.start_auto_flush()
 
-    # Duplicate groups follow every duplicate-relevant write from here on
-    # (tag edits, duration backfills, scans local and remote).
-    try:
-        from soniqboom.core.scanner import install_dup_regroup
-        install_dup_regroup()
-    except Exception:
-        log.debug("duplicate re-group hook failed", exc_info=True)
-
     # The Modland catalogue's root is known before anything that walks or
     # polls remote roots starts (no network, no store write).
     try:
@@ -1892,6 +2040,16 @@ async def startup():
         online_catalog.register_at_startup()
     except Exception:
         log.warning("Online collection registration failed", exc_info=True)
+
+    # Duplicate groups follow every duplicate-relevant write from here on
+    # (tag edits, duration backfills, scans local and remote).  Installed
+    # after the catalogue roots are registered: its one-time online-collection
+    # heal (dup_grouping_rev) tells those tunes by their path.
+    try:
+        from soniqboom.core.scanner import install_dup_regroup
+        install_dup_regroup()
+    except Exception:
+        log.debug("duplicate re-group hook failed", exc_info=True)
 
     # FTP listing times are UTC from this build on: convert the ones an
     # earlier build stored as host-local time, once — after the load and the
@@ -2281,6 +2439,14 @@ async def startup():
     # on the app state so the shutdown handler can cancel it cleanly.
     from soniqboom.core.scrobble import retry_loop
     app.state._scrobble_task = asyncio.create_task(retry_loop())
+
+    # The daily update check (core/update_check; off with "update_check":
+    # false, skipped while offline) — admins see what it finds.
+    from soniqboom.core import update_check as _update_check
+    _update_check.note_boot()          # (an upgrade's health watch: this start's mark)
+    _ut = asyncio.create_task(_update_check.run_scheduler(), name="update_check")
+    _BG_TASKS.add(_ut)
+    _ut.add_done_callback(_BG_TASKS.discard)
 
     # Loudness of local files without ReplayGain tags, measured while no
     # render runs (core/loudness; conf ``loudness_scan``).
@@ -3291,8 +3457,12 @@ async def shutdown():
     AOF flock contention used to hang shutdown for ~30 s until
     ``shutdown.sh`` SIGKILL'd us.
 
-    Total worst-case budget:  3 + 2 + 10 + 3 + 3 = 21 s.  Each step logs
-    its elapsed time so a future hang can be diagnosed without strace.
+    Total worst-case budget: the step timeouts below add up to about 78 s
+    (plus uvicorn's 5 s connection drain before this runs, and in the
+    bundled app's Quit up to ``_POOL_GRACE_S`` for running pool jobs) — the
+    Docker files' stop grace (``stop_grace_period`` / ``--stop-timeout``,
+    90 s) covers it.  Each step logs its elapsed time so a future hang can be
+    diagnosed without strace.
 
     Only the run that holds the server state (``_claim_server``) stops it;
     its run epoch is read once, here — a start after this stop (the bundled
@@ -3501,6 +3671,12 @@ async def shutdown():
         await asyncio.to_thread(get_user_store().flush_sessions)
 
     await _step("sessions", _flush_sessions(), timeout=2.0)
+
+    async def _flush_share_visits() -> None:
+        from soniqboom.core import shares as _shares_core
+        await asyncio.to_thread(_shares_core.flush)
+
+    await _step("share visits", _flush_share_visits(), timeout=2.0)
 
     # ── Step 1a': the shared outbound HTTP clients (scrobbling, lyrics) are
     # bound to this run's event loop: closed with it (the bundled app's next
@@ -4203,7 +4379,11 @@ def cli():
             set_service_enabled(name, args.svc_cmd == "enable")
             state = "enabled" if args.svc_cmd == "enable" else "disabled"
             print(f"{SERVICE_LABELS.get(name, name)} → {state}.")
-            print("Restart the SoniqBoom server (or use the admin restart) for the change to take effect.")
+            from soniqboom.config import SERVICE_LIVE
+            if name in SERVICE_LIVE:
+                print("A running server applies this at once.")
+            else:
+                print("Restart the SoniqBoom server (or use the admin restart) for the change to take effect.")
             return
 
     if args.cmd in ("collections", "scene-info", "soundfonts", "game-titles"):
@@ -4260,6 +4440,9 @@ def cli():
     settings.host = host
     settings.port = port
 
+    # uvicorn's proxy-header handling runs inside the app (``_PeerMiddleware``,
+    # same FORWARDED_ALLOW_IPS) so the TCP peer is known exactly.
+    _sso_core.PEER_IS_TCP = True
     uvicorn.run(
         "soniqboom.main:app",
         host=host,
@@ -4267,6 +4450,7 @@ def cli():
         reload=False,
         log_level="info",
         timeout_graceful_shutdown=5,
+        proxy_headers=False,
     )
 
 

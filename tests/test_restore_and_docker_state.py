@@ -8,8 +8,9 @@
   next start loads exactly the backup.
 * Backup → Import .sbz (web): saved as ``library.json`` with the old AOF
   records dropped — it used to live in memory only.
-* Credentials keyed by ``SONIQBOOM_CREDENTIAL_KEY_FILE`` survive a host-name
-  change; values made with the machine key still decrypt.
+* Credentials keyed by ``SONIQBOOM_CREDENTIAL_KEY_FILE`` (else the data dir's
+  ``credential.key``) survive a host-name change; values made with the machine
+  key still decrypt.
 * ``SONIQBOOM_DEFAULT_SOUNDFONT`` is linked into an empty SoundFonts folder.
 * ``year:<N`` filters (it matched every year).
 * A YM4 file — raw or LHA-wrapped — is reported undecodable (StSound refuses it).
@@ -210,8 +211,8 @@ def test_credential_key_file_survives_a_host_name_change(tmp_path, monkeypatch):
     from soniqboom.core import credentials
     monkeypatch.setattr(credentials, "_key_file_cache", {})
     monkeypatch.setattr(credentials.platform, "node", lambda: "container-a")
-    monkeypatch.delenv("SONIQBOOM_CREDENTIAL_KEY_FILE", raising=False)   # the image sets it
-    legacy = credentials.encrypt("legacy-secret")         # machine key (no key file yet)
+    # a value an earlier release encrypted with the machine key
+    legacy = credentials.Fernet(credentials._machine_key()).encrypt(b"legacy-secret").decode()
 
     key_file = tmp_path / "credential.key"
     monkeypatch.setenv("SONIQBOOM_CREDENTIAL_KEY_FILE", str(key_file))
@@ -242,13 +243,19 @@ def test_an_empty_key_file_is_replaced(tmp_path, monkeypatch):
     assert not list(tmp_path.glob("*.tmp"))
 
 
-def test_without_a_key_file_a_host_name_change_still_loses_the_value(monkeypatch):
+def test_without_the_env_variable_the_data_dir_key_file_is_used(tmp_data_dir, monkeypatch):
     from soniqboom.core import credentials
+    monkeypatch.setattr(credentials, "_key_file_cache", {})
     monkeypatch.delenv("SONIQBOOM_CREDENTIAL_KEY_FILE", raising=False)
     monkeypatch.setattr(credentials.platform, "node", lambda: "host-a")
     token = credentials.encrypt("x")
+    key_file = tmp_data_dir / "credential.key"
+    assert stat.S_IMODE(key_file.stat().st_mode) == 0o600
+    assert len(key_file.read_bytes().strip()) == 44
+    assert credentials.Fernet(key_file.read_bytes().strip()).decrypt(token.encode()) == b"x"
+    monkeypatch.setattr(credentials, "_key_file_cache", {})
     monkeypatch.setattr(credentials.platform, "node", lambda: "host-b")
-    assert credentials.decrypt(token) is None
+    assert credentials.decrypt(token) == "x"           # not tied to the host name
 
 
 # ── SoundFont seeding ────────────────────────────────────────────────────────

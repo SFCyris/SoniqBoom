@@ -4,6 +4,11 @@
 ** Modified by S.F. Cyris for SoniqBoom, 2026-10-09: the -l option prints the
 ** song's length (frames at 50 Hz, and whether the song end was reached)
 ** without writing any audio.
+** Modified by S.F. Cyris for SoniqBoom, 2026-12-05: -m leaves voices out of
+** the mix (a bit mask; they play on, silent), -n writes the rows and steps
+** played with the output frame of each (replay.c: hvl_MuteMask,
+** hvl_StepLog) — for the Logic Pro export.  Without them the output is the
+** same as before, byte for byte.
 */
 
 #include <stdio.h>
@@ -24,6 +29,7 @@ BOOL use_songend = TRUE;
 BOOL lengthonly = FALSE;
 char *filename = NULL;
 char *outname = NULL;
+char *logname = NULL;
 char wavname[1020];
 char tmpname[1024];
 int8 *mixbuf = NULL;
@@ -110,6 +116,19 @@ int main( int argc, char *argv[] )
           }
           break;
         
+        case 'm':
+          hvl_MuteMask = (uint32)strtoul( &argv[i][2], NULL, 0 );
+          break;
+
+        case 'n':
+          logname = &argv[i][2];
+          if( logname[0] == 0 )
+          {
+            printf( "Invalid log name\n" );
+            return 0;
+          }
+          break;
+
         case 'x':
           stereosep = atoi( &argv[i][2] );
           if( stereosep > 4 ) stereosep = 4;
@@ -136,6 +155,12 @@ int main( int argc, char *argv[] )
     printf( "  -a     Calculate optimal gain before converting\n" );
     printf( "  -l     Print the length (\"length <frames> <ended>\", 50 frames\n" );
     printf( "         a second) and write no audio\n" );
+    printf( "  -mn    Leave voices out of the mix: n a bit mask (bit 0: the first\n" );
+    printf( "         voice; 0x prefix for hex)\n" );
+    printf( "  -nfile Write the rows and steps played to 'file' (\"row <frame> <pos>\n" );
+    printf( "         <row> <speed>\", \"step <frame> <voice> <note> <instrument>\n" );
+    printf( "         <transpose> <fx> <param> <fxb> <paramb>\"; frame: the output\n" );
+    printf( "         sample it is played at)\n" );
     printf( "  -xn    Set stereo seperation (ahx only, no effect on HVL files)\n" );
     printf( "            0 = 0%% (Mono)\n" );
     printf( "            1 = 25%%\n" );
@@ -171,15 +196,44 @@ int main( int argc, char *argv[] )
     return 0;
   }
 
+  if( logname )
+  {
+    hvl_StepLog = fopen( logname, "w" );
+    if( !hvl_StepLog )
+    {
+      hvl_FreeTune( ht );
+      free( mixbuf );
+      printf( "Unable to open '%s' for output\n", logname );
+      return 0;
+    }
+    fprintf( hvl_StepLog, "hvl2wav-steps 1\nrate %lu\nchannels %d\nspeed %d\n",
+             (unsigned long)mix_freq, (int)ht->ht_Channels, (int)ht->ht_SpeedMultiplier );
+    for( i=1; i<=ht->ht_InstrumentNr; i++ )
+    {
+      const unsigned char *c = (const unsigned char *)ht->ht_Instruments[i].ins_Name;
+      fprintf( hvl_StepLog, "ins %d %d ", i, (int)ht->ht_Instruments[i].ins_WaveLength );
+      for( j=0; j<127 && c[j]; j++ )
+        fputc( ( c[j] < 0x20 || c[j] == 0x7f ) ? ' ' : c[j], hvl_StepLog );
+      fputc( '\n', hvl_StepLog );
+    }
+  }
+  hvl_LogFrame = 0;
+
   if( lengthonly )
   {
     frm = 0;
     while( ( frm < max_frames ) && !ht->ht_SongEndReached )
     {
+      hvl_LogFrame = frm * ( framelen / 4 );            /* SoniqBoom: where the frame is written */
       hvl_DecodeFrame( ht, mixbuf, &mixbuf[2], 4 );
       frm++;
     }
     printf( "length %lu %d\n", (unsigned long)frm, ht->ht_SongEndReached ? 1 : 0 );
+    if( hvl_StepLog )
+    {
+      fprintf( hvl_StepLog, "end %lu\n", (unsigned long)( frm * ( framelen / 4 ) ) );
+      fclose( hvl_StepLog );
+    }
     hvl_FreeTune( ht );
     free( mixbuf );
     return 0;
@@ -240,6 +294,10 @@ int main( int argc, char *argv[] )
     if( ( use_songend ) && ( ht->ht_SongEndReached ) )
       break;
 
+    /* SoniqBoom: the output frame this 50 Hz frame is written at (the replay
+    ** counts on from it per call: at a speed multiplier of 4 its calls make 4
+    ** x 220 samples of a 882-sample frame) */
+    hvl_LogFrame = smplen / 4;
     hvl_DecodeFrame( ht, mixbuf, &mixbuf[2], 4 );
 
 #ifdef _BIG_ENDIAN_
@@ -260,6 +318,12 @@ int main( int argc, char *argv[] )
   }
 
   fclose( tf );
+  if( hvl_StepLog )
+  {
+    fprintf( hvl_StepLog, "end %lu\n", (unsigned long)( smplen / 4 ) );
+    fclose( hvl_StepLog );
+    hvl_StepLog = NULL;
+  }
 
   of = fopen( wavname, "wb" );
   if( !of )

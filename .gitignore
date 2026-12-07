@@ -29,6 +29,10 @@ pip-wheel-metadata/
 
 # ─── Virtual environments ──────────────────────────────────────────────────
 .venv/
+# (the one-click upgrade of a git clone: the venv it builds, the one it keeps)
+.venv.next/
+.venv.previous/
+.venv.failed/
 venv/
 env/
 ENV/
@@ -59,6 +63,9 @@ coverage.xml
 # ─── Internal working notes — not part of the public source tree ───────────
 internal/
 Internal/
+
+# ─── Example exports: attached to the GitHub release, not kept in the tree ─
+Examples/
 
 # ─── SoniqBoom build artefacts ─────────────────────────────────────────────
 # The macOS packaging tooling is local only — not part of the public source

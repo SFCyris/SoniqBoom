@@ -47,6 +47,15 @@ function _ensureOverlay() {
         <span class="auth-brand-name">SoniqBoom</span>
       </div>
       <h2 id="auth-title" class="auth-title">Sign in</h2>
+      <div id="auth-sso" class="auth-sso" hidden>
+        <button type="button" id="auth-sso-btn" class="auth-submit auth-sso-btn">Sign in</button>
+        <div id="auth-sso-error" class="auth-error" role="alert" aria-live="assertive" hidden></div>
+        <div id="auth-sso-note" class="auth-sso-note" hidden></div>
+        <div id="auth-sso-or" class="auth-sso-or" aria-hidden="true"><span>or</span></div>
+        <button type="button" id="auth-pw-reveal" class="auth-link" hidden>
+          Administrator sign-in with a password
+        </button>
+      </div>
       <form id="auth-form" class="auth-form" autocomplete="on">
         <label class="auth-field" for="auth-username">
           <span id="auth-username-label">Username</span>
@@ -125,6 +134,7 @@ function _applyMode() {
   rule.textContent = hint ? `(${hint})` : '';
   // (the rule describes the password field only while it is shown)
   if (rule.hidden) pwd.removeAttribute('aria-describedby'); else pwd.setAttribute('aria-describedby', 'auth-pw-rule');
+  _applySso(overlay);
   if (_mode === 'login') {
     title.textContent  = 'Sign in';
     submit.textContent = 'Sign in';
@@ -140,6 +150,94 @@ function _applyMode() {
     toReg.hidden   = true;
     toLogin.hidden = false;
   }
+}
+
+// ── Single sign-on (api/sso.py) ─────────────────────────────────────────────
+// "Sign in with <provider>" (OIDC), the password form for administrators only
+// when the server says so, and why a sign-on was refused: the provider's
+// redirect back carries ``?sso_error=<code>`` (taken off the address at once;
+// only these fixed texts are shown), a refused proxy header comes in the
+// status (``sso.proxy_refused``).
+const _SSO_ERRORS = {
+  unavailable: "Single sign-on isn't set up on this server.",
+  offline: "Offline mode is on: the sign-in provider can't be reached.",
+  provider: 'The sign-in provider couldn\u2019t be reached or answered with an error.',
+  denied: 'The sign-in was cancelled at the provider.',
+  state: 'That sign-in expired or was started in another browser \u2014 try again.',
+  token: "The sign-in provider's answer couldn't be verified.",
+  no_account: 'There is no SoniqBoom account for you \u2014 ask an administrator.',
+  disabled: 'Your SoniqBoom account is disabled.',
+  linked_elsewhere: 'That SoniqBoom account is linked to another sign-in.',
+  username_taken: 'The user name your provider gives is already taken here \u2014 ask an administrator.',
+  bad_name: "The user name your provider gives isn't valid here (2\u201364 letters, digits, . _ -).",
+  ambiguous: 'More than one account has your email address \u2014 ask an administrator.',
+  restarting: 'The server is restarting \u2014 sign in again in a moment.',
+  admin_link: "An administrator's account isn't linked by user name \u2014 sign in with your password, or ask for the admin group at your provider.",
+  proxy_header: 'The sign-in proxy sent its user or groups header more than once \u2014 ask an administrator.',
+};
+let _ssoError = null;
+let _pwRevealed = false;
+try {
+  const u = new URL(location.href);
+  const code = u.searchParams.get('sso_error');
+  if (code !== null) {
+    _ssoError = _SSO_ERRORS[code] || _SSO_ERRORS.provider;
+    u.searchParams.delete('sso_error');
+    history.replaceState(history.state, '', u.pathname + u.search + u.hash);
+  }
+} catch { /* no URL API */ }
+
+function _ssoUi() {
+  const p = location.pathname;
+  if (p === '/m' || p.startsWith('/m/')) return 'm';
+  if (p === '/multiroom' || p.startsWith('/multiroom/')) return 'multiroom';
+  return 'desktop';
+}
+
+function _applySso(overlay) {
+  const sso = STATE.authStatus?.sso || null;
+  const oidc = sso?.oidc || null;
+  const box = overlay.querySelector('#auth-sso');
+  const btn = overlay.querySelector('#auth-sso-btn');
+  const note = overlay.querySelector('#auth-sso-note');
+  const errEl = overlay.querySelector('#auth-sso-error');
+  const or = overlay.querySelector('#auth-sso-or');
+  const reveal = overlay.querySelector('#auth-pw-reveal');
+  const form = overlay.querySelector('#auth-form');
+  const login = _mode === 'login';
+  const msg = _ssoError || sso?.proxy_refused || '';
+  // Non-admins sign in with the provider only; the form stays a click away
+  // for administrators (their password is the way in when the provider fails).
+  const pwHidden = login && !!sso?.password_hidden && !!oidc?.available && !_pwRevealed;
+  box.hidden = !login || !(oidc || msg);
+  btn.hidden = !oidc;
+  if (oidc) {
+    btn.textContent = `Sign in with ${oidc.label}`;
+    btn.disabled = !oidc.available;
+  }
+  note.hidden = !(oidc && !oidc.available && oidc.reason);
+  note.textContent = note.hidden ? '' : oidc.reason;
+  errEl.hidden = !msg;
+  errEl.textContent = msg;
+  or.hidden = !oidc || pwHidden;
+  reveal.hidden = !pwHidden;
+  form.hidden = pwHidden;
+  if (pwHidden) overlay.querySelector('#auth-mode-register').hidden = true;
+}
+
+function _wireSso(el) {
+  el.querySelector('#auth-sso-btn').addEventListener('click', (e) => {
+    const btn = e.currentTarget;
+    btn.disabled = true;
+    btn.classList.add('busy');
+    _ssoError = null;
+    location.assign(`/api/auth/oidc/start?ui=${_ssoUi()}`);
+  });
+  el.querySelector('#auth-pw-reveal').addEventListener('click', () => {
+    _pwRevealed = true;
+    _applyMode();
+    el.querySelector('#auth-username').focus();
+  });
 }
 
 // ── Submit handler ──────────────────────────────────────────────────────────
@@ -306,6 +404,7 @@ function _show() {
     el.querySelector('#auth-mode-login')
       .addEventListener('click', () => { _mode = 'login';    _applyMode(); });
     _wireOverlayControls(el);
+    _wireSso(el);
     _installFocusTrap(el);
     el.dataset.wired = '1';
   }
@@ -658,6 +757,7 @@ async function logout() {
   // signed in and says so, rather than reloading into a session that is
   // still valid.
   const deadline = Date.now() + 30000;
+  let redirect = null;
   for (;;) {
     let res = null;
     try {
@@ -666,7 +766,13 @@ async function logout() {
         credentials: 'same-origin',
       });
     } catch { /* network — retried below */ }
-    if (res && res.status !== 503) break;
+    if (res && res.status !== 503) {
+      // Signed in through a reverse proxy: its logout address, else the
+      // proxy would sign this browser in again at once.
+      const j = res.ok ? await res.json().catch(() => ({})) : {};
+      if (typeof j.redirect === 'string' && /^https?:\/\//i.test(j.redirect)) redirect = j.redirect;
+      break;
+    }
     if (Date.now() >= deadline) {
       Toast.error("Couldn't sign out — the server isn't answering. Try again in a moment.");
       return;
@@ -676,7 +782,8 @@ async function logout() {
   }
   STATE.user = null;
   _syncUserChip();
-  location.reload();
+  if (redirect) location.assign(redirect);
+  else location.reload();
 }
 
 async function changePassword(currentPassword, newPassword) {
@@ -716,6 +823,9 @@ export const Auth = {
   changePassword,
   get user()       { return STATE.user; },
   get isAdmin()    { return STATE.user?.role === 'admin'; },
+  // "Password sign-in for administrators only" in force (non-admins' account
+  // password signs in nowhere — apps need an app password or an API key).
+  get passwordHidden() { return !!STATE.authStatus?.sso?.password_hidden; },
   get canEdit()    { return STATE.user?.role === 'admin' || STATE.user?.role === 'edit'; },
   get ready()      { return STATE.ready; },
 };

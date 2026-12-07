@@ -177,7 +177,8 @@ Several players are compiled from source during the build — libopenmpt
 `mlrender` (Musicline Editor, musicline_playback), `mdxrender` (X68000 MDX, portable_mdx),
 `gt2reloc` (GoatTracker), `sunvoxrender` (SunVox, the SunVox Library), `furnace-headless`
 (Furnace, FamiTracker and DefleMask, Furnace), `xmprender` (libxmp modules, libxmp), `sawteethrender`
-(Sawteeth, NostalgicPlayer's player ported to C), `midirender` (game MIDI and the OPL3 / OPN2 /
+(Sawteeth, NostalgicPlayer's player ported to C), `soundmonrender` (SoundMon 1.0 modules,
+NostalgicPlayer's player ported to C), `midirender` (game MIDI and the OPL3 / OPN2 /
 MT-32 MIDI synths, libADLMIDI, libOPNMIDI and munt's libmt32emu), the Amiga
 `uade123`, the Atari-ST `sc68` and the bundled HivelyTracker and ST-Sound engines
 (`hvl2wav`, `ym2wav`) — and
@@ -202,12 +203,18 @@ docker run -d --name soniqboom \
   -v /path/to/your/music:/music:ro \
   -v soniqboom-data:/data \
   --restart unless-stopped \
+  --stop-timeout 90 \
   "$IMAGE"
 
 docker exec soniqboom soniqboom-setadm -user me -passwd 'change-this-password'
 ```
 
 The `soniqboom-data` volume keeps everything — see [What goes where](#what-goes-where).
+
+`--stop-timeout 90` gives a stop the time it needs to save the library: `docker stop`
+waits only as long as the stop takes and kills the server after 90 s at most. Docker's
+default of 10 s can cut a slow stop short. The Compose files set the same with
+`stop_grace_period: 90s`.
 
 ### One image for both CPU types (advanced, for sharing/registries)
 
@@ -380,6 +387,21 @@ in-memory indexes from `library.json` on boot. A fresh start also refreshes
 
 ## Updating to a newer version
 
+Once a day SoniqBoom asks GitHub for the latest release (never in offline mode; switch it
+off under gear → **System → About** → *Check for updates daily*). When a newer one is out,
+admins see it there and in a notice, with the update commands for the image they run.
+(Without Docker — a release ZIP or a `git clone`, see the README — the same place has a
+one-click **Upgrade**, with a health check that puts the previous version back, and the library
+database from before should the new version have converted it. A server that systemd or
+launchd — a LaunchAgent or LaunchDaemon — runs as a service shows the update steps instead; for
+launchd they unload the job (`launchctl bootout`), stop a server its `run.sh` left running
+(`bash shutdown.sh` in the old folder), install the release, and load the job again
+from its plist (`launchctl bootstrap`, after pointing the plist at the new folder; `sudo` for a
+LaunchDaemon). launchd is recognised by the job label it gives the server's environment
+(`XPC_SERVICE_NAME`), confirmed with `launchctl print`: the job runs this server or a script
+that starts it, such as `run.sh`. A server started from Terminal, with `run.sh` too, has the
+button.)
+
 Use the block for the way you run SoniqBoom — run only that one. Updating from an image
 before 1.14.0? First copy out the SoundFonts you added in it
 (`docker cp soniqboom:/app/soundfonts ./old-soundfonts`; see [What goes where](#what-goes-where)).
@@ -432,6 +454,40 @@ docker rm soniqboom
 Then run the same `docker run` command as before. (With an image you built yourself, run
 `git pull` and `docker build -t soniqboom .` in place of `docker pull`.)
 
+**One click, with Watchtower (prebuilt image).** [Watchtower](https://watchtower.nickfedor.com/)
+(the maintained `nickfedor/watchtower`) can pull the new image and recreate the container when
+you click **Update with Watchtower** under gear → **System → About**. Add it to the
+`docker-compose.yml` that runs the prebuilt image, label the SoniqBoom service, and pick a long
+random token:
+
+```yaml
+services:
+  soniqboom:
+    image: ghcr.io/sfcyris/soniqboom:latest
+    # … the rest of your soniqboom service as before …
+    labels:
+      - com.centurylinklabs.watchtower.enable=true
+
+  watchtower:
+    image: nickfedor/watchtower:latest
+    container_name: watchtower
+    restart: unless-stopped
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+    environment:
+      - WATCHTOWER_LABEL_ENABLE=true          # only containers labelled as above
+      - WATCHTOWER_HTTP_API_ENDPOINTS=update
+      - WATCHTOWER_HTTP_API_TOKEN=change-this-to-a-long-random-token
+    # no ports: SoniqBoom reaches it over the compose network
+```
+
+Run `docker compose up -d`, then enter `http://watchtower:8080` and the token under gear →
+**System → About → Watchtower** and **Save**. The button asks Watchtower's HTTP API to update the
+SoniqBoom image only (`ghcr.io/sfcyris/soniqboom`). The Docker socket goes to Watchtower's own
+container, never to SoniqBoom's; don't publish Watchtower's port (8080, the same as
+SoniqBoom's). With its HTTP API on, Watchtower updates only when asked. An image built from
+source can't be updated this way: use the commands above.
+
 Everything on `/data` is kept — the library index (so there is no full rescan), user
 accounts, settings and SoundFonts. After the first update from an image before 1.14.0, set
 the settings and last.fm / ListenBrainz logins once more (see [What goes where](#what-goes-where)).
@@ -481,7 +537,47 @@ The repo ships a Caddy setup that gets a real Let's Encrypt certificate automati
 
 Here SoniqBoom is **not** published on the host — only Caddy is — so the single way in is
 over TLS. (Prefer Traefik or nginx-proxy-manager? Point any reverse proxy at the
-`soniqboom` container's port `8080`.)
+`soniqboom` container's port `8080`.) The compose file puts both on a network of their own,
+`10.123.211.0/24` — outside Docker's default address pools (`172.17.0.0`–`172.31.255.255`,
+`192.168.0.0/16`) — gives Caddy the fixed address `10.123.211.2`, lets every other container
+take an address from `10.123.211.128/25` only (`ip_range`, so SoniqBoom, which starts first,
+never takes Caddy's), and sets `FORWARDED_ALLOW_IPS` on the `soniqboom` service to exactly
+Caddy's address: the visitor's address Caddy forwards counts — for the sign-in lockout and the
+per-visitor limits of public share links — and not Caddy's own. If `10.123.211.0/24` is used on
+your host or your LAN (`ip route` / `ipconfig` lists your networks; `docker network inspect`
+lists Docker's), pick another private `/24` and change `subnet`, `ip_range`, Caddy's
+`ipv4_address` and `FORWARDED_ALLOW_IPS` together. For another proxy, set
+`FORWARDED_ALLOW_IPS` to that proxy's address — never `*`: with `*` the leftmost
+`X-Forwarded-For` entry counts, which the client writes itself, so anyone could pick their
+address (and slip past the lockout).
+
+**Where Caddy can't see the visitors' addresses.** On Docker Desktop (macOS, Windows),
+colima, rootless Docker, and for IPv6 visitors when the published ports go through Docker's
+userland proxy (`docker-proxy`), connections reach the Caddy container from the gateway of
+Docker's network or VM, not from the visitor — Caddy then forwards that one address for
+everyone, and every visitor shares one budget for the sign-in lockout and for share links (a
+busy share link can then answer "too many requests" to everyone, and a stranger's wrong
+passwords lock the account for every address). To keep the visitors' own addresses, run the
+reverse proxy on the host itself (Caddy or nginx installed there, in front of SoniqBoom's
+published port — see *Behind nginx*), or, on Linux, run Caddy with `network_mode: host` and
+point it at `127.0.0.1:8080` (publish SoniqBoom on `127.0.0.1:8080` and set
+`FORWARDED_ALLOW_IPS` to the address the host's connections come from, the network's gateway).
+
+#### Upgrading an HTTPS deployment
+
+The HTTPS compose file changed with the share links (2.4.0): it now defines the network above
+and the trusted address. If you run `deploy/docker-compose.https.yml` from an older checkout —
+or copied it into your own compose file — take the new file (or copy its `networks:` sections,
+`ipv4_address`, `ip_range` and the `FORWARDED_ALLOW_IPS` line), then recreate both containers:
+
+```bash
+docker compose -p soniqboom -f deploy/docker-compose.https.yml down
+docker compose -p soniqboom -f deploy/docker-compose.https.yml up -d
+```
+
+(`down` keeps the data volume; it removes the containers and the old default network, which
+the new network replaces.) A copy that trusted every address (`*`, an earlier draft) must not keep
+that value.
 
 ### Behind nginx
 
@@ -513,7 +609,7 @@ location / {
     proxy_send_timeout 300s;
 }
 
-location ~ ^/(api/stream/|api/stations/relay/|rest/(stream|download|radioStream|getTranscodeStream)) {
+location ~ ^/(api/stream/|api/stations/relay/|channels/|rest/(stream|download|radioStream|getTranscodeStream)) {
     proxy_pass http://127.0.0.1:8080;
     proxy_http_version 1.1;
     proxy_set_header Host $http_host;
@@ -527,7 +623,19 @@ location ~ ^/(api/stream/|api/stations/relay/|rest/(stream|download|radioStream|
 ```
 
 Keep the `Host` (or `X-Forwarded-Host`) header as above, or changes made in the browser
-are refused (403). Request bodies are
+are refused (403). Which proxy's `X-Forwarded-For` is trusted:
+
+- **nginx and SoniqBoom installed on the same machine** (no Docker): nginx connects over
+  loopback, which is trusted as it is.
+- **nginx on the host, SoniqBoom in Docker** (`-p 8080:8080`): nginx connects from the Docker
+  bridge's gateway, not from loopback — e.g. `172.17.0.1`; `docker network inspect bridge`
+  (or the compose network's name) shows it as `Gateway`. Set
+  `FORWARDED_ALLOW_IPS=172.17.0.1` (that address) on the container, and publish the port on
+  loopback only (`-p 127.0.0.1:8080:8080`) so nothing else reaches it.
+- **A proxy on another machine**: its address.
+
+Without it every visitor counts as the proxy: one shared budget for the sign-in lockout and
+for share links, and a channel takes 3 listeners in all (its limit per address). Never set `*`. Request bodies are
 limited to 16 MB (sign-in and the other `/api/auth/` requests to 64 KB); **Import .sbz** and
 SoundFont uploads may be up to 4 GB, and with *Play SID in browser* on, a browser sends the
 SID audio it rendered (up to 64 MB) to the server's render cache — let them through the
@@ -536,8 +644,177 @@ proxy (nginx: `client_max_body_size`).
 Audio that is still rendering or being converted to another format is also sent with
 `X-Accel-Buffering: no`, so nginx streams it even where the second location is missing.
 
+**Channels** (`/channels/<token>/stream.mp3` or `.aac`) are endless streams: a listener
+stays connected for hours, receiving audio all the time, so the 300 s read timeout above is
+never reached. They are sent with `X-Accel-Buffering: no` as well; with buffering on in some
+other proxy, a player waits for the proxy's buffer to fill before it starts and the ICY
+track titles arrive late. Channel URLs, like share links, start with `share_base_url` from
+`SoniqBoom.conf` when it is set, else with the address the page was opened at — set
+`share_base_url` when the proxy changes the `Host` header. Each channel that is playing
+runs one ffmpeg encoder on the server however many people listen (at most 4 channels at
+once, 2 of them from one account, 16 listeners per channel, 3 from one address — behind a
+proxy, set `FORWARDED_ALLOW_IPS` as above, or every listener counts as the proxy's address). Some
+receivers play only plain `http://` URLs: with the HTTPS setup below, such a device needs
+the server's plain-HTTP address on your network.
+
 HTTP status 499 lines for `/api/tracks/<id>/waveform` in the nginx log are normal: the
 player cancels that request when you skip to another track.
+
+### Single sign-on
+
+Besides its own passwords, SoniqBoom signs people in through a reverse proxy's user
+header or through an OpenID Connect provider. Both are off until an admin turns them
+on under gear → **Users → Sign-in**, and both end in an ordinary SoniqBoom sign-in.
+Password sign-in stays available. Subsonic apps don't use either: they sign in with
+an API key or an app password from **My Account** (an account the single sign-on created
+makes one without a password, right after signing in through the proxy, or within 10
+minutes of signing in with the provider).
+
+**Reverse-proxy header.** The proxy signs every request in and names the user in a
+header (`Remote-User` by default; a groups header such as `Remote-Groups` is optional).
+SoniqBoom honours the header only on a connection that comes from an address in
+**Trusted proxy addresses** — the proxy's own address, or a network of at most /16
+(IPv6 /64). The address is the one that opened the connection, never one read from
+`X-Forwarded-For`; it is known exactly when the server runs with the `soniqboom` command
+(the Docker image and `run.sh` do). From any other address the header is ignored and
+logged. The proxy must set or remove the header on every request it passes on, so a
+visitor can't send their own.
+
+Trust only the proxy itself. With Docker, enter the proxy container's address and don't
+publish SoniqBoom's port: connections to a published port can reach the server from the
+Docker network's gateway address (Docker Desktop and the userland proxy do this), so a
+trusted gateway or a trusted Docker network would let anyone send the header. The
+**Sign-in** page shows the address the page itself reached the server from.
+
+- The header names an existing, enabled account (the case of the letters doesn't matter).
+  With **Create accounts for new users** on, an unknown name gets a new account with the
+  chosen role (Read-only or Edit); otherwise it is refused, and so is a disabled account.
+- With an **Admin group** and the groups header set, a member of that group is an admin.
+  An account the header created goes back to the chosen role when it leaves the group;
+  the last enabled admin stays one. A request without the groups header leaves the role
+  as it is; an empty groups header means no groups.
+- A request with the user header or the groups header twice is refused.
+- The header always wins: a browser still signed in as someone else is signed in as the
+  header's user (the other sign-in ends), and a name with no usable account signs the
+  browser out.
+- `/rest` (Subsonic), share links (`/s/…`), channel URLs (`/channels/…`) and cast / DLNA
+  links (`/cast/…`, `/dlna/…`) never read the header.
+- **Proxy logout address**: **Sign out** sends the browser there, so the proxy's own
+  sign-in ends too.
+
+Leave these paths out of the proxy's sign-in, so they reach SoniqBoom without it:
+
+- `/rest/` — Subsonic apps, which sign in with SoniqBoom's own API keys and app passwords.
+- `/s/` and `/assets/` — share links, and the scripts and styles their pages load, for
+  visitors without an account.
+- `/channels/` — channel streams and their M3U / PLS files, for internet-radio players and
+  receivers.
+- `/cast/` and `/dlna/` — when casting (Beta) or the DLNA Media Server (Beta) reaches
+  SoniqBoom through the proxy: receivers and DLNA devices can't sign in.
+
+Authelia / Authentik with Caddy:
+
+```
+music.example.com {
+    @public path /rest/* /s/* /assets/* /channels/* /cast/* /dlna/*
+    handle @public {
+        reverse_proxy soniqboom:8080
+    }
+    handle {
+        forward_auth authelia:9091 {
+            uri /api/authz/forward-auth
+            copy_headers Remote-User Remote-Groups
+        }
+        reverse_proxy soniqboom:8080
+    }
+}
+```
+
+With Authentik's outpost instead (`forward_auth http://authentik-outpost:9000 { uri
+/outpost.goauthentik.io/auth/caddy copy_headers X-Authentik-Username X-Authentik-Groups }`), set the
+header names under **Sign-in** to `X-Authentik-Username` and `X-Authentik-Groups`. Check that
+the proxy replaces or removes these headers when a visitor sends them.
+
+nginx `auth_request` (Authelia):
+
+```nginx
+location / {
+    auth_request /authelia;
+    auth_request_set $user   $upstream_http_remote_user;
+    auth_request_set $groups $upstream_http_remote_groups;
+    proxy_set_header Remote-User   $user;      # always set: a visitor's own header is replaced
+    proxy_set_header Remote-Groups $groups;
+    proxy_pass http://127.0.0.1:8080;
+    # … the headers and timeouts from "Behind nginx" above
+}
+location ~ ^/(rest|s|assets|channels|cast|dlna)/ {
+    proxy_set_header Remote-User   "";     # no sign-in here, and never a visitor's header
+    proxy_set_header Remote-Groups "";
+    proxy_pass http://127.0.0.1:8080;
+    # … the headers and timeouts from "Behind nginx" above
+}
+location = /authelia {
+    internal;
+    proxy_pass http://authelia:9091/api/authz/auth-request;
+    proxy_set_header X-Original-Method $request_method;
+    proxy_set_header X-Original-URL $scheme://$http_host$request_uri;
+    proxy_set_header X-Forwarded-For $remote_addr;
+    proxy_set_header Content-Length "";
+    proxy_pass_request_body off;
+}
+```
+
+**OpenID Connect** (Authentik, Keycloak, Authelia, Pocket ID, Zitadel, Google, …):
+
+1. Set **Public address** (gear → **Users → Sign-in**) to the address people open
+   SoniqBoom at, e.g. `https://music.example.com`. The provider returns to
+   `<public address>/api/auth/oidc/callback` — the page shows the exact address.
+   (Share links start with the same address.)
+2. At the provider, create an OAuth2 / OpenID Connect application: confidential client,
+   Authorization Code flow, that return address as its redirect URI, scopes
+   `openid profile email` (and the provider's groups scope for an admin group).
+3. Under **OpenID Connect** enter the **Issuer** (the address whose
+   `/.well-known/openid-configuration` the provider serves), the **Client ID** and the
+   **Client secret**, a **Button label**, and turn it on. **Test provider** reads the
+   provider's settings and keys. Use an `https://` issuer: with `http://` the client
+   secret and the sign-in travel unencrypted.
+
+The sign-in uses the Authorization Code flow with PKCE (S256), a one-time `state` tied
+to the browser and a `nonce`; the ID token must be signed with RS256, PS256 or ES256 by
+a key the provider publishes, for this client, by this issuer, and be current. The
+client secret is stored encrypted in `SoniqBoom.conf` and never shown again.
+
+- An account is linked to the provider by its subject id at the first sign-in: to the
+  account with the same user name (**Link an existing account by user name**, off by
+  default), or to the account whose email under **Accounts** is the provider's verified
+  email (**Link an existing account by verified email**, off by default; an unverified
+  email never links). From then on, renaming the user at the provider changes nothing.
+  Turn on linking by user name when the provider controls the user names, as your own
+  Authelia, Authentik or Keycloak does. Leave it off with a provider where people pick
+  their own name: there, someone could take a name that matches an account here and
+  take that account over.
+  An admin's account is linked by user name only when the token puts the person in the
+  **Admin group**; otherwise the admin signs in with the password, or links by verified
+  email. A name outside SoniqBoom's user-name rules (2–64 letters, digits, `.`, `_`, `-`)
+  never links.
+- **Create accounts for new users**, **Role of new accounts**, **Groups claim** and
+  **Admin group** work as for the header (a token without the groups claim leaves the
+  role as it is). With a provider anyone can sign up at (Google, a public GitLab, an
+  Authentik with open enrolment), **Create accounts for new users** lets anyone in, so
+  leave it off there. Accounts the sign-on created don't receive per-user data from a
+  restored backup: create the account first, and the sign-on links to it.
+- **Password sign-in for administrators only** hides the password form for everyone else
+  and closes sign-up (admins always keep their password, the way in when the provider is
+  down). It applies while the OpenID Connect sign-in is available. The account password
+  of everyone else then signs in nowhere: not on the page, not in Subsonic apps (`p=`,
+  HTTP Basic, or a token made from the account password), not in stream links. Their
+  Subsonic apps sign in with a Subsonic app password or an API key, and stream links
+  with an app password (gear → **Preferences**); an app that still sends the account
+  password gets "Wrong username or password" with that advice. An app password can't be
+  the same as the account password.
+- In offline mode a provider on the internet can't be reached, and the sign-in page says
+  so; one on the local network keeps working.
+- **Unlink** under **Accounts** forgets an account's link, so its next sign-in links again.
 
 ---
 
@@ -550,6 +827,7 @@ player cancels that request when you skip to another track.
 | `SONIQBOOM_CREDENTIAL_KEY_FILE` | `/data/credential.key` | The file holding the key saved network-share passwords and last.fm / ListenBrainz logins are encrypted with (set in the image). |
 | `SONIQBOOM_CONF` | not set | Full path of the settings file, e.g. `/data/SoniqBoom.conf` — wins over `XDG_DATA_HOME` for that one file. |
 | `TZ` | container default | Set e.g. `Europe/Berlin` for correct log/scan timestamps. |
+| `FORWARDED_ALLOW_IPS` | `127.0.0.1,::1` | The reverse proxy whose `X-Forwarded-For` / `-Proto` are trusted (uvicorn's setting): the visitor address the sign-in lockout and the share links' limits count. Exactly your proxy's address (the HTTPS compose file sets Caddy's); never `*` — the leftmost entry, which the client writes, would count. |
 | `SONIQBOOM_COLLECTIONS` | `yes` | Read at a new deployment's first start only: which online collections to switch on — `yes`, `no`, or a comma-separated list of `modland`, `hvsc`, `aminet`, `sceneorg`. Any other value adds none. |
 | `SONIQBOOM_SCENE_INFO` | `yes` | Read at a new deployment's first start only: which scene information to download — `yes`, `no`, or a comma-separated list of `hvsc`, `modland`, `songdb`, `demozoo`. Any other value adds none. |
 | `SONIQBOOM_SOUNDFONTS` | `yes` (the image) | Read at a new deployment's first start only: which SoundFonts to download — `yes`, `no`, or a comma-separated list of `generaluser`, `fluidr3`, `musescore`, `timgm6mb`. Any other value adds none. Outside the Docker image (not set): none. |
@@ -561,7 +839,8 @@ player cancels that request when you skip to another track.
 | `SONIQBOOM_SCAN_WORKERS` | half the usable CPUs (2–16) | Number of parallel scan processes (1–64). |
 | `SONIQBOOM_RENDER_SLOTS` | half the usable CPUs (at least 2) | Number of retro-format renders and cached ffmpeg conversions that can run at once (2–64). |
 | `SONIQBOOM_PLAYBACK_IO_THREADS` | 4 × the usable CPUs (32–128) | Number of threads that read the files being played (4–256). |
-| `SONIQBOOM_OFFLINE` | `0` | Set to `1` to make no requests to hosts on the internet — at start-up, in the background or when a feature is used: the radio directory, station streams and logos, lyrics, artist info and photos, radio covers, Demozoo, the song database, the Modland index and catalogue, online collections (HVSC, Aminet, scene.org), game-title lists, last.fm / ListenBrainz (scrobbles stay queued until it is off again), and SoundFont and ffmpeg downloads. Those features then answer as if the service were unreachable. Hosts on the local network (`localhost`, private and link-local addresses, `.local` names), such as a NAS holding your network shares, are still reached. Same as `"offline": true` in `SoniqBoom.conf`. |
+| `SONIQBOOM_INSTALL_TYPE` | set in the image | `docker-prebuilt` in the published image, `docker-source` in one you build: the update notice shows the matching update commands. |
+| `SONIQBOOM_OFFLINE` | `0` | Set to `1` to make no requests to hosts on the internet — at start-up, in the background or when a feature is used: the update check, the radio directory, station streams and logos, lyrics, artist info and photos, radio covers, Demozoo, the song database, the Modland index and catalogue, online collections (HVSC, Aminet, scene.org), game-title lists, last.fm / ListenBrainz (scrobbles stay queued until it is off again), and SoundFont and ffmpeg downloads. Those features then answer as if the service were unreachable. Hosts on the local network (`localhost`, private and link-local addresses, `.local` names), such as a NAS holding your network shares, are still reached. Same as `"offline": true` in `SoniqBoom.conf`. |
 
 "Usable CPUs" respects a container's CPU limit (`--cpuset-cpus`, `--cpus`, an LXC core limit, a systemd `CPUQuota=`).
 
@@ -667,7 +946,8 @@ in for 15 minutes, even with the right password; `docker compose restart` ends t
   SunVox Library 2.1.4d), `furnace-headless` (Furnace, FamiTracker and DefleMask modules, built from Furnace
   0.6.8.3), `xmprender` (the modules only libxmp plays and the packed Amiga modules
   SoniqBoom converts, built from libxmp 4.7.4), `sawteethrender` (Sawteeth songs, compiled
-  from SoniqBoom's own source), `midirender` (game MIDI — XMI, DMX MUS, HMI — and MIDI on
+  from SoniqBoom's own source), `soundmonrender` (SoundMon 1.0 modules, compiled from
+  SoniqBoom's own source), `midirender` (game MIDI — XMI, DMX MUS, HMI — and MIDI on
   OPL3 / OPN2 FM or an MT-32, built from libADLMIDI 1.6.2.1, libOPNMIDI 1.6.2 and munt 2.8.4;
   no MT-32 ROMs are included — an administrator enters the folder holding their own under
   gear → **Renderers → MIDI synths**) and
@@ -675,7 +955,7 @@ in for 15 minutes, even with the right password; `docker compose restart` ends t
   from source; the prebuilt zxtune123; and the bundled ST-Sound (`.ym`) and
   HivelyTracker (`.hvl`) engines.
   The image build stops if any of them is missing, if adplay, kssrender, dsfrender,
-  milkyrender, mlrender, mdxrender, xmprender, sawteethrender or midirender (on OPL3 and OPN2) renders its short test tune as silence, or if gt2reloc
+  milkyrender, mlrender, mdxrender, xmprender, sawteethrender, soundmonrender or midirender (on OPL3 and OPN2) renders its short test tune as silence, or if gt2reloc
   with sidplayfp, sunvoxrender or furnace-headless renders an example song of its own
   source as silence (unless built with
   `--build-arg ALLOW_MISSING_RENDERERS=1`). gear → **Renderers → Renderer Status** shows

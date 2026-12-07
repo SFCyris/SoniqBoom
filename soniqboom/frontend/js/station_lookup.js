@@ -13,6 +13,10 @@
  * ``fetchRows(text, signal)`` resolves to the station rows (an array) or
  * rejects; timers and the clock are injectable for tests.
  */
+/** What a station list that failed to load says, desktop and phone alike —
+ *  beside a Retry (the server's reason goes to the console, not the user). */
+export const STATIONS_LOAD_ERROR = 'Couldn’t load stations.';
+
 export function stationQueryKey(text) {
   return String(text ?? '').trim().replace(/\s+/g, ' ');
 }

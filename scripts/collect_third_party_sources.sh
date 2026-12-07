@@ -171,12 +171,13 @@ record "furnace-$FURNACE_COMMIT.tar.gz" furnace "$FURNACE_COMMIT" \
     https://github.com/tildearrow/furnace.git
 
 # Highly Theoretical and psflib (dsfrender) — pinned commits.  Of Highly
-# Theoretical only its Dreamcast core is built (soniqboom/native/dsfrender/
-# build.sh); never its 68000 cores Musashi (Core/m68k) and Starscream
-# (Core/Starscream), under their own licences, and C68K (Core/c68k,
-# GPL-2.0-or-later) — none of them built — which are left out.
+# Theoretical its Dreamcast and (since dsfrender 1.4) Saturn cores are built
+# (soniqboom/native/dsfrender/build.sh), the Saturn's with the 68000 core
+# C68K (Core/c68k, GPL-2.0-or-later), which is kept; never its other 68000
+# cores Musashi (Core/m68k) and Starscream (Core/Starscream), under their own
+# licences — neither built — which are left out.
 git_snapshot https://github.com/kode54/Highly_Theoretical.git "$(arg HT_COMMIT)" Highly_Theoretical \
-    "Core/m68k Core/Starscream Core/c68k"
+    "Core/m68k Core/Starscream"
 git_snapshot https://github.com/kode54/psflib.git "$(arg PSFLIB_COMMIT)" psflib
 # MilkyTracker (milkyrender builds MilkyPlay, its src/milkyplay) — pinned commit
 MILKYTRACKER_COMMIT="$(arg MILKYTRACKER_COMMIT)"

@@ -418,14 +418,19 @@ FORMAT_NAMES.update({e: n for e, (n, _t) in ZX_FORMATS.items() if e not in ZX_SH
 # SoundFont, OPL3, OPN2 or MT-32) — a RIFF MIDI file and a karaoke ``.kar``
 # hold a Standard MIDI file — and the game formats only midirender reads
 # (``game_midi_synth``: OPL3, OPN2 or MT-32).  A DMX MUS (Doom) has uade's
-# and C64 Sidplayer's ``.mus``: told apart by its "MUS\x1a" header.
+# and C64 Sidplayer's ``.mus``: told apart by its "MUS\x1a" header — as a
+# GMF song under the name its game gives it (``MOD<n>.MUS``) is by its
+# "GMF\x01" (``is_gmf_song``).
 MIDI_VARIANT_FORMATS = {".rmi": "RIFF MIDI", ".kar": "MIDI"}
 GAME_MIDI_FORMATS = {".xmi": "XMIDI", ".hmi": "HMI MIDI", ".hmp": "HMP MIDI",
                      ".gmf": "GMF MIDI", ".klm": "KLM"}
 DMX_MUS_FORMAT = "DMX MUS"
 GAME_MIDI_EXTS = frozenset(GAME_MIDI_FORMATS)
 GAME_MIDI_FORMAT_NAMES = frozenset({*GAME_MIDI_FORMATS.values(), DMX_MUS_FORMAT})
-_GAME_MIDI_MAGIC = {".xmi": (b"FORM",), ".hmi": (b"HMI-MIDISONG",), ".hmp": (b"HMIMIDIP",),
+# (HMI's two formats are told apart by their header, not their suffix: a game
+# may name its HMP songs ``.hmi`` — Witchaven does.)
+_HMI_HEADS = {b"HMI-MIDISONG": "HMI MIDI", b"HMIMIDIP": "HMP MIDI"}
+_GAME_MIDI_MAGIC = {".xmi": (b"FORM",), ".hmi": tuple(_HMI_HEADS), ".hmp": tuple(_HMI_HEADS),
                     ".gmf": (b"GMF\x01",), ".rmi": (b"RIFF",)}
 SUPPORTED_EXTENSIONS |= GAME_MIDI_EXTS | set(MIDI_VARIANT_FORMATS)
 FORMAT_NAMES.update({**GAME_MIDI_FORMATS, **MIDI_VARIANT_FORMATS, ".fur": "Furnace"})
@@ -443,6 +448,7 @@ FORMAT_NAMES.update({**GAME_MIDI_FORMATS, **MIDI_VARIANT_FORMATS, ".fur": "Furna
 # sidplayfp, .ahx/.hvl keep their dedicated routes.  No conf → empty set →
 # everything degrades to exactly the pre-UADE behaviour.
 from soniqboom.core import uade_formats as _uade
+from soniqboom.core import soundmon1 as _soundmon1
 from soniqboom.core import oktalyzer as _oktalyzer
 
 def _register_uade_suffixes() -> set[str]:
@@ -2492,13 +2498,154 @@ def find_midirender() -> "str | None":
 
 
 def midirender_info(path: "Path | str", binary: "str | None" = None,
-                    timeout: float = _MIDIRENDER_INFO_TIMEOUT_S) -> "dict[str, str]":
+                    timeout: float = _MIDIRENDER_INFO_TIMEOUT_S,
+                    song: "int | None" = None) -> "dict[str, str]":
     """``midirender -i`` of the MIDI-family song ``path``: ``seconds`` (its
     length), ``loop_start`` / ``loop_end``, ``songs``, ``title``,
     ``copyright``; empty without midirender, for a file its sequencer can't
-    load, or after ``timeout``.  Blocking (a short subprocess)."""
+    load, or after ``timeout``.  ``song``: of that song (0-based, ``-n``) of
+    a file holding several (XMIDI).  Blocking (a short subprocess)."""
     binary = binary or find_midirender()
-    return _run_info([binary, "-i", str(path)], timeout) if binary else {}
+    if not binary:
+        return {}
+    return _run_info([binary, "-i", *(["-n", str(int(song))] if song is not None else []),
+                      str(path)], timeout)
+
+
+# ── XMIDI files holding several songs ───────────────────────────────────────
+# An XMIDI file is an IFF "FORM XDIR" (an INFO chunk: the song count, 16-bit
+# little-endian) then a "CAT XMID" of one "FORM XMID" per song (TIMB, RBRN,
+# EVNT chunks) — midirender's ``-n`` numbers them from 0 in that order.  A
+# game keeps a scene's songs in one file, often with songs that play no note
+# (The Legend of Kyrandia 2: initialisation stubs first): those are no tunes.
+# Each song that plays a note is a tune of its own; the record lists them
+# (``xmidi_tune_fields``): ``tune_slots`` the song each tune plays (also the
+# mark "read" — a single-song file's is ``[0]``), with several ``subsongs``
+# and each one's length as midirender gives it (``tune_lengths``).
+_XMIDI_MAX_BYTES = 16 * 1024 * 1024
+
+
+def _xmidi_varlen(ev: bytes, i: int) -> "tuple[int, int]":
+    """A MIDI variable-length number at ``ev[i]``: ``(value, next index)``."""
+    v = 0
+    while i < len(ev):
+        b = ev[i]
+        i += 1
+        v = (v << 7) | (b & 0x7F)
+        if not b & 0x80:
+            break
+    return v, i
+
+
+def _xmidi_plays_note(ev: bytes) -> bool:
+    """Does an XMIDI EVNT chunk's event stream play a note (a note-on of
+    non-zero velocity before its end-of-track — what midirender counts as
+    one)?  XMIDI: a byte below 0x80 is a delay, no running status, a note-on
+    carries its duration (a variable-length number).  (A song whose notes
+    the synth plays silent — at volume 0 all through — would still count: a
+    render tells, not this.)  Pure."""
+    i, n = 0, len(ev)
+    while i < n:
+        b = ev[i]
+        if b < 0x80:
+            i += 1                                      # (a delay)
+            continue
+        hi = b & 0xF0
+        if b == 0xFF:                                   # meta: type, length, data
+            if i + 1 >= n or ev[i + 1] == 0x2F:
+                return False                            # (the end of the track)
+            ln, j = _xmidi_varlen(ev, i + 2)
+            i = j + ln
+        elif b in (0xF0, 0xF7):                         # SysEx: length, data
+            ln, j = _xmidi_varlen(ev, i + 1)
+            i = j + ln
+        elif hi == 0x90:                                # note, velocity, duration
+            if i + 2 < n and ev[i + 2] & 0x7F:
+                return True
+            i = _xmidi_varlen(ev, i + 3)[1]
+        elif hi in (0xC0, 0xD0):
+            i += 2
+        elif hi in (0x80, 0xA0, 0xB0, 0xE0):
+            i += 3
+        else:
+            i += 1
+    return False
+
+
+def xmidi_songs(data: bytes) -> "list[bool] | None":
+    """The songs of the XMIDI file ``data`` in ``-n`` order: for each, does
+    it play a note (``_xmidi_plays_note``)?  At most the INFO chunk's count
+    of them.  None for bytes that aren't an XMIDI file read this way ("FORM"
+    … "XDIR" then "CAT " … "XMID").  Pure."""
+    if len(data) < 12 or data[:4] != b"FORM" or data[8:12] != b"XDIR":
+        return None
+    form_end = min(len(data), 8 + int.from_bytes(data[4:8], "big"))
+    count = None
+    pos = 12
+    while pos + 8 <= form_end:
+        size = int.from_bytes(data[pos + 4:pos + 8], "big")
+        if data[pos:pos + 4] == b"INFO" and size >= 2 and pos + 10 <= len(data):
+            count = int.from_bytes(data[pos + 8:pos + 10], "little")
+        pos += 8 + size + (size & 1)
+    pos = form_end + (form_end & 1)
+    if data[pos:pos + 4] != b"CAT " or data[pos + 8:pos + 12] != b"XMID":
+        return None
+    cat_end = min(len(data), pos + 8 + int.from_bytes(data[pos + 4:pos + 8], "big"))
+    pos += 12
+    songs: list[bool] = []
+    while pos + 12 <= cat_end and (count is None or len(songs) < count):
+        if data[pos:pos + 4] != b"FORM" or data[pos + 8:pos + 12] != b"XMID":
+            break
+        size = int.from_bytes(data[pos + 4:pos + 8], "big")
+        end = min(cat_end, pos + 8 + size)
+        q, plays = pos + 12, False
+        while q + 8 <= end:
+            csize = int.from_bytes(data[q + 4:q + 8], "big")
+            if data[q:q + 4] == b"EVNT":
+                plays = _xmidi_plays_note(data[q + 8:min(end, q + 8 + csize)])
+                break
+            q += 8 + csize + (csize & 1)
+        songs.append(plays)
+        pos += 8 + size + (size & 1)
+    return songs or None
+
+
+def xmidi_tune_fields(path: "Path | str", info: "dict[str, str] | None" = None) -> dict:
+    """The tune list of the XMIDI file ``path`` for its record (see above):
+    ``tune_slots``; with several tunes ``subsongs`` and ``tune_lengths``
+    (``midirender -i -n``; 0 where unknown); the length of its first tune as
+    ``duration`` when that isn't the file's first song or there are several.
+    ``info``: midirender's ``-i`` of the file's first song when at hand (the
+    scan's).  {} for a file that can't be read as XMIDI, and — without
+    midirender — for one whose tunes' lengths it would need.  Blocking (a
+    short subprocess per tune, for a file with several or whose first song is
+    none)."""
+    try:
+        if os.path.getsize(path) > _XMIDI_MAX_BYTES:
+            return {}
+        with open(path, "rb") as fh:
+            songs = xmidi_songs(fh.read())
+    except OSError:
+        return {}
+    if songs is None:
+        return {}
+    slots = [i for i, plays in enumerate(songs) if plays]
+    out: dict = {"tune_slots": slots}
+    if len(slots) > 1 or (slots and slots[0] != 0):
+        binary = find_midirender()
+        if not binary:
+            return {}                   # (no list without its lengths: read once midirender is here)
+        lens = [round(_info_seconds(info if (s == 0 and info) else
+                                    midirender_info(path, binary, song=s)), 2)
+                for s in slots]
+        if len(slots) > 1:
+            out["subsongs"] = len(slots)
+            out["tune_lengths"] = lens
+        if lens[0] > 0:
+            out["duration"] = lens[0]
+        elif slots[0] != 0:
+            out["duration"] = 0.0       # (not its first song's: unknown until it renders)
+    return out
 
 
 def is_dmx_mus(head: bytes) -> bool:
@@ -2511,13 +2658,19 @@ def is_dmx_mus(head: bytes) -> bool:
     return score_len > 0 and score_start >= 16
 
 
+def is_gmf_song(head: bytes) -> bool:
+    """Does ``head`` start a GMF song (Adventure Soft's: Simon the Sorcerer
+    names its songs ``MOD<n>.MUS``)?  "GMF" + 0x01.  Pure."""
+    return head[:4] == b"GMF\x01" and len(head) > 8
+
+
 def _extract_game_midi(path: Path, track_id: str, fmt: str,
                        info: "dict[str, str] | None" = None) -> dict:
     """A game MIDI song (XMI, DMX MUS, HMI / HMP, GMF, KLM) or a RIFF MIDI
     file's metadata from midirender (``midirender_info``): its title, the
     length it plays (0 without midirender — backfilled from a render), the
-    copyright as the comment.  (An XMI file can hold several songs: the
-    first is the one played.)"""
+    copyright as the comment.  An XMI file's songs: ``xmidi_tune_fields``
+    (each that plays a note a tune of its own)."""
     name = Path(str(path).split("::")[-1]).stem
     if info is None:
         info = midirender_info(path) if "::" not in str(path) else {}
@@ -2531,6 +2684,8 @@ def _extract_game_midi(path: Path, track_id: str, fmt: str,
     }
     if _game_name(info.get("copyright") or ""):
         d["comment"] = _game_name(info["copyright"])
+    if fmt == GAME_MIDI_FORMATS[".xmi"] and "::" not in str(path):
+        d.update(xmidi_tune_fields(path, info))
     return d
 
 
@@ -3872,6 +4027,13 @@ def _extract_uade(path: Path, track_id: str, info: dict) -> dict:
         # (the render is capped at exactly this length: a current-revision one)
         from soniqboom.core.conversion_cache import _RENDER_REVS
         d["duration_rev"] = int(_RENDER_REVS.get("uade", 0))
+    if cls and cls[0] == "Tronic":
+        # EaglePlayer's "Tronic" format is the Delta Packer format (packed
+        # Delta Music 2.0 songs — ``core.deltapacker``); uade's player says
+        # "TronicTracker(?)".  Named so for every such file — an archive
+        # member too, whose length is learned at its first play.
+        from soniqboom.core import deltapacker as _deltapacker
+        d["format"] = _deltapacker.FORMAT_NAME
     m = _UADE_SUBSONGS_RE.search(info.get("subsongs", ""))
     if m:
         lo, hi = int(m.group(1)), int(m.group(2))
@@ -6025,8 +6187,10 @@ def _other_engine(path: Path, ext: str) -> "tuple[str, dict] | None":
 def _game_midi_scan(path: Path, ext: str) -> dict:
     """The scan's check of a game MIDI song / RIFF MIDI file: its header
     (``_GAME_MIDI_MAGIC``; a KLM file has none — midirender must load it),
-    then ``{"info": midirender's}`` (empty without midirender).  A file whose
-    header isn't one is not listed (``ValueError``).  Blocking."""
+    then ``{"info": midirender's}`` (empty without midirender) — with
+    ``"format"`` for an HMI / HMP song, which its header names
+    (``_HMI_HEADS``).  A file whose header isn't one is not listed
+    (``ValueError``).  Blocking."""
     fmt = GAME_MIDI_FORMATS.get(ext) or MIDI_VARIANT_FORMATS.get(ext, "MIDI")
     head = _read_head(path, 16)
     magic = _GAME_MIDI_MAGIC.get(ext)
@@ -6045,6 +6209,9 @@ def _game_midi_scan(path: Path, ext: str) -> dict:
         raise NotPlayableHere(f"a {ext} file is a KLM song only by its content, which "
                               f"midirender (not installed here, or it didn't load it) "
                               f"reads: {path.name}")
+    by_head = next((name for h, name in _HMI_HEADS.items() if head.startswith(h)), None)
+    if by_head and ext in (".hmi", ".hmp"):
+        return {"info": info, "format": by_head}
     return {"info": info}
 
 
@@ -6294,10 +6461,13 @@ def _extract(
             _c64mus_raw = _mus
         elif is_dmx_mus(_mus):
             _alt = ("gmidi", {"format": DMX_MUS_FORMAT})     # (Doom's: midirender)
+        elif is_gmf_song(_mus):
+            # (a GMF song under its own name: checked as a ``.gmf`` file is)
+            _alt = ("gmidi", {**_game_midi_scan(path, ".gmf"), "format": GAME_MIDI_FORMATS[".gmf"]})
         elif ext not in _UADE_SUFFIX_EXTS:
             _alt = _other_engine(path, ext)
             if _alt is None:
-                raise NotPlayableHere(f"not a C64 Sidplayer, DMX or AdLib MUS song (and no "
+                raise NotPlayableHere(f"not a C64 Sidplayer, DMX, GMF or AdLib MUS song (and no "
                                       f"Amiga player here reads .mus files): {path.name}")
     _kefrens = ext == ".ksm" and is_kefrens_module(_read_head(path, 16))
     if _kefrens and not _uade.player_map():
@@ -6403,6 +6573,18 @@ def _extract(
         if _okt_cut is not None:
             _is_uade = False
             _uade_cls = None
+    _sm1_inf: "dict | None" = None
+    if (_is_uade and _uade_cls and _uade_cls[0] in _soundmon1.UADE_PLAYERS
+            and _soundmon1.file_is_module(path)):
+        # A SoundMon 1.0 module ("BPSM", core/soundmon1.py; packed too):
+        # uade's SoundMon players refuse one — soundmonrender plays it (the
+        # uade route, ``stream._render_uade``).
+        _sm1_inf = _soundmon1.info(path) if "::" not in str(path) else {"seconds": "0"}
+        if not _sm1_inf:
+            raise NotPlayableHere(f"a SoundMon 1.0 module soundmonrender doesn't play here "
+                                  f"(or isn't installed): {path.name}")
+        _is_uade = False
+        _uade_cls = None
     if _is_uade:
         # Cheap binary sniff first (QA M1): Amiga modules are binary; a file
         # whose head is pure printable text (README.md next to the music,
@@ -6520,6 +6702,8 @@ def _extract(
             d = _extract_tracker(path, track_id, as_ext=".okt")
             d["defect"] = "corrupt" if _okt_cut.silent else "partial"
             d["defect_detail"] = _okt_cut.detail()
+        elif _sm1_inf is not None:
+            d = _soundmon1.extract(path, track_id, _sm1_inf)
         elif _uade_probe is not None:
             d = _extract_uade(path, track_id, _uade_probe)
         elif ext in _SID_EXTS:

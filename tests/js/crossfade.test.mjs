@@ -185,6 +185,42 @@ test('a tail that cannot play: the track fades out where it plays, then ends nor
   assert.equal(audio.volume, 0.8);
 });
 
+test('a slowed track (Track Info slow play) fades out over its slowed remaining time, not silent early', async () => {
+  // 5 s of media left at ¼× speed = 20 s on the wall clock: the fallback fade
+  // spans those 20 s (at 1× it is 5 s — the test above); the arming window
+  // stretches the same way.
+  const c = makeXfade();
+  const { audio } = c.env;
+  audio.src = audio.currentSrc = '/api/stream/a';
+  audio.currentTime = 7; audio.volume = 0.8; audio.playbackRate = 0.25;
+  c.crossfading = true;
+  c._startCrossfade(5);
+  const tail = c.env.tail;
+  tail.playReject = Object.assign(new Error('blocked'), { name: 'NotAllowedError' });
+  tail.duration = 12;
+  tail.fire('loadedmetadata'); tail.fire('seeked');
+  await c.flush();
+  assert.equal(c.xf.mode, 'fadeout');
+  assert.equal(c.xf.durMs, 20000);
+  await c.advance(10000);
+  assert.ok(audio.volume < 0.5 && audio.volume > 0.3, String(audio.volume));   // (half way: not 0 after 5 s)
+  await c.advance(10100);
+  assert.equal(audio.volume, 0);
+});
+
+test('a slowed track whose tail never starts: the arming window is in wall-clock time too', async () => {
+  const c = makeXfade();
+  const { audio } = c.env;
+  audio.src = audio.currentSrc = '/api/stream/a';
+  audio.currentTime = 11.5; audio.volume = 0.8; audio.playbackRate = 0.5;
+  c._startCrossfade(0.5);                         // 0.5 s of media = 1 s at ½×: arm (0.5 − 0.4) s / 0.5 = 200 ms
+  await c.advance(160);
+  assert.equal(c.xf.mode, 'arming');              // (at 1× it would have fallen back at 150 ms)
+  await c.advance(60);
+  assert.equal(c.xf.mode, 'fadeout');
+  assert.equal(c.xf.durMs, 1000);
+});
+
 test('a tail that never gets going in time falls back to the fade-out too', async () => {
   const c = makeXfade();
   const { audio } = c.env;

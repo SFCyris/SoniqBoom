@@ -60,10 +60,11 @@ test("Settings' styledConfirm: Cancel first when destructive, Enter answers the 
   assert.match(AD, /confirmDialog\.addEventListener\('keydown'[\s\S]{0,200}confirmKeyAction\(e\.key, document\.activeElement, confirmOk, confirmCancel\)/);
 });
 
-test('the playlist deletes and removes ask a destructive confirm (Cancel focused)', () => {
-  // (both pass no dangerColor: the default, true)
+test('the playlist deletes ask a destructive confirm (Cancel focused)', () => {
+  // (both pass no dangerColor: the default, true.  Removing tracks asks
+  // nothing since R1 U3: it removes at once and offers Undo.)
   const calls = [...PL.matchAll(/__sbConfirm\(\s*[^,]+,\s*\{([^}]*)\}/g)].map((m) => m[1]);
-  assert.ok(calls.length >= 3, `found ${calls.length} confirm calls`);
+  assert.ok(calls.length >= 2, `found ${calls.length} confirm calls`);
   for (const opts of calls) assert.doesNotMatch(opts, /dangerColor:\s*false/, opts);
 });
 

@@ -50,7 +50,11 @@ async def _composer_of(name: str) -> dict | None:
         ident = idx.find(name)
         if ident is None:
             return None
-        return {"name": ident.name, "count": _counts(store).get(ident.name, 0)}
+        n = _counts(store).get(ident.name, 0)
+        from soniqboom.core import access
+        if not n and access.current() is not None:
+            return None                     # (none of his tunes the account sees)
+        return {"name": ident.name, "count": n}
     except Exception:                       # noqa: BLE001
         log.debug("composer lookup failed for %r", name, exc_info=True)
         return None
@@ -140,6 +144,11 @@ async def composer_page(name: str = Query(..., min_length=1, max_length=300)):
     ids = [i for i in store.filter_track_ids(filter_duplicates=hide, swap=swap,
                                              composer_is=ident.key)
            if not (excl and i in excl)]
+    from soniqboom.core import access
+    if not ids and access.current() is not None:
+        # (none of his tunes the account sees — library access: as a name no
+        # tune credits)
+        return {"found": False, "name": name.strip()}
     platforms = composers.platform_summary(store, ids)
     fmts = {(store._tracks.get(i) or {}).get("format") or "" for i in ids}
     details = placings = None
@@ -282,6 +291,9 @@ async def artist_scene(
     if not (track and track.strip()):
         return {"found": False}
     _path = _insts = None
+    from soniqboom.core import access
+    if track_id and not access.allows_id(track_id):
+        track_id = None                     # (a track the account doesn't see: no hints)
     if track_id:
         try:
             from soniqboom.core.store import get_store

@@ -96,6 +96,8 @@ import time
 import uuid
 from typing import Any, Callable, Iterable
 
+from soniqboom.core import access as _access
+
 log = logging.getLogger(__name__)
 
 MODE_KEY = "offline_tracks"
@@ -517,7 +519,9 @@ def _token(store, m: str, snap: "Snapshot") -> str:
     cp = f"h{cant_play_ids(store)[1]}" if um == "hide" else "m"
     rm, rver = _removing()
     rp = f":r{rver}" if rm is not None else ""
-    return f"{m}:{_BOOT}:{snap.seq}:{skip_rules.token_part(store)}{rp}:{cp}"
+    acc = _access.current()
+    ap = f":{acc.token(store)}" if acc is not None else ""
+    return f"{m}:{_BOOT}:{snap.seq}:{skip_rules.token_part(store)}{rp}:{cp}{ap}"
 
 
 # ── What the list endpoints use ──────────────────────────────────────────────
@@ -540,7 +544,15 @@ def hidden(store=None) -> frozenset | None:
     if store is None:
         from soniqboom.core.store import get_store
         store = get_store()
-    return _listed_hidden(store)
+    return _with_account(_listed_hidden(store), store)
+
+
+def _with_account(base, store):
+    """``base`` (an id set or None) plus the tracks the request's account
+    can't see (``core/access.py``) — ``base`` itself for an account that
+    sees everything."""
+    acc = _access.current()
+    return base if acc is None else acc.union(base, store)
 
 
 def unplayable(store=None) -> frozenset | None:
@@ -550,6 +562,10 @@ def unplayable(store=None) -> frozenset | None:
     reported broken, undecodable, a short default tune); None when there are
     none."""
     _touch()
+    return _with_account(_unplayable(store), store) or None
+
+
+def _unplayable(store) -> frozenset | None:
     from soniqboom.core import skip_rules
     rules = _union("skip+", skip_rules.skip_ids(store) or None, _removing()[0])
     if mode(store) == "show":
@@ -584,7 +600,9 @@ def hide_token(store=None):
     _cp, ver = _hidden_cant_play(store)
     rm, rver = _removing()
     base = off if ver is None else (("u", ver) if off is None else (off, ver))
-    return base if rm is None else ("r", rver, base)
+    base = base if rm is None else ("r", rver, base)
+    acc = _access.current()
+    return base if acc is None else ("a", acc.token(store), base)
 
 
 def primary_swap(store=None, dedup: bool | None = None):
@@ -607,10 +625,33 @@ def primary_swap(store=None, dedup: bool | None = None):
             dedup = False
     if not dedup:
         return None
+    acc = _access.current()
+    if acc is not None:
+        return _account_swap(store, acc)
     u = _swap_set(store)
     if not u:
         return None
     return store.primary_swap(u, _listed_hidden(store))
+
+
+def _account_swap(store, acc):
+    """``primary_swap`` for an account that doesn't see the whole library:
+    a group whose primary it can't see is listed by a member it can (the
+    tracks it can't see join the swap's sets).  Kept per allowlist, never in
+    the store's one-slot memo — an account that sees everything doesn't
+    rebuild its swap after a restricted one's request."""
+    u = acc.union(_swap_set(store), store)
+    h = acc.union(_listed_hidden(store), store)
+    if not u:
+        return None
+    key = (id(u), id(h), getattr(store, "_browse_seq", None),
+           getattr(store, "_mutation_seq", None))
+    hit = getattr(acc, "_swap_memo", None)
+    if hit is not None and hit[0] == key and hit[1] is u and hit[2] is h:
+        return hit[3]
+    swap = store.primary_swap(u, h, keep=False)
+    acc._swap_memo = (key, u, h, swap)
+    return swap
 
 
 def _removing() -> tuple[frozenset | None, int]:
@@ -654,7 +695,9 @@ def swap_token(store=None):
     _cp, ver = _hidden_cant_play(store)
     rm, rver = _removing()
     base = off if ver is None else (off, ver)
-    return base if rm is None else ("r", rver, base)
+    base = base if rm is None else ("r", rver, base)
+    acc = _access.current()
+    return base if acc is None else ("a", acc.token(store), base)
 
 
 def offline_marker(store=None) -> Callable[[dict], str | None] | None:
@@ -674,6 +717,9 @@ def mark_rows(rows, store=None, snap: Snapshot | None = None) -> list:
     that can't play right now — copies, never the caller's / store's dicts.
     Nothing is added in ``show`` mode or while every root is reachable."""
     _touch()
+    acc = _access.current()
+    if acc is not None:
+        rows = _account_dups(rows, store, acc)
     if mode(store) == "show":
         return rows if isinstance(rows, list) else list(rows)
     snap = snap or snapshot(store)
@@ -683,6 +729,35 @@ def mark_rows(rows, store=None, snap: Snapshot | None = None) -> list:
     for r in rows:
         k = snap.kind_of(r) if isinstance(r, dict) else None
         out.append({**r, "offline": k} if k else r)
+    return out
+
+
+def _account_dups(rows, store, acc) -> list:
+    """``rows`` as an account that doesn't see the whole library is shown
+    them: a row whose duplicate group has fewer than two members it sees
+    names no group (copies — the stored and cached dicts stay whole), so it
+    can't tell a copy it doesn't see exists."""
+    if store is None:
+        from soniqboom.core.store import get_store
+        store = get_store()
+    groups = getattr(store, "_tag_dup_group", None) or {}
+    seen: dict = {}
+    out = []
+    for r in rows:
+        gid = r.get("duplicate_group_id") if isinstance(r, dict) else None
+        if gid:
+            ok = seen.get(gid)
+            if ok is None:
+                n = 0
+                for m in list(groups.get(gid) or ()):
+                    if acc.allows_id(m, store):
+                        n += 1
+                        if n >= 2:
+                            break
+                ok = seen[gid] = n >= 2
+            if not ok:
+                r = {**r, "duplicate_group_id": None, "is_duplicate_primary": True}
+        out.append(r)
     return out
 
 
@@ -807,7 +882,8 @@ def player_page(fetch: Callable[[int, int], list], offset: int, limit: int,
     snap = snapshot(store)
     if mode(store) == "show" or not snap:
         snap = None
-    rules = _union("skip+", skip_rules.skip_ids(store) or None, _removing()[0])
+    rules = _with_account(_union("skip+", skip_rules.skip_ids(store) or None,
+                                 _removing()[0]), store)
     if snap is None and not rules:
         off = max(0, int(offset))
         rows = fetch(off, limit)
@@ -849,14 +925,24 @@ def state(store=None) -> dict:
     roots = [dict(r) for r in roots if r.get("path") not in gone]
     rm, rver = _removing()
     from soniqboom.core import skip_rules
+    cant = cant_play_ids(store)[0]
+    unavailable = ((len(snap.unavailable) - (len(snap.unavailable & rm) if rm else 0))
+                   if snap else 0)
+    acc = _access.current()
+    if acc is not None:
+        # (an account that doesn't see the whole library: only its roots,
+        # only the tracks it can open counted)
+        roots = [r for r in roots if acc.allows_root(r.get("path_hash"), store)]
+        hid = acc.hidden_ids(store)
+        cant = cant - hid if cant else cant
+        unavailable = len(snap.unavailable - hid - (rm or frozenset())) if snap else 0
     return {"mode": m, "token": _token(store, m, snap),
             "unplayable_mode": unplay_mode(store),
-            "cant_play": len(cant_play_ids(store)[0]),
+            "cant_play": len(cant),
             "seq": snap.seq, "skip_short_tunes": skip_rules.short_secs(store),
             "marks": skip_rules.marks_gen(),
             "tune_placeholders": skip_rules.placeholder_seconds(),
-            "unavailable": (len(snap.unavailable) - (len(snap.unavailable & rm) if rm else 0))
-                           if snap else 0,
+            "unavailable": unavailable,
             "removing": rver,
             "roots": roots}
 
@@ -909,7 +995,14 @@ def _running_loop():
         return None
 
 
+@_access.library_wide
 async def _broadcast_if_changed(force: bool = False) -> None:
+    """Send ``availability_changed`` when the whole library's token moved.
+    Library-wide (core/access.py): ``notify_changed`` is called from request
+    paths too (a can't-play mark, a share's members read, a folder removal),
+    and its timer and task inherit the caller's context — so this runs
+    unrestricted: ``_last_sent`` and the frame hold the whole library's token
+    (``api/library._broadcast`` gives each restricted socket its own)."""
     global _last_sent, _pending
     _pending = None
     try:

@@ -11,7 +11,8 @@
 * the sidebar counts and Artists right after a write,
 * first play (SID, MOD) to the first byte, cold and warm, and a seek
   (Range) on a cached render,
-* Subsonic ``getArtists`` (first and warm) and ``stream?format=mp3``.
+* Subsonic ``getArtists`` (first and warm) and ``stream?format=mp3``,
+* the duplicate re-group after a tag edit and the Duplicates view after it.
 
 The startup's browse rows and the Artists fold are also guarded as RATIOS
 (against the Pydantic model, against ``aggregate_artists``), so the +2.5 s
@@ -397,6 +398,65 @@ async def test_subsonic_get_artists(app, monkeypatch):
         first = await _ms(c, "/rest/getArtists.view", cap_ms=8000, **p)
         warm = await _best_ms(c, "/rest/getArtists.view", **p)
     assert first < 1500 and warm < 50, (first, warm)
+
+
+# ── duplicates ──────────────────────────────────────────────────────────────
+
+async def test_the_duplicate_regroup_after_an_edit(big, monkeypatch):
+    """A tag edit re-groups its keys' members only, read from the key index
+    (``scanner._DupKeyIndex``).  2.3.3 normalised every track of the key's
+    5-second bucket on every edit (the 50K album tracks at 210 s here: what
+    ``ref`` measures) and its Duplicates view re-grouped the whole library
+    after any write (270K: 1.3–2.5 s).  CPU time, so a parallel run passes:
+
+    * an edit in a bucket already filed (another track than the first edit's,
+      best of 3) — under 5 % of ``ref`` (measured 0.4 %);
+    * the first edit in a bucket files it: under 4 × ``ref`` (measured 1.7 ×);
+    * the Duplicates view right after an edit — under 100 ms (measured
+      0.4 ms)."""
+    from soniqboom.api import smart
+    from soniqboom.core import scanner
+    from soniqboom.core.duplicates import group_key_for
+    s, _b = big
+    monkeypatch.setattr(store_mod, "_store", s)
+    availability.reset_for_tests()
+    try:
+        mn = [i for i, t in s._tracks.items() if "/Main/" in t["path"]]
+        bucket = [s._tracks[i] for i in mn if s._tracks[i]["duration"] == 210.0]
+        assert len(bucket) > 40_000
+        ref = 1e9
+        for _ in range(2):
+            c = time.process_time()
+            for t in bucket:
+                group_key_for(t)
+            ref = min(ref, time.process_time() - c)
+        s.take_dup_dirty()                       # (the earlier tests' writes)
+        scanner._drop_dup_key_index(s)
+
+        async def edit(k):
+            s.update_track_fields(mn[700 + k], {"title": f"Dup Guard {k}"})
+            delta, _over = s.take_dup_dirty()
+            c = time.process_time()
+            assert await scanner._run_duplicate_detection_incremental(delta)
+            return time.process_time() - c
+        cold = await edit(0)
+        warm = min([await edit(k) for k in (1, 2, 3)])
+        msg = f"ref {ref * 1e3:.1f} ms, cold {cold * 1e3:.1f} ms, warm {warm * 1e3:.2f} ms"
+        assert warm < 0.05 * ref, msg
+        assert cold < 4 * ref, msg
+        from soniqboom.core import source_twins
+        await source_twins.refresh_async(s, regroup=False)  # (the twins map, once)
+        view = 1e9
+        for k in (4, 5, 6):
+            s.update_track_fields(mn[700 + k], {"title": f"Dup Guard {k}"})
+            c, w = time.process_time(), time.perf_counter()
+            await smart.list_duplicate_groups(limit=100)
+            assert time.perf_counter() - w < 1.0
+            view = min(view, time.process_time() - c)
+            assert not s._dup_dirty                        # (re-grouped by the view)
+        assert view < 0.1, f"Duplicates view after an edit: {view * 1e3:.1f} ms"
+    finally:
+        availability.reset_for_tests()
 
 
 # ── first play, seek ────────────────────────────────────────────────────────

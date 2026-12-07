@@ -1,0 +1,486 @@
+/* SPDX-FileCopyrightText: 2026 S.F. Cyris */
+/* SPDX-License-Identifier: AGPL-3.0-or-later */
+
+/* ── The medium (js/mobile/np_medium.js) ────────────────────────────────────
+   One drawing for two places: the phone's Now Playing deck (mobile.html,
+   linked after mobile-visuals.css; the host is #m-view-nowplaying) and the
+   desktop's Retro player bar (index.html; the host is .np-medium-host round
+   #player-art — js/player/bar_medium.js, sized in css/player-styles.css).
+   Under a host, .m-np carries the state (data-state, data-src="radio",
+   data-medium, data-variant, --np-pos, --npd-head) and holds the stage,
+   .m-np-cassette: the cassette, or the medium of the music's machine.  The
+   host rules keep an id's weight (:is() takes its heaviest argument) so they
+   outrank each page's own rules, as they did on the phone.  The cassette's
+   tokens are defaults (:where(): a page may set its own — the phone's light
+   scheme does, mobile.css). */
+:where(.m-np) {
+  --np-shell: linear-gradient(180deg, #2a2a2e 0%, #1a1a1d 55%, #121214 100%);
+  --np-shell-2: #26262a;
+  --np-shell-edge: #000;
+  --np-screw: #7b7f86;
+  --np-label: #2b2620;                 /* a charcoal kraft label (no cover) */
+  --np-label-rule: rgba(241,231,207,0.07);
+  --np-window: rgba(6,6,8,0.80);
+  --np-tape: #4a2d18;
+  --np-hub: #ece7da;
+}
+
+/* The cassette: shell with four screws, the label (cover), the reel window,
+   the head opening below; a glass sheen over it all */
+.m-np-cassette {
+  display: block;
+  position: relative;
+  width: 100%;
+  aspect-ratio: 1.6 / 1;           /* nothing in flow: WebKit sizes it by the ratio */
+  border-radius: 10px;
+  background:
+    radial-gradient(circle 5px at 3.4% 6%,  var(--np-screw) 0 2.5px, rgba(0,0,0,0.55) 3px 4px, transparent 4.5px),
+    radial-gradient(circle 5px at 96.6% 6%, var(--np-screw) 0 2.5px, rgba(0,0,0,0.55) 3px 4px, transparent 4.5px),
+    radial-gradient(circle 5px at 3.4% 94%, var(--np-screw) 0 2.5px, rgba(0,0,0,0.55) 3px 4px, transparent 4.5px),
+    radial-gradient(circle 5px at 96.6% 94%, var(--np-screw) 0 2.5px, rgba(0,0,0,0.55) 3px 4px, transparent 4.5px),
+    var(--np-shell);
+  box-shadow: 0 0 0 1px var(--np-shell-edge), 0 6px 14px rgba(0,0,0,0.45),
+              inset 0 1px 0 rgba(255,255,255,0.12);
+}
+.m-np-cassette::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  border-radius: inherit;
+  background: linear-gradient(155deg, rgba(255,255,255,0.12) 0%, transparent 38%);
+  pointer-events: none;
+}
+.m-np-cassette::after {
+  content: "";
+  position: absolute;
+  left: 22%; right: 22%; bottom: 0;
+  height: 11.5%;
+  background:
+    radial-gradient(circle 4px at 20% 58%, rgba(0,0,0,0.85) 0 3px, transparent 3.5px),
+    radial-gradient(circle 4px at 80% 58%, rgba(0,0,0,0.85) 0 3px, transparent 3.5px),
+    radial-gradient(circle 3px at 50% 62%, rgba(0,0,0,0.70) 0 2px, transparent 2.5px),
+    var(--np-shell-2);
+  clip-path: polygon(7% 0, 93% 0, 100% 100%, 0 100%);
+  box-shadow: inset 0 1px 0 rgba(255,255,255,0.10);
+}
+.m-np-art {
+  position: absolute;
+  left: 5.5%; right: 5.5%;
+  top: 10.4%; bottom: 19.2%;
+  overflow: hidden;
+  display: flex; align-items: center; justify-content: center;
+  border-radius: 5px;
+  font-size: 40px;
+  background:
+    repeating-linear-gradient(180deg, transparent 0 13px, var(--np-label-rule) 13px 14px),
+    var(--np-label);
+  box-shadow: inset 0 0 0 1px rgba(0,0,0,0.25);
+}
+.m-np-art img { object-position: 50% 30%; }
+/* The format glyph (no cover) sits on the label above the window */
+.m-np-art > span { bottom: 56%; }
+
+.m-np-tape {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  position: absolute;
+  z-index: 1;
+  left: 20%; right: 20%;
+  top: 40%; height: 34%;
+  padding: 0 4%;
+  border-radius: 14px;
+  background:
+    linear-gradient(180deg, transparent calc(80% - 1px), rgba(74,45,24,0.9) calc(80% - 1px) calc(80% + 1px), transparent calc(80% + 1px)),
+    var(--np-window);
+  box-shadow: inset 0 2px 6px rgba(0,0,0,0.8), 0 0 0 2px rgba(0,0,0,0.55), 0 0 0 3px rgba(255,255,255,0.10);
+}
+/* A reel: the tape pack (its radius follows --np-pos: full → empty on the
+   left, empty → full on the right; a station sits in the middle) round a hub */
+.m-np-reel {
+  --pos: var(--np-pos, 0);
+  --pack: calc(40% + 60% * (1 - var(--pos)));
+  position: relative;
+  height: 90%;
+  aspect-ratio: 1 / 1;
+  border-radius: 50%;
+  background: radial-gradient(closest-side, var(--np-tape) calc(var(--pack) - 2%), transparent var(--pack));
+}
+.m-np-reel + .m-np-reel { --pack: calc(40% + 60% * var(--pos)); }
+.m-np[data-src="radio"] .m-np-reel { --pos: 0.5; }
+.m-np-reel i {
+  position: absolute;
+  inset: 30%;
+  border-radius: 50%;
+  background: var(--np-hub);
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath fill-rule='evenodd' d='M0 12a12 12 0 1 0 24 0a12 12 0 1 0 -24 0z M4.5 12a7.5 7.5 0 1 0 15 0a7.5 7.5 0 1 0 -15 0z'/%3E%3Crect x='10.9' y='4' width='2.2' height='3.4'/%3E%3Crect x='10.9' y='4' width='2.2' height='3.4' transform='rotate(60 12 12)'/%3E%3Crect x='10.9' y='4' width='2.2' height='3.4' transform='rotate(120 12 12)'/%3E%3Crect x='10.9' y='4' width='2.2' height='3.4' transform='rotate(180 12 12)'/%3E%3Crect x='10.9' y='4' width='2.2' height='3.4' transform='rotate(240 12 12)'/%3E%3Crect x='10.9' y='4' width='2.2' height='3.4' transform='rotate(300 12 12)'/%3E%3C/svg%3E") center / contain no-repeat;
+          mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath fill-rule='evenodd' d='M0 12a12 12 0 1 0 24 0a12 12 0 1 0 -24 0z M4.5 12a7.5 7.5 0 1 0 15 0a7.5 7.5 0 1 0 -15 0z'/%3E%3Crect x='10.9' y='4' width='2.2' height='3.4'/%3E%3Crect x='10.9' y='4' width='2.2' height='3.4' transform='rotate(60 12 12)'/%3E%3Crect x='10.9' y='4' width='2.2' height='3.4' transform='rotate(120 12 12)'/%3E%3Crect x='10.9' y='4' width='2.2' height='3.4' transform='rotate(180 12 12)'/%3E%3Crect x='10.9' y='4' width='2.2' height='3.4' transform='rotate(240 12 12)'/%3E%3Crect x='10.9' y='4' width='2.2' height='3.4' transform='rotate(300 12 12)'/%3E%3C/svg%3E") center / contain no-repeat;
+  animation: m-np-reel 2.4s linear infinite;
+  animation-play-state: paused;
+}
+.m-np[data-state="playing"] .m-np-reel i { animation-play-state: running; }
+@keyframes m-np-reel { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) {
+  .m-np-reel i { animation: none; }
+}
+
+/* ── The medium in the deck (np_medium.js): retro music shows its machine's
+   medium in the cassette's place — a 5¼" or a 3½" floppy, a 3" disk, a
+   cartridge, a CD — in a smoked bay of the same 1.6 : 1 stage (so the sizing above
+   holds).  The SVG (.m-npd-body) stands still; what moves is plain elements
+   with CSS animations: the magnetic disk turns while it plays (paused: still;
+   reduced motion: never), the head steps across the read window by track
+   (--npd-head, np_visuals.js), a shutter opens while it plays, a cartridge's
+   label shows a slow glint and fills its strip with --np-pos.  The cover sits
+   on the label (--npd-al … --npd-op, nowplaying.js paintMedium).  Stage units:
+   160 × 100 (x: ÷ 1.6 for %). ─────────────────────────────────────────── */
+:is(#m-view-nowplaying, .np-medium-host) .m-np {
+  --npd-bay: radial-gradient(120% 95% at 50% 38%, #3a3c41 0%, #26282c 58%, #18191c 100%);
+  --npd-led-off: #12301a;
+}
+@media (prefers-color-scheme: light) {
+  #m-view-nowplaying .m-np {
+    --npd-bay: radial-gradient(120% 95% at 50% 38%, #9a9ea5 0%, #858990 62%, #74787f 100%);
+    --npd-led-off: #2c4a33;
+  }
+}
+:is(#m-view-nowplaying, .np-medium-host) .m-np[data-medium] .m-np-cassette {
+  container-type: inline-size;
+  isolation: isolate;
+  border-radius: 12px;
+  background:
+    repeating-linear-gradient(90deg, rgba(255,255,255,0.018) 0 1px, transparent 1px 4px),
+    var(--npd-bay);
+  box-shadow: inset 0 3px 12px rgba(0,0,0,0.8), inset 0 0 0 1px rgba(0,0,0,0.7), 0 1px 0 rgba(255,255,255,0.09);
+}
+:is(#m-view-nowplaying, .np-medium-host) .m-np[data-medium] .m-np-cassette::before { z-index: 8; }   /* the smoked window's sheen */
+:is(#m-view-nowplaying, .np-medium-host) .m-np[data-medium] .m-np-cassette::after { display: none; }
+:is(#m-view-nowplaying, .np-medium-host) .m-np[data-medium] .m-np-tape { display: none; }
+/* a cartridge stands in a slot: its lip over the contact edge */
+:is(#m-view-nowplaying, .np-medium-host) .m-np[data-medium="cart"] .m-np-cassette::after {
+  display: block;
+  left: 5%; right: 5%; bottom: 0;
+  height: 6%;
+  z-index: 7;
+  clip-path: none;
+  border-radius: 3px 3px 0 0;
+  background: linear-gradient(180deg, #3a3c41 0%, #1b1c1f 35%, #0b0b0c 100%);
+  box-shadow: inset 0 1px 0 rgba(255,255,255,0.18), 0 -2px 4px rgba(0,0,0,0.55);
+}
+:is(#m-view-nowplaying, .np-medium-host) .m-npd { position: absolute; inset: 0; pointer-events: none; }
+:is(#m-view-nowplaying, .np-medium-host) .m-npd > * { position: absolute; display: block; }
+:is(#m-view-nowplaying, .np-medium-host) .m-npd-body {
+  inset: 0; width: 100%; height: 100%;
+  z-index: 2;
+  overflow: visible;
+  filter: drop-shadow(0 0.9cqw 1.3cqw rgba(0,0,0,0.6));
+}
+/* The label: the cover (or the format glyph) on it */
+:is(#m-view-nowplaying, .np-medium-host) .m-np[data-medium] .m-np-art {
+  left: var(--npd-al); top: var(--npd-at); right: auto; bottom: auto;
+  width: var(--npd-aw); height: var(--npd-ah);
+  z-index: 5;
+  border-radius: 1px;
+  font-size: var(--npd-gs, 30px);
+  background: none;
+  box-shadow: none;
+}
+:is(#m-view-nowplaying, .np-medium-host) .m-np[data-medium] .m-np-art img {
+  object-position: var(--npd-op, 50% 30%);
+  outline: 1px solid rgba(0,0,0,0.22);
+  outline-offset: -1px;
+}
+:is(#m-view-nowplaying, .np-medium-host) .m-np[data-medium] .m-np-art > span { bottom: 0; filter: drop-shadow(0 1px 0 rgba(0,0,0,0.25)); }
+
+/* The magnetic disk, seen through the hub opening and the read window */
+:is(#m-view-nowplaying, .np-medium-host) .m-npd-disk {
+  z-index: 0;
+  border-radius: 50%;
+  --npd-sheen: rgba(255,236,214,0.11);
+  background:
+    radial-gradient(circle 1.45cqw at 50% 19.7%, rgba(236,228,206,0.95) 0 1.1cqw, transparent 1.4cqw),  /* the index hole */
+    conic-gradient(from 10deg, transparent 0deg, var(--npd-sheen) 34deg, transparent 72deg, transparent 182deg, var(--npd-sheen) 220deg, transparent 262deg),
+    radial-gradient(closest-side, #b9bec5 0 8%, #5a5f66 11%, #0c0c0e 13% 21.6%, transparent 22% 28.4%, #2c1d13 28.8% 99%, transparent 100%),
+    repeating-conic-gradient(#6b4c33 0 5deg, #573d28 5deg 10deg);
+  animation: m-npd-spin 0.9s linear infinite;     /* (a drive's 300 rpm, slowed so the eye can follow it) */
+  animation-play-state: paused;
+}
+:is(#m-view-nowplaying, .np-medium-host) .m-np[data-medium="floppy525"] .m-npd-disk { left: 21.875%; top: 5%; width: 56.25%; height: 90%; }
+:is(#m-view-nowplaying, .np-medium-host) .m-np[data-medium="disk3"] .m-npd-disk {
+  left: 28.75%; top: 24%; width: 42.5%; height: 68%;
+  background:
+    conic-gradient(from 10deg, transparent 0deg, var(--npd-sheen) 34deg, transparent 72deg, transparent 182deg, var(--npd-sheen) 220deg, transparent 262deg),
+    radial-gradient(closest-side, #c3c7cd 0 9%, #62666d 12%, #0c0c0e 14% 16%, transparent 16.5% 24.4%, #2a1c12 24.8% 99%, transparent 100%),
+    repeating-conic-gradient(#e2ddd2 0 6deg, #c9c3b6 6deg 12deg);
+}
+:is(#m-view-nowplaying, .np-medium-host) .m-np[data-medium="floppy35"] .m-npd-disk {
+  left: 23.75%; top: 12%; width: 52.5%; height: 84%;
+  --npd-sheen: rgba(255,236,214,0.16);
+  background:
+    conic-gradient(from 10deg, transparent 0deg, var(--npd-sheen) 24deg, transparent 50deg, transparent 150deg, rgba(0,0,0,0.35) 175deg, transparent 205deg, transparent 260deg, var(--npd-sheen) 290deg, transparent 320deg),
+    radial-gradient(closest-side, #2c1d13 0 99%, transparent 100%);
+}
+:is(#m-view-nowplaying, .np-medium-host) .m-np[data-state="playing"] .m-npd-disk { animation-play-state: running; }
+@keyframes m-npd-spin { to { transform: rotate(360deg); } }
+
+/* The head in the read window: it steps from the outer track inwards */
+:is(#m-view-nowplaying, .np-medium-host) .m-npd-head {
+  z-index: 1;
+  border-radius: 1px;
+  background: linear-gradient(90deg, #5d6269, #dde1e6 45%, #b4b9c0 60%, #7d838b);
+  box-shadow: 0 0 0 0.5px #000, 0 1px 2px rgba(0,0,0,0.7);
+  transition: transform 90ms linear;
+}
+:is(#m-view-nowplaying, .np-medium-host) .m-npd-head i { position: absolute; left: 18%; right: 18%; top: 45%; height: 1px; background: #23262a; }
+:is(#m-view-nowplaying, .np-medium-host) .m-np[data-medium="floppy525"] .m-npd-head {
+  left: 48.125%; top: 83.4%; width: 3.75%; height: 3.2%;
+  transform: translateY(calc(var(--npd-head, 0) * -468.75%));
+}
+:is(#m-view-nowplaying, .np-medium-host) .m-np[data-medium="disk3"] .m-npd-head {
+  left: 48.4375%; top: 84.7%; width: 3.125%; height: 2.6%;
+  transform: translateY(calc(var(--npd-head, 0) * -461%));
+}
+:is(#m-view-nowplaying, .np-medium-host) .m-np[data-medium="floppy35"] .m-npd-head {
+  left: 47.8125%; top: 14.6%; width: 4.375%; height: 2.6%;
+  transform: translateY(calc(var(--npd-head, 0) * 769%));
+}
+
+/* Shutters: open while it plays */
+:is(#m-view-nowplaying, .np-medium-host) .m-npd-shutter {
+  z-index: 3;
+  filter: drop-shadow(0 0.25cqw 0.35cqw rgba(0,0,0,0.55));
+  transition: transform 0.7s cubic-bezier(0.5, 0, 0.2, 1);
+}
+:is(#m-view-nowplaying, .np-medium-host) .m-npd-shutter svg { display: block; width: 100%; height: 100%; }
+:is(#m-view-nowplaying, .np-medium-host) .m-npd-shutter35 { left: 31.25%; top: 4%; width: 25.625%; height: 38%; }
+:is(#m-view-nowplaying, .np-medium-host) .m-npd-shutter3 { left: 45.625%; top: 68%; width: 8.75%; height: 24%; }
+:is(#m-view-nowplaying, .np-medium-host) .m-np[data-state="playing"] .m-npd-shutter35 { transform: translateX(45.12%); }
+:is(#m-view-nowplaying, .np-medium-host) .m-np[data-state="playing"] .m-npd-shutter3 { transform: translateX(114.3%); }
+
+/* A floppy's label: the title, written */
+:is(#m-view-nowplaying, .np-medium-host) .m-npd-scrawl {
+  z-index: 6;
+  padding-left: 0.6cqw;
+  font: 400 3.2cqw/3.44cqw "Marker Felt", "Noteworthy", "Bradley Hand", "Segoe Print", "Comic Sans MS", cursive;
+  color: #2142a8;
+  overflow: hidden;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  overflow-wrap: anywhere;
+  transform: rotate(-1.2deg);
+  transform-origin: 0 0;
+}
+/* The 5¼" label: the title beside the cover, on 6-unit rules (3.75cqw); with no
+   cover it runs the label's width, the header moves to the left and the glyph
+   sits small in the label's corner (where :has is unknown, the cover's layout) */
+:is(#m-view-nowplaying, .np-medium-host) .m-np[data-medium="floppy525"] .m-npd-scrawl { font-size: 3.7cqw; line-height: 3.75cqw; }
+:is(#m-view-nowplaying, .np-medium-host) .m-np[data-medium="floppy525"] .m-np-cassette:has(.m-np-art img.loaded) .npd-hn,
+:is(#m-view-nowplaying, .np-medium-host) .m-np[data-medium="floppy525"] .m-np-cassette:not(:has(.m-np-art img.loaded)) .npd-hc { display: none; }
+:is(#m-view-nowplaying, .np-medium-host) .m-np[data-medium="floppy525"] .m-np-cassette:not(:has(.m-np-art img.loaded)) .m-np-art {
+  left: 67.5%; top: 22.4%; width: 7.75%; height: 10.6%;
+}
+:is(#m-view-nowplaying, .np-medium-host) .m-np[data-medium="floppy525"] .m-np-cassette:not(:has(.m-np-art img.loaded)) .m-np-art > span { font-size: 6cqw; }
+:is(#m-view-nowplaying, .np-medium-host) .m-np[data-medium="floppy525"] .m-np-cassette:not(:has(.m-np-art img.loaded)) .m-npd-scrawl {
+  left: 24.75% !important; width: 41.5% !important;     /* (over the box's own inline place, np_medium.js) */
+}
+/* No cover on a 3" or 3½" disk or a cartridge: the title on its label (the
+   cover, when it comes, lies over it) and the glyph in the label's corner */
+:is(#m-view-nowplaying, .np-medium-host) .m-npd-under { z-index: 4; }
+:is(#m-view-nowplaying, .np-medium-host) .m-npd-print {
+  z-index: 4;
+  overflow: hidden;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  overflow-wrap: anywhere;
+  font: 700 3.6cqw/1.12 var(--np-face);
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+  color: #fff;
+  text-shadow: 0 0.25cqw 0 rgba(0,0,0,0.45);
+}
+:is(#m-view-nowplaying, .np-medium-host) .m-np:is([data-medium="floppy35"], [data-medium="disk3"], [data-medium="cart"]) .m-np-art > span {
+  left: auto; top: auto; right: 4%; bottom: 5%;
+  font-size: 6cqw;
+}
+/* A cartridge's label: the platform strip (filling with the position) and a glint */
+:is(#m-view-nowplaying, .np-medium-host) .m-npd-band {
+  z-index: 6;
+  display: flex;
+  align-items: center;
+  padding: 0 1.2cqw;
+  overflow: hidden;
+  background: linear-gradient(180deg, rgba(0,0,0,0.62), rgba(0,0,0,0.78));
+  box-shadow: inset 0 1px 0 rgba(255,255,255,0.16);
+}
+:is(#m-view-nowplaying, .np-medium-host) .m-npd-band b {
+  font: 700 2.3cqw/1 var(--np-face);
+  letter-spacing: 0.2em;
+  color: #f4f1ea;
+  white-space: nowrap;
+}
+:is(#m-view-nowplaying, .np-medium-host) .m-npd-fill {
+  position: absolute;
+  left: 0; right: 0; bottom: 0;
+  height: 0.55cqw;
+  background: var(--np-amber, #ffb12b);
+  box-shadow: 0 0 0.6cqw rgba(255,177,43,0.7);
+  transform: scaleX(var(--np-pos, 0));
+  transform-origin: 0 50%;
+}
+:is(#m-view-nowplaying, .np-medium-host) .m-np[data-medium="cart"] .m-np-art::after {
+  content: "";
+  position: absolute;
+  inset: -10% 0;
+  z-index: 2;
+  background: linear-gradient(105deg, transparent 38%, rgba(255,255,255,0.26) 50%, transparent 62%);
+  transform: translateX(-110%);
+  pointer-events: none;
+}
+:is(#m-view-nowplaying, .np-medium-host) .m-np[data-medium="cart"][data-state="playing"] .m-np-art::after { animation: m-npd-glint 6s ease-in-out infinite; }
+@keyframes m-npd-glint { 0% { transform: translateX(-110%); } 38%, 100% { transform: translateX(110%); } }
+
+/* The activity lamp: green while it plays (the Retro lamp legend) */
+:is(#m-view-nowplaying, .np-medium-host) .m-npd-led {
+  z-index: 6;
+  right: 4.2%; bottom: 9%;
+  width: 1.7cqw; height: 1.7cqw;
+  border-radius: 50%;
+  background: var(--npd-led-off);
+  box-shadow: inset 0 1px 1px rgba(0,0,0,0.6), 0 0 0 1px rgba(0,0,0,0.5);
+}
+:is(#m-view-nowplaying, .np-medium-host) .m-npd-led::after {
+  content: "DRIVE";
+  position: absolute;
+  right: 0; top: 150%;
+  font: 700 1.5cqw/1 var(--np-face);
+  letter-spacing: 0.16em;
+  color: var(--np-print-2, #a3a9b2);
+  white-space: nowrap;
+}
+:is(#m-view-nowplaying, .np-medium-host) .m-np[data-medium="cart"] .m-npd-led { bottom: 14%; }
+:is(#m-view-nowplaying, .np-medium-host) .m-np:is([data-medium="cart"], [data-medium="cd"]) .m-npd-led::after { content: "PLAY"; }
+:is(#m-view-nowplaying, .np-medium-host) .m-np[data-state="playing"] .m-npd-led {
+  background: #48f07a;
+  box-shadow: 0 0 1.2cqw rgba(72,240,122,0.85), 0 0 0.3cqw #d9ffe4, 0 0 0 1px rgba(0,0,0,0.4);
+}
+/* A CD, label side up in an open tray (np_medium.js _cd): the disc, the
+   cover printed on it (a ring between the clear hub and the rim) and the rim
+   band with the platform's name turn together while it plays — slower as the
+   pickup moves out (constant linear velocity: np_visuals.js sets their
+   playbackRate); the sled's tail slides out along the slot with the radius
+   (--npd-head).  The disc's square: x 16…106, y 5…95 of the stage. */
+:is(#m-view-nowplaying, .np-medium-host) .m-np[data-medium="cd"] .m-npd-body { z-index: 0; filter: none; }
+:is(#m-view-nowplaying, .np-medium-host) .m-npd-sled {
+  z-index: 1;
+  left: 46.719%; top: 45%; width: 27.5%; height: 10%;
+  filter: drop-shadow(0 0.2cqw 0.3cqw rgba(0,0,0,0.7));
+  transform: translateX(calc(var(--npd-head, 0) * 56.25%));
+  transition: transform 0.25s linear;
+}
+:is(#m-view-nowplaying, .np-medium-host) :is(.m-npd-sled, .m-npd-cd, .m-npd-cdring) svg {
+  position: absolute; inset: 0;
+  display: block; width: 100%; height: 100%;
+}
+:is(#m-view-nowplaying, .np-medium-host) :is(.m-npd-cd, .m-npd-cdring, .m-npd-cdglare) {
+  left: 10%; top: 5%; width: 56.25%; height: 90%;
+  border-radius: 50%;
+}
+:is(#m-view-nowplaying, .np-medium-host) .m-npd-cd { z-index: 2; }
+:is(#m-view-nowplaying, .np-medium-host) .m-npd-cdring { z-index: 6; }
+:is(#m-view-nowplaying, .np-medium-host) .m-npd-cdglare {
+  z-index: 7;
+  background:
+    linear-gradient(128deg, rgba(255,255,255,0.20) 0%, rgba(255,255,255,0.05) 24%, transparent 38%,
+                    transparent 64%, rgba(255,255,255,0.07) 80%, transparent 94%);
+}
+:is(#m-view-nowplaying, .np-medium-host) .m-npd-cd,
+:is(#m-view-nowplaying, .np-medium-host) .m-npd-cdring,
+:is(#m-view-nowplaying, .np-medium-host) .m-np[data-medium="cd"] .m-np-art {
+  animation: m-npd-spin 3s linear infinite;     /* (a CD's 500 → 200 rpm, slowed so the eye can follow) */
+  animation-play-state: paused;
+  will-change: transform;
+}
+:is(#m-view-nowplaying, .np-medium-host) .m-np[data-medium="cd"][data-state="playing"] :is(.m-npd-cd, .m-npd-cdring, .m-np-art) { animation-play-state: running; }
+/* Waiting for sound (data-wait: the desktop bar, js/player/bar_medium.js — a
+   track buffering, a station tuning): the tape and the discs stop where they
+   are, and a cartridge's label stops glinting; the deck stays "playing"
+   (shutters, lamps), so a short wait doesn't flicker. */
+.m-np[data-state="playing"][data-wait] .m-np-reel i,
+:is(#m-view-nowplaying, .np-medium-host) .m-np[data-state="playing"][data-wait] .m-npd-disk,
+:is(#m-view-nowplaying, .np-medium-host) .m-np[data-medium="cd"][data-state="playing"][data-wait] :is(.m-npd-cd, .m-npd-cdring, .m-np-art),
+:is(#m-view-nowplaying, .np-medium-host) .m-np[data-medium="cart"][data-state="playing"][data-wait] .m-np-art::after { animation-play-state: paused; }
+/* the metal face (from the stacking ring out: the mirror band, the face, the
+   clear edge) with its grooves; over it the rainbow and the light's streaks */
+:is(#m-view-nowplaying, .np-medium-host) .m-npd-cd::before,
+:is(#m-view-nowplaying, .np-medium-host) .m-npd-cd::after {
+  content: "";
+  position: absolute; inset: 0;
+  z-index: 0;
+  border-radius: 50%;
+  -webkit-mask: radial-gradient(circle closest-side, transparent 28.6%, #000 29%);
+          mask: radial-gradient(circle closest-side, transparent 28.6%, #000 29%);
+}
+:is(#m-view-nowplaying, .np-medium-host) .m-npd-cd::before {
+  background:
+    repeating-radial-gradient(circle closest-side, rgba(0,0,0,0.055) 0, transparent 1.5%, rgba(0,0,0,0.055) 3%),
+    radial-gradient(circle closest-side, #eef0f2 0 37%, #d3d7dc 38.4%, #c7cbd1 62%, #d9dce0 80%, #bfc3c9 96.6%, #8f959c 97%, #6c7178 100%);
+}
+:is(#m-view-nowplaying, .np-medium-host) .m-npd-cd::after {
+  background:
+    conic-gradient(from 15deg, transparent 0deg, rgba(255,90,170,0.30) 14deg, rgba(255,210,90,0.34) 26deg, rgba(110,240,170,0.30) 38deg,
+                   rgba(90,170,255,0.32) 50deg, rgba(170,110,255,0.24) 62deg, transparent 78deg, transparent 180deg,
+                   rgba(255,90,170,0.26) 194deg, rgba(255,210,90,0.30) 206deg, rgba(110,240,170,0.26) 218deg,
+                   rgba(90,170,255,0.28) 230deg, rgba(170,110,255,0.20) 242deg, transparent 258deg),
+    conic-gradient(from 300deg, rgba(255,255,255,0.42) 0deg, transparent 22deg, transparent 158deg,
+                   rgba(255,255,255,0.30) 180deg, transparent 202deg, transparent 338deg, rgba(255,255,255,0.42) 360deg);
+}
+:is(#m-view-nowplaying, .np-medium-host) .m-npd-cd[data-tone="black"]::before {
+  background:
+    repeating-radial-gradient(circle closest-side, rgba(255,255,255,0.03) 0, transparent 1.5%, rgba(255,255,255,0.03) 3%),
+    radial-gradient(circle closest-side, #6c7178 0 37%, #2a2c30 38.4%, #141518 62%, #1c1d21 80%, #111214 96.6%, #3c3f45 97%, #26282c 100%);
+}
+:is(#m-view-nowplaying, .np-medium-host) .m-npd-cd[data-tone="black"]::after { opacity: 0.5; }
+:is(#m-view-nowplaying, .np-medium-host) .m-npd-cd svg { z-index: 1; }
+/* With no cover: the title printed above the hub (the cover lies over it) and
+   the format glyph below it; the cover itself is a ring between hub and rim */
+:is(#m-view-nowplaying, .np-medium-host) .m-npd-cdt {
+  position: absolute;
+  z-index: 2;
+  left: 22.5%; width: 55%; top: 18.3%; height: 12.6%;
+  overflow: hidden;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-box-pack: center;
+  -webkit-line-clamp: 2;
+  overflow-wrap: anywhere;
+  text-align: center;
+  font: 700 3.05cqw/1.1 var(--np-face);
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: #25282d;
+}
+:is(#m-view-nowplaying, .np-medium-host) .m-npd-cd[data-tone="black"] .m-npd-cdt { color: #e6e8eb; }
+:is(#m-view-nowplaying, .np-medium-host) .m-np[data-medium="cd"] .m-np-art {
+  border-radius: 50%;
+  -webkit-mask: radial-gradient(circle closest-side, transparent 38.2%, #000 38.6%, #000 96.6%, transparent 97%);
+          mask: radial-gradient(circle closest-side, transparent 38.2%, #000 38.6%, #000 96.6%, transparent 97%);
+}
+:is(#m-view-nowplaying, .np-medium-host) .m-np[data-medium="cd"] .m-np-art img { outline: none; }
+:is(#m-view-nowplaying, .np-medium-host) .m-np[data-medium="cd"] .m-np-art > span {
+  inset: 70% 0 16.5% 0;
+  filter: drop-shadow(0 0 0.5cqw rgba(255,255,255,0.6));     /* (lifts it off the black disc) */
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :is(#m-view-nowplaying, .np-medium-host) .m-npd-disk,
+  :is(#m-view-nowplaying, .np-medium-host) .m-npd-cd,
+  :is(#m-view-nowplaying, .np-medium-host) .m-npd-cdring,
+  :is(#m-view-nowplaying, .np-medium-host) .m-np[data-medium="cd"] .m-np-art,
+  :is(#m-view-nowplaying, .np-medium-host) .m-np[data-medium="cart"][data-state="playing"] .m-np-art::after { animation: none; }
+  :is(#m-view-nowplaying, .np-medium-host) .m-npd-shutter,
+  :is(#m-view-nowplaying, .np-medium-host) .m-npd-head,
+  :is(#m-view-nowplaying, .np-medium-host) .m-npd-sled { transition: none; }
+}

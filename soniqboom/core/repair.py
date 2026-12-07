@@ -1422,7 +1422,7 @@ async def _run_repair(
             except Exception:
                 log.debug("Repair: album cache refresh failed", exc_info=True)
         # A changed title/artist alters the duplicate-group signature
-        # (``_group_key(title, artist, duration)``).  Without recomputing,
+        # (``duplicates.group_key_for``: title, artist, duration).  Without recomputing,
         # the stale ``is_duplicate_primary`` flags keep collapsing
         # now-distinct tracks under duplicate-filtering — e.g. four .hvl
         # modules that were all titled "HVL" stay merged into one row even
@@ -1436,12 +1436,6 @@ async def _run_repair(
                          n, prog.repaired)
             except Exception:
                 log.warning("Repair: duplicate-group recompute failed", exc_info=True)
-
-
-# The fields ``duplicates.compute_duplicate_groups`` reads (group key: title,
-# artist/album_artist, duration; primary pick: format, bitrate, added_at).
-_DUP_FIELDS = ("id", "title", "artist", "album_artist", "duration", "format",
-               "bitrate", "added_at")
 
 
 async def recompute_duplicate_groups_now() -> int:
@@ -1471,16 +1465,16 @@ async def _recompute_duplicate_groups_now_locked() -> int:
     """
     from soniqboom.core.store import get_store
     from soniqboom.core.duplicates import compute_duplicate_groups
+    from soniqboom.core.scanner import duplicate_grouping_input
 
     store = get_store()
-    tracks = store.all_tracks()
-    if not tracks:
+    if not store._tracks:
         return 0
-    snap: list[dict] = []
-    for i in range(0, len(tracks), 20_000):
-        snap.extend({k: t[k] for k in _DUP_FIELDS if k in t}
-                    for t in tracks[i:i + 20_000])
-        await asyncio.sleep(0)
+    # (the full pass's input: paths included — catalogue tunes are grouped
+    # only with the library file they are, from a current twin map)
+    from soniqboom.core import source_twins
+    await source_twins.refresh_async(store, regroup=False, if_stale=True)
+    snap = await duplicate_grouping_input(store)
     annotations = await asyncio.to_thread(compute_duplicate_groups, snap)
     from soniqboom.core import folder_album
     written: list[str] = []
@@ -1772,6 +1766,56 @@ async def rename_formats_once(store=None) -> dict:
     return {"renamed": renamed}
 
 
+# ── SoundMon 1.0 renders ────────────────────────────────────────────────────
+# soundmonrender's renders of SoundMon 1.0 modules are cached under uade's key
+# (``soundmon1.RENDER_REV``): a new revision drops them once, so the next play
+# renders the module again.  The route goes by the file's content, so every
+# track under a SoundMon name is swept — a record not yet re-read (an online
+# catalogue row) may hold a 1.0 render under its old label; the later
+# versions' uade renders under those names are made again too.  Their meter
+# files and measured loudness stay (as on every eviction; an output-stage
+# change moved the loudness of "reaching for the sky" by 0.1 LU).
+SOUNDMON1_RENDERS_KEY = "soundmon1_render_rev"
+
+
+def _soundmon_track(t: dict) -> bool:
+    """Might a soundmonrender render of ``t`` be cached: a "SoundMon 1.0"
+    record, or a file (an archive member: its name) under a SoundMon name?"""
+    from soniqboom.core import soundmon1
+    if t.get("format") == soundmon1.FORMAT:
+        return True
+    name = str(t.get("path") or "").split("::")[-1].replace("\\", "/").rsplit("/", 1)[-1]
+    low = name.lower()
+    return ("bp" in low or "sndmon" in low) and soundmon1.is_soundmon_name(name)
+
+
+async def drop_soundmon1_renders_once(store=None) -> dict:
+    """Drop the cached renders of every SoundMon track (``_soundmon_track``)
+    once per ``soundmon1.RENDER_REV`` (config ``SOUNDMON1_RENDERS_KEY``).
+    Returns ``{"dropped": n}`` (cache entries, their transcodes included) or
+    ``{"skipped": True}``."""
+    from soniqboom.core import conversion_cache, soundmon1
+    if store is None:
+        from soniqboom.core.store import get_store
+        store = get_store()
+    if store.get_config(SOUNDMON1_RENDERS_KEY) == soundmon1.RENDER_REV:
+        return {"skipped": True}
+    ids = list(store._tracks)
+    get = store._tracks.get
+    victims = []
+    for i in range(0, len(ids), 20_000):
+        for tid in ids[i:i + 20_000]:
+            t = get(tid)
+            if t is not None and _soundmon_track(t):
+                victims.append(tid)
+        await asyncio.sleep(0)
+    dropped = await conversion_cache.purge_entries_for(victims, "uade") if victims else 0
+    store.set_config(SOUNDMON1_RENDERS_KEY, soundmon1.RENDER_REV)
+    if dropped:
+        log.info("SoundMon: dropped %d cached render(s) of an older soundmonrender", dropped)
+    return {"dropped": dropped}
+
+
 # ── Render lengths (GitHub #38) ─────────────────────────────────────────────
 # Libraries scanned before SNDH (FRMS), libgme (stated lengths) and AHX (song
 # end) lengths were honoured hold the defaults those tunes were played at: a
@@ -1966,10 +2010,17 @@ def _tune_lengths_kind(t: dict, gme_reread: bool = False,
     """"sndh" / "gme" for a multi-tune file whose tunes' lengths aren't
     recorded yet (with ``gme_reread``: a libgme one holding an unknown tune
     too), "gme1" for a single-tune libgme rip whose stated length isn't
-    recorded yet, "psf" for a PSF-family rip whose fade isn't recorded, else
-    None.  ``gme_ok``: libgme is there (no libgme file is read without it)."""
+    recorded yet, "psf" for a PSF-family rip whose fade isn't recorded,
+    "xmidi" for an XMIDI file whose songs aren't listed yet (``tune_slots``:
+    ``metadata.xmidi_tune_fields``; where midirender is), else None.
+    ``gme_ok``: libgme is there (no libgme file is read without it)."""
     path = str(t.get("path") or "")
     ext = os.path.splitext(path.rsplit("::", 1)[-1].lower())[1]
+    if ext == ".xmi":
+        if t.get("tune_slots") is not None or t.get("format") != "XMIDI":
+            return None
+        from soniqboom.core.metadata import find_midirender
+        return "xmidi" if find_midirender() else None
     if t.get("fade_s") is None and (ext in _PSF_FILE_EXTS or ext == ".dsf" and
                                     str(t.get("format") or "").upper().startswith("DSF (DREAMCAST")):
         return "psf"
@@ -1998,7 +2049,22 @@ def _tune_lengths_kind(t: dict, gme_reread: bool = False,
 
 def _read_tune_lengths(kind: str, data: bytes, count: int) -> "dict | None":
     """The fields ``data`` gives (``tune_lengths`` — ``[]`` when it states
-    none — or a PSF's ``fade_s``); None when it couldn't be read.  Blocking."""
+    none — or a PSF's ``fade_s``; an XMIDI file's tune list); None when it
+    couldn't be read.  Blocking."""
+    if kind == "xmidi":
+        from soniqboom.core.metadata import xmidi_songs, xmidi_tune_fields
+        fd, tmp = tempfile.mkstemp(suffix=".xmi", prefix="sq_tl_")
+        try:
+            with os.fdopen(fd, "wb") as fh:
+                fh.write(data)
+            # (a file this doesn't read as XMIDI: marked read, played as before)
+            return xmidi_tune_fields(tmp) or (
+                {"tune_slots": []} if xmidi_songs(data) is None else None)
+        finally:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
     if kind == "psf":
         from soniqboom.core.metadata import psf_play_plan, psf_tags
         if data[:3] != b"PSF":
@@ -2120,7 +2186,7 @@ async def fill_tune_lengths(store=None) -> dict:
                 k = skip_rules._bare_index(t)
                 if k < len(lens) and lens[k] > 0:
                     fields["duration"] = lens[k]
-            if ("duration" in fields and fields["duration"] != d) or (
+            if (kind != "xmidi" and "duration" in fields and fields["duration"] != d) or (
                     kind == "gme-reread" and fields.get("tune_lengths") != t.get("tune_lengths")):
                 changed_gme.append(tid)                 # (its renders were made at the old length)
             items.append((tid, fields))
@@ -2133,8 +2199,17 @@ async def fill_tune_lengths(store=None) -> dict:
             except Exception:                           # noqa: BLE001
                 log.debug("dropping cached chiptune renders failed", exc_info=True)
             changed_total += len(changed_gme)
+        xmidi = [(tid, f) for tid, f in items if "tune_slots" in f]
+        if xmidi:
+            # (XMIDI song lists: the renders made under a file's one key go
+            # first, a can't-play mark its silent song 0 earned after —
+            # ``stream.xmidi_list_found`` / ``xmidi_list_written``)
+            from soniqboom.api import stream as _stream
+            await _stream.xmidi_list_found(xmidi)
         if items:
             updated += store.update_track_fields_batch(items) or 0
+        for tid, f in xmidi:
+            _stream.xmidi_list_written(tid, f)
         await asyncio.sleep(0)
     if reread and gme_ok:
         # (Done once; a multi-tune file that couldn't be read now keeps its

@@ -325,13 +325,18 @@ from soniqboom.core.data import (
     record_play, get_play_stats, get_play_stats_batch, get_all_play_stats,
     ft_search, ft_search_dicts,
 )
+from soniqboom.core import access as _access
 from soniqboom.core import search_values
 from soniqboom.core.metadata import extract_lyrics
 from soniqboom.models.track import TrackMeta
 from soniqboom.api.users import listener_uid as _listener_uid
 from soniqboom.api.users import optional_listener_uid as _optional_listener_uid
 
-router = APIRouter(prefix="/tracks", tags=["tracks"])
+from fastapi import Depends as _GateDepends  # noqa: E402
+from soniqboom.api.access_gate import visible_track as _visible_track  # noqa: E402
+
+# (library access: a track id the account can't see is a 404 — api/access_gate.py)
+router = APIRouter(prefix="/tracks", tags=["tracks"], dependencies=[_GateDepends(_visible_track)])
 
 
 # ── JSON list encoding (shared by every track-list endpoint) ─────────────────
@@ -1208,6 +1213,9 @@ async def list_tracks(
             "counts are the length of this list."
         ),
     ),
+    fields: str | None = Query(
+        None, description="'list': rows without the fields no list reads "
+                          "(``search_sets.LIST_DROP``)."),
 ):
     """Return all tracks (paginated), sorted by added_at desc by default.
 
@@ -1246,7 +1254,7 @@ async def list_tracks(
     # identical to the response_model path — we just trade this endpoint's
     # OpenAPI schema for the speed.  See data.ft_search_dicts.  (``json_bytes``:
     # a lone surrogate in one path no longer 500s the page.)
-    from soniqboom.core import availability
+    from soniqboom.core import availability, search_sets
     from soniqboom.core.store import get_store
     store = get_store()
     # "Tracks on unavailable drives": Hide leaves them out of the list (the
@@ -1267,13 +1275,14 @@ async def list_tracks(
                 sort_by=sort_by, sort_order=sort_order, exclude=excl,
                 untagged=untagged, swap=swap),
             offset, limit, store, after=after)
-        return Response(content=json_bytes(page), media_type="application/json")
+        return Response(content=json_bytes(search_sets.for_fields(page, fields)),
+                        media_type="application/json")
     dicts = await ft_search_dicts(
         query, limit=limit, offset=offset,
         sort_by=sort_by, sort_order=sort_order, exclude=excl, untagged=untagged,
         swap=swap,
     )
-    dicts = availability.mark_rows(dicts, store)
+    dicts = search_sets.for_fields(availability.mark_rows(dicts, store), fields)
     return Response(content=json_bytes(dicts), media_type="application/json")
 
 
@@ -1294,6 +1303,9 @@ async def count_tracks():
     from soniqboom.core.store import get_store
     store = get_store()
     total = await track_count()
+    acc = _access.current()
+    if acc is not None:
+        total = len(acc.visible_ids(store))     # (what the account sees — core/access.py)
     hide_dups = bool(store.get_config("filter_duplicates", False))
     visible = store.visible_track_count(primary_only=hide_dups,
                                         exclude=availability.hidden(store),
@@ -1431,7 +1443,8 @@ async def shuffled_tracks(
     # shuffle session, the order is mutation-stable, and ids deleted since are
     # skipped below.
     cache_key = ("tracks", hide_dups, seed,
-                 tuple(sorted((k, str(v)) for k, v in preds.items())))
+                 tuple(sorted((k, str(v)) for k, v in preds.items())),
+                 _access.token(store))      # (an account's library access: its own order)
     order = shuffle_order.peek(cache_key)
     if order is None:
         # The store is not thread-safe, so the candidate ids are resolved here on
@@ -1495,7 +1508,8 @@ async def batch_tracks(body: dict):
     entries) without an N+1 storm of ``GET /api/tracks/{id}`` round-trips —
     each id is an in-memory lookup, so N of them in a single request is
     cheap.  Unknown ids are skipped; order follows the request.  Capped to
-    keep a pathological request bounded.
+    keep a pathological request bounded.  ``"fields": "list"`` in the body:
+    rows without ``search_sets.LIST_DROP`` (what the list routes send).
 
     Rows are TrackMeta-shaped (``public_track``), encoded with orjson: 5000 ids
     took ~430 ms through ``Track(**d)`` + ``jsonable_encoder`` per row, now
@@ -1506,13 +1520,14 @@ async def batch_tracks(body: dict):
     ids = body.get("ids", [])
     if not isinstance(ids, list):
         raise HTTPException(422, "ids must be a list")
-    from soniqboom.core import availability
+    from soniqboom.core import availability, search_sets
     from soniqboom.core.store import get_store
     # A non-string id can't name a track — skipped like an unknown one (an
     # unhashable one used to 500 the whole batch).  Rows of tracks that can't
     # play right now carry ``offline`` (never left out: the caller asked for them).
-    return availability.mark_rows(public_tracks(get_store().get_tracks_batch(
-        [tid for tid in ids[:5000] if isinstance(tid, str)])))
+    return search_sets.for_fields(availability.mark_rows(public_tracks(get_store().get_tracks_batch(
+        _access.filter_ids([tid for tid in ids[:5000] if isinstance(tid, str)])))),
+        body.get("fields"))
 
 
 # The playlist view's mini waveforms: at most this many ids per request (the
@@ -1594,7 +1609,7 @@ async def batch_waveforms(body: dict):
     points = max(8, min(_WAVE_BATCH_MAX_POINTS, points))
     store = get_store()
     out: dict[str, list[int]] = {}
-    for tid in ids[:_WAVE_BATCH_MAX_IDS]:
+    for tid in _access.filter_ids([i for i in ids[:_WAVE_BATCH_MAX_IDS] if isinstance(i, str)]):
         if not isinstance(tid, str) or tid in out:
             continue
         stored = store.get_waveform(tid)
@@ -1621,7 +1636,7 @@ async def tracks_availability(body: dict):
         raise HTTPException(422, "ids must be a list")
     store = get_store()
     m = availability.mode(store)
-    ids = ids[:5000]
+    ids = _access.filter_ids([i for i in ids[:5000] if isinstance(i, str)])
     # The playback problems of the same rows (reported marks, undecodable
     # files — core/skip_rules.py), so a queue held since before a mark follows it.
     health: dict[str, dict] = {}
@@ -1648,7 +1663,8 @@ async def set_health(track_id: str, body: _HealthMark, user=_Depends(_require_ed
     core/skip_rules.py): ``state`` "broken" (auto-play passes it by; a click
     still plays it), "glitched" (shown only) or null.  Recorded with who
     reported it, when, and the renderer + version that plays it now; set on
-    the track's identical copies too.  Answer ``{"ids": [...], "fields":
+    the track's identical copies too — for a limited account only the ones
+    it sees (``skip_rules.set_mark``).  Answer ``{"ids": [...], "fields":
     {...}}`` — the ids written and the fields they now carry."""
     from soniqboom.core import skip_rules
     from soniqboom.core.store import get_store
@@ -1668,9 +1684,12 @@ async def set_health(track_id: str, body: _HealthMark, user=_Depends(_require_ed
         except Exception:                               # noqa: BLE001 — a label is a nicety
             renderer = None
     by = getattr(user, "display_name", None) or getattr(user, "username", None)
+    # (a limited account's mark reaches only the copies it sees — set_mark
+    # reads the request's binding; the filter below is a second guard)
     ids = skip_rules.set_mark(store, track_id, state, body.note, by, renderer)
     fresh = store.get_track(track_id) or {}
-    return {"ids": ids, "fields": {f: fresh.get(f) for f in _HEALTH_ROW_FIELDS}}
+    return {"ids": _access.filter_ids(ids, store),
+            "fields": {f: fresh.get(f) for f in _HEALTH_ROW_FIELDS}}
 
 
 @json_route(router, "/{track_id}")
@@ -1708,7 +1727,8 @@ async def catalogue_reads(body: dict, request: Request, _user=_Depends(_require_
         raise HTTPException(400, "ids: a list expected")
     from soniqboom.api import stream as _stream
     owner = (request.client.host if request.client else "") or "?"
-    return {"queued": _stream.catalogue_read_for_list([str(i) for i in ids], owner)}
+    return {"queued": _stream.catalogue_read_for_list(
+        _access.filter_ids([str(i) for i in ids]), owner)}
 
 
 @router.get("/{track_id}/package-members")
@@ -2994,11 +3014,12 @@ async def resolve_lyrics(track_id: str, *, writeback: bool) -> dict:
 
     # Chip / tracker / Amiga formats: an online "artist + title" lookup for a
     # tune only ever misses (~1 s per call, spent sending tune titles to third
-    # parties) — same rule as the Subsonic path.  MIDI keeps the online chain
-    # (karaoke files), and every format keeps the embedded-tag read above.
-    from soniqboom.core.retro import chip_family, is_retro_format
+    # parties) — same rule as the Subsonic path.  Standard MIDI keeps the online
+    # chain (karaoke files); game MIDI doesn't.  Every format keeps the
+    # embedded-tag read above.
+    from soniqboom.core.retro import lyrics_lookup_ok
     fmt = getattr(track, "format", None)
-    if is_retro_format(fmt) and chip_family(fmt) != "midi":
+    if not lyrics_lookup_ok(fmt, getattr(track, "genre", None)):
         if path is not None:
             # The file's own tags were readable and hold none: remember the
             # miss (a remote file not in the local cache yet might still
@@ -3275,14 +3296,19 @@ async def _waveform_from_conversion_cache(track_id: str, path_str: str, ext: str
     from soniqboom.api.stream import _psf_tuned
     from soniqboom.core.store import get_store as _gs
     tuned = any(c[0] == "psf" for c in cands) and _psf_tuned(ext, _gs().get_track(track_id))
+    # (an XMIDI file holding several songs: per tune — ``stream.midi_cache_key``)
+    from soniqboom.api.stream import _midi_tune, _midi_tuned
+    _mrec = _gs().get_track(track_id) if any(c[0] == "midi" for c in cands) else None
+    mtuned = _mrec is not None and _midi_tuned(_mrec)
     keys = [uade_cache_key(track_id, subsong, uade_base) if fmt == "uade" else
             _cache_key(track_id, fmt,
+                       _midi_tune(_mrec, subsong) if fmt == "midi" and mtuned else
                        subsong if fmt not in ("midi", "psf", "ym") or (fmt == "psf" and tuned)
                        else 0,
                        sf, duration=dur,
                        variant=(_gme_variant(ext) if fmt == "gme"
                                 else sid_variant if fmt == "sid" else var),
-                       tuned=fmt == "psf" and tuned)
+                       tuned=(fmt == "psf" and tuned) or (fmt == "midi" and mtuned))
             for fmt, sf, dur in cands
             for var in (psf_vars if fmt == "psf" else (None,))]
 

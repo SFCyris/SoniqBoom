@@ -41,6 +41,11 @@
  *     --every=<seconds>  a checkpoint every so many seconds (default 1)
  *     --nice=<n>         lower its scheduling priority by n (0..19): the run
  *                        and its branches yield to playback renders
+ *     --notes=<file>     the tune's notes instead of a run: play the tune once
+ *                        and write every change of a voice's control register
+ *                        or frequency into <file>, each with the output frame
+ *                        of the emulation step (2000 CPU cycles, ~2 ms) it
+ *                        came in.  No checkpoints, no commands (see below)
  *     --version          print the version and exit
  *
  * stdin, one command per line:
@@ -52,6 +57,17 @@
  *       The branch stops early when <path> is removed.  <id> is any token
  *       without spaces.
  *   End of input: the checkpoints and the run end; running branches go on.
+ *
+ * --notes=<file>, one line each:
+ *   notes <rate> <chips> <pal|ntsc>
+ *   <frame> <voice> <control> <frequency>
+ *       At output frame <frame> (the first of its emulation step) voice
+ *       <voice> (0-based, three per SID chip) had control register <control>
+ *       (bit 0 the gate, bits 4-7 the waveform) and frequency register
+ *       <frequency>, one or both of them changed.  A voice's first line is
+ *       its registers once it has any.
+ *   end <frames>
+ * and on stdout "end <frames>" (or an error line).
  *
  * stdout, one event per line:
  *   ready <rate> <channels> <chips> <every>
@@ -86,11 +102,18 @@
 #include <sidplayfp/SidTune.h>
 #include <sidplayfp/SidTuneInfo.h>
 #include <sidplayfp/sidversion.h>
+#ifdef SIDMIX_SIDLITE
+// A build for --notes alone on a machine without libresidfp (a developer's:
+// never the installed sidmix): the notes come from the C64, not from the
+// SID emulation, so they are the same.  Its mixes are not reSIDfp's.
+#include <sidplayfp/builders/sidlite.h>
+#else
 #include <sidplayfp/builders/residfp.h>
+#endif
 
 #include "mixer.h"
 
-#define SIDMIX_VERSION "1.4"
+#define SIDMIX_VERSION "1.5"
 
 namespace
 {
@@ -112,12 +135,17 @@ struct Options
     int delay = 0;                    // power-on delay (sidplayfp: random)
     unsigned int every = 1;
     int nice = 0;                     // added to the scheduling niceness
+    std::string notes;                // --notes: the file the notes go to
     std::string file;
 };
 
 Options g_opt;
 sidplayfp g_engine;
+#ifdef SIDMIX_SIDLITE
+SIDLiteBuilder* g_builder = nullptr;
+#else
 ReSIDfpBuilder* g_builder = nullptr;
+#endif
 SidTune* g_tune = nullptr;
 Mixer g_mixer;
 unsigned int g_channels = 1;
@@ -260,6 +288,12 @@ int parseArgs(int argc, char** argv)
                 return usage("--every wants 1..3600");
             g_opt.every = static_cast<unsigned int>(v);
         }
+        else if (std::strncmp(o, "-notes=", 7) == 0)
+        {
+            g_opt.notes = o + 7;
+            if (g_opt.notes.empty())
+                return usage("--notes wants a file");
+        }
         else if (std::strncmp(o, "-nice=", 6) == 0)
         {
             g_opt.nice = std::atoi(o + 6);
@@ -378,6 +412,9 @@ bool load()
     const SidTuneInfo* info = g_tune->getInfo();
 
     // (libsidplayfp 3.x: the builder makes its emulations when config() asks)
+#ifdef SIDMIX_SIDLITE
+    g_builder = new SIDLiteBuilder("sidmix");
+#else
     g_builder = new ReSIDfpBuilder("sidmix");
     g_builder->combinedWaveformsStrength(SidConfig::AVERAGE);
     g_builder->filter6581Range(0.5);
@@ -389,6 +426,7 @@ bool load()
     g_builder->dacLeakage(1.0);
     g_builder->offset6581(1.0);
     g_builder->dcbRes(0.0);
+#endif
     cfg.sidEmulation = g_builder;
     if (!g_engine.config(cfg))
     {
@@ -415,6 +453,39 @@ bool load()
     g_bufFrames = g_opt.frequency;    // (sidplayfp's WAV writer: one second)
     g_buffer.resize(static_cast<size_t>(g_bufFrames) * g_channels);
     return true;
+}
+
+// ── --notes: the voices' registers after every emulation step ──────────────
+FILE* g_notes = nullptr;
+uint64_t g_total = 0;                 // output frames the emulation has made
+int g_lastCtrl[9] = { -1, -1, -1, -1, -1, -1, -1, -1, -1 };
+int g_lastFreq[9] = { -1, -1, -1, -1, -1, -1, -1, -1, -1 };
+
+// The registers as they are now, at the end of a step that began at output
+// frame `frame`: a line for each voice whose control register (gate, sync,
+// ring, test, waveform) or frequency changed in it.
+void traceNotes(uint64_t frame)
+{
+    for (unsigned int chip = 0; chip < g_chips && chip < 3; chip++)
+    {
+        uint8_t regs[32];
+        if (!g_engine.getSidStatus(chip, regs))
+            continue;
+        for (unsigned int v = 0; v < 3; v++)
+        {
+            const unsigned int n = chip * 3 + v;
+            const int freq = regs[v * 7] | (regs[v * 7 + 1] << 8);
+            const int ctrl = regs[v * 7 + 4];
+            if (ctrl == g_lastCtrl[n] && freq == g_lastFreq[n])
+                continue;
+            if (g_lastCtrl[n] < 0 && ctrl == 0 && freq == 0)
+                continue;             // (nothing written to it yet)
+            g_lastCtrl[n] = ctrl;
+            g_lastFreq[n] = freq;
+            std::fprintf(g_notes, "%llu %u %d %d\n",
+                         static_cast<unsigned long long>(frame), n, ctrl, freq);
+        }
+    }
 }
 
 // Set when playBuffer stopped on a failure (an emulation error -- said --
@@ -475,7 +546,12 @@ bool playBuffer(int fd, uint32_t* frames)
             return false;
         }
         if (samples > 0)
+        {
+            if (g_notes)
+                traceNotes(g_total);
+            g_total += static_cast<uint64_t>(samples);
             g_mixer.doMix(buffers, samples);
+        }
         else
             break;
         if (g_run && g_open && ++g_steps % POLL_STEPS == 0)
@@ -707,6 +783,32 @@ int main(int argc, char** argv)
     }
     if (!load())
         return 1;
+    if (!g_opt.notes.empty())
+    {
+        // The tune's notes: one play of it, nothing rendered to a file.
+        g_run = false;                // (no commands are read)
+        g_notes = std::fopen(g_opt.notes.c_str(), "w");
+        if (!g_notes)
+        {
+            say("error - %s: %s", g_opt.notes.c_str(), std::strerror(errno));
+            return 1;
+        }
+        const SidTuneInfo* info = g_tune->getInfo();
+        const bool ntsc = info && info->clockSpeed() == SidTuneInfo::CLOCK_NTSC;
+        std::fprintf(g_notes, "notes %u %u %s\n", g_opt.frequency, g_chips, ntsc ? "ntsc" : "pal");
+        uint32_t frames = 0, got = 0;
+        while (playBuffer(-1, &got))
+            frames += got;
+        std::fprintf(g_notes, "end %u\n", frames);
+        const bool bad = g_failed || std::ferror(g_notes);
+        if (std::fclose(g_notes) != 0 || bad)
+        {
+            say("error - the notes could not be written");
+            return 1;
+        }
+        say("end %u", frames);
+        return 0;
+    }
     say("ready %u %u %u %u", g_opt.frequency, g_channels, g_chips, g_opt.every);
 
     uint32_t frame = 0, n = 0;

@@ -422,3 +422,29 @@
   #m-view-nowplaying .m-np-modes .m-np-btn { height: 54px; }
   #m-view-nowplaying .m-np-tunes { max-width: 1240px; }
 }
+
+/* ── The medium in the deck (np_medium.js): css/np-medium.css (shared with
+   the desktop's Retro player bar). ───────────────────────────────────── */
+
+/* The deck's caption and counter follow the medium */
+#m-view-nowplaying .m-np[data-medium="floppy525"] .m-np-deck::before { content: "SONIQBOOM \00B7  5\00BC\2033  FLOPPY DISK DRIVE"; content: "SONIQBOOM \00B7  5\00BC\2033  FLOPPY DISK DRIVE" / ""; }
+#m-view-nowplaying .m-np[data-medium="floppy35"] .m-np-deck::before { content: "SONIQBOOM \00B7  3\00BD\2033  FLOPPY DISK DRIVE"; content: "SONIQBOOM \00B7  3\00BD\2033  FLOPPY DISK DRIVE" / ""; }
+#m-view-nowplaying .m-np[data-medium="disk3"] .m-np-deck::before { content: "SONIQBOOM \00B7  3\2033  COMPACT FLOPPY DRIVE"; content: "SONIQBOOM \00B7  3\2033  COMPACT FLOPPY DRIVE" / ""; }
+#m-view-nowplaying .m-np[data-medium="cart"] .m-np-deck::before { content: "SONIQBOOM \00B7  CARTRIDGE PLAYER"; content: "SONIQBOOM \00B7  CARTRIDGE PLAYER" / ""; }
+#m-view-nowplaying .m-np[data-medium="cd"] .m-np-deck::before { content: "SONIQBOOM \00B7  CD PLAYER"; content: "SONIQBOOM \00B7  CD PLAYER" / ""; }
+#m-view-nowplaying .m-npm-count[data-unit] { position: relative; margin-left: 23px; }
+#m-view-nowplaying .m-npm-count[data-unit="BANK"] { margin-left: 30px; }
+#m-view-nowplaying .m-npm-count[data-unit]::before {
+  content: attr(data-unit);
+  position: absolute;
+  right: 100%; top: 50%;
+  margin: -5px 3px 0 0;
+  font: 700 9px/10px var(--npm-face);
+  letter-spacing: 0.04em;
+  color: var(--np-print-2, #a3a9b2);
+}
+/* (a narrow phone's, or a short landscape phone's, legend has no room for the word) */
+@media (max-width: 374.98px), (orientation: landscape) and (max-height: 380px) {
+  #m-view-nowplaying .m-npm-count[data-unit] { margin-left: 0; }
+  #m-view-nowplaying .m-npm-count[data-unit]::before { content: none; }
+}

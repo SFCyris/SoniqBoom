@@ -391,18 +391,22 @@ async def test_renders_made_before_a_list_that_moves_tune_0_are_dropped(tmp_path
                                  loudness={"0": [-30.0, 0.1]}, loudness_source="analysed")])
     purged = []
 
-    async def fake_purge(ids, fmt):
-        purged.append((list(ids), fmt))
+    async def fake_purge(ids, fmt, *, sidecars=False):
+        # (the purge runs once the record names the slots: a render asked
+        # for meanwhile is of the right one)
+        purged.append((list(ids), fmt, sidecars, st.get_track("d").get("tune_slots")))
         return 1
     monkeypatch.setattr(cc, "purge_entries_for", fake_purge)
     stream._TUNE_LIST_READ.clear()
     stream._start_tune_list_backfill("d", st.get_track("d"), f, ".kss")
     for _ in range(200):
-        if st.get_track("d").get("tune_slots"):
+        if len(purged) >= 2:
             break
         await asyncio.sleep(0.02)
     rec = st.get_track("d")
-    assert rec["tune_slots"] == [3, 6] and purged == [(["d"], "gme")]
+    # (the renders with their VU sidecars, and the Save audio stems made from them)
+    assert rec["tune_slots"] == [3, 6] and purged == [
+        (["d"], "gme", True, [3, 6]), (["d"], "stem", False, [3, 6])]
     assert not rec.get("loudness")
 
 

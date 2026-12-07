@@ -20,6 +20,7 @@ from soniqboom.core.data import (
     list_playlists,
     update_playlist,
 )
+from soniqboom.core import access as _access
 from soniqboom.core import playlist_files
 from soniqboom.core.search_values import QUERY_MAX_LEN
 from soniqboom.core.store import get_store
@@ -137,6 +138,12 @@ def _shown(pl: dict | None, uid: str) -> dict | None:
     if pl is None:
         return None
     out = {k: v for k, v in pl.items() if k != "subscribers"}
+    acc = _access.current()
+    if acc is not None and out.get("track_ids"):
+        # (library access, core/access.py: without the entries this account
+        # doesn't see — they stay stored, for the accounts that do)
+        store = get_store()
+        out["track_ids"] = [e for e in out["track_ids"] if acc.allows_id(_entry_id(e), store)]
     if get_store().playlist_owner(pl) == uid:
         out["subscriber_count"] = len(pl.get("subscribers") or ())
     else:
@@ -144,12 +151,23 @@ def _shown(pl: dict | None, uid: str) -> dict | None:
     return out
 
 
+def _entry_count(p: dict) -> int:
+    """How many entries of playlist ``p`` the signed-in account lists — all
+    of them, or (library access, core/access.py) the ones it sees."""
+    entries = p.get("track_ids", [])
+    acc = _access.current()
+    if acc is None:
+        return len(entries)
+    store = get_store()
+    return sum(1 for e in entries if acc.allows_id(_entry_id(e), store))
+
+
 def _summary(p: dict, uid: str) -> dict:
     own = get_store().playlist_owner(p) == uid
     out = {
         "id": p["id"],
         "name": p["name"],
-        "track_count": len(p.get("track_ids", [])),
+        "track_count": _entry_count(p),
         "query": p.get("query"),
         "smart": bool(p.get("query")),
         "shared": bool(p.get("shared")),
@@ -212,6 +230,10 @@ async def import_playlist_file(body: PlaylistFile, uid: str = Depends(listener_u
     from soniqboom.core import catalogue
     store = get_store()
     items = list(store._tracks.items())
+    acc = _access.current()
+    if acc is not None:
+        # (matched only against what the account sees — core/access.py)
+        items = [(tid, t) for tid, t in items if acc.allows_track(t, store)]
     rows: list = []
     for i in range(0, len(items), _SNAPSHOT_SLICE):
         if i:
@@ -249,7 +271,7 @@ async def shared_playlists(uid: str = Depends(listener_uid)):
         out.append({
             "id": p["id"], "name": p["name"],
             "owner_name": _owner_name(store.playlist_owner(p)),
-            "track_count": len(p.get("track_ids", [])),
+            "track_count": _entry_count(p),
             "smart": bool(p.get("query")),
             "subscribed": uid in (p.get("subscribers") or ()),
         })
@@ -425,7 +447,7 @@ async def update_existing_playlist(
         valid: list = []
         for e in updates["track_ids"]:
             tid = _entry_id(e)
-            if tid and store.get_track(tid) is not None:
+            if tid and store.get_track(tid) is not None and _access.allows_id(tid, store):
                 valid.append(_norm_entry(e))   # keep the subsong, drop nothing valid
             else:
                 dropped.append(tid or "malformed-entry")   # always a string (response shape)
@@ -438,7 +460,17 @@ async def update_existing_playlist(
             valid += [_norm_entry(e) for e in playlist.get("track_ids", [])
                       if _entry_id(e) in gone and _entry_id(e) not in sent]
         updates["track_ids"] = valid
-    result = await update_playlist(playlist_id, updates)
+    # Nor were the entries the owner's account doesn't see (library access,
+    # core/access.py): kept near their old neighbours (the store's
+    # ``keep_ids``), so a later grant shows them again where they were.
+    keep = None
+    acc = _access.current()
+    if acc is not None and "track_ids" in updates:
+        store = get_store()
+        keep = {t for t in map(_entry_id, playlist.get("track_ids", []))
+                if t and not acc.allows_id(t, store)} or None
+    result = await (update_playlist(playlist_id, updates, keep_ids=keep) if keep
+                    else update_playlist(playlist_id, updates))
     if result is None:
         raise HTTPException(404, "Playlist not found")
     if dropped:
@@ -478,13 +510,27 @@ async def add_tracks(playlist_id: str, body: TrackIds, uid: str = Depends(listen
     # keeps this cheap for a 10K-entry playlist.
     existing_keys = {_entry_key(e) for e in existing}
     new_entries = []
+    unseen: list = []           # (tracks the account can't see: as unknown ones)
+    acc = _access.current()
+    store = get_store()
     for e in body.track_ids:
         key = _entry_key(e)
         if _entry_id(e) and key not in existing_keys:
             existing_keys.add(key)
+            if acc is not None and not acc.allows_id(_entry_id(e), store):
+                unseen.append(_entry_id(e))
+                continue
             new_entries.append(_norm_entry(e))
     merged = existing + new_entries
     result = await update_playlist(playlist_id, {"track_ids": merged})
+    if unseen and result is not None:
+        # (library access, core/access.py: reported dropped, as an id the
+        # library doesn't hold — in the order they were sent)
+        gone = set(result.get("dropped_ids") or ()) | set(unseen)
+        order = [_entry_id(e) for e in existing] + [_entry_id(e) for e in body.track_ids]
+        seen: set = set()
+        result = {**result, "dropped_ids": [t for t in order
+                                            if t in gone and not (t in seen or seen.add(t))]}
     return _shown(result, uid)
 
 

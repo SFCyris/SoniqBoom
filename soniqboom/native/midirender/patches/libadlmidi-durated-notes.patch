@@ -1,0 +1,28 @@
+--- a/src/midiseq/impl/process_impl.hpp
++++ b/src/midiseq/impl/process_impl.hpp
+@@ -347,6 +347,10 @@
+             note->note = evt.data_loc[0];
+             note->velocity = evt.data_loc[1];
+             note->ttl = readBEint(evt.data_loc + 2, 3);
++            // SoniqBoom: the raw event hook hears the note as the Note On it is
++            if(m_interface->onEvent)
++                m_interface->onEvent(m_interface->onEvent_userData, MidiEvent::T_NOTEON, 0,
++                                     evt.channel, evt.data_loc, 2);
+             m_interface->rt_noteOn(m_interface->rtUserData, static_cast<uint8_t>(midCh), evt.data_loc[0], evt.data_loc[1]);
+         }
+         return;
+@@ -396,6 +400,14 @@
+         {
+             DuratedNote *n = &cache.notes[i];
+ 
++            // SoniqBoom: ... and its end as a Note Off
++            if(m_interface->onEvent)
++            {
++                const uint8_t off[2] = {n->note, 0};
++                m_interface->onEvent(m_interface->onEvent_userData, MidiEvent::T_NOTEOFF, 0,
++                                     n->channel, off, 2);
++            }
++
+             if(m_interface->rt_noteOff)
+                 m_interface->rt_noteOff(m_interface->rtUserData, n->channel, n->note);
+ 

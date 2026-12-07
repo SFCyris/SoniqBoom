@@ -1,0 +1,124 @@
+SoniqBoom: an output mask for X68Sound (portable_mdx dc50b060405a, its
+src/x68sound and include/x68sound.h — X68Sound.dll by m_puusan, whose terms
+allow modifying it and distributing the modified code).  X68Sound_ChannelMask
+leaves chosen FM / PCM8 / ADPCM channels out of the mix while they go on
+running; every channel heard (the mask 0, the default) is the same output as
+without the patch.  Applied by build.sh with patch -p1 -N -F0.
+
+diff -ru a/include/x68sound.h b/include/x68sound.h
+--- a/include/x68sound.h
++++ b/include/x68sound.h
+@@ -60,6 +60,14 @@
+ int X68Sound_GetCommandBufferSize(struct tagX68SoundContext *context);
+ int X68Sound_GetCommandBufferUsed(struct tagX68SoundContext *context);
+ 
++/* (SoniqBoom) Outputs left out of the mix: bit n set mutes FM channel n + 1
++   (n 0-7) or PCM8 channel n - 7 (n 8-15; bit 8 the MSM6258 ADPCM too).  A
++   muted channel still runs — its registers, envelopes, the LFO and the
++   noise are as when heard —, only its output isn't added.  -1 changes
++   nothing; returns the mask before. */
++#define X68SOUND_SUPPORT_CHANNEL_MASK	1
++int X68Sound_ChannelMask(struct tagX68SoundContext *context, int mask);
++
+ unsigned char X68Sound_AdpcmPeek(struct tagX68SoundContext *context);
+ void X68Sound_AdpcmPoke(struct tagX68SoundContext *context, unsigned char data);
+ unsigned char X68Sound_PpiPeek(struct tagX68SoundContext *context);
+diff -ru a/src/x68sound/x68sound.cpp b/src/x68sound/x68sound.cpp
+--- a/src/x68sound/x68sound.cpp
++++ b/src/x68sound/x68sound.cpp
+@@ -265,6 +265,9 @@
+ int X68Sound_GetTotalVolume(X68SoundContext *context) {
+ 	return context->m_impl->m_opm.GetTotalVolume();
+ }
++int X68Sound_ChannelMask(X68SoundContext *context, int mask) {
++	return context->m_impl->m_opm.SetChannelMask(mask);
++}
+ 
+ 
+ int X68Sound_ErrorCode(X68SoundContext *context) {
+diff -ru a/src/x68sound/x68sound_opm.cpp b/src/x68sound/x68sound_opm.cpp
+--- a/src/x68sound/x68sound_opm.cpp
++++ b/src/x68sound/x68sound_opm.cpp
+@@ -407,6 +407,7 @@
+ #endif
+ 
+ 	Dousa_mode = 0;
++	ChMask = 0;	// (SoniqBoom: X68Sound_ChannelMask — every channel heard)
+ 
+ }
+ 
+@@ -872,6 +873,11 @@
+ 						op[7][3].Output32(lfopitch[7], lfolevel[7]);
+ 					}
+ 
++					// (SoniqBoom: a channel muted by X68Sound_ChannelMask — played, not heard)
++					if (ChMask & 0xFF) {
++						int mch;
++						for (mch=0; mch<8; ++mch) if (ChMask >> mch & 1) OpOut[mch] = 0;
++					}
+ 					// OpmHpfInp[] に OPM の出力PCMをステレオ加算
+ 					OpmHpfInp[0] =    (OpOut[0] & pan[0][0])
+ 									+ (OpOut[1] & pan[0][1])
+@@ -929,6 +935,7 @@
+ 				{
+ 					int	o;
+ 					o = adpcm.GetPcm62();
++					if (ChMask >> 8 & 1) o = (int)0x80000000;	// (SoniqBoom: muted)
+ #if X68SOUND_ENABLE_PORTABLE_CODE
+ 					if (o != (int)0x80000000) {
+ #else
+@@ -947,6 +954,7 @@
+ 						pan = pcm8[ch].GetMode();
+ 						int	o;
+ 						o = pcm8[ch].GetPcm62();
++						if (ChMask >> (8 + ch) & 1) o = (int)0x80000000;	// (SoniqBoom: muted)
+ #if X68SOUND_ENABLE_PORTABLE_CODE
+ 						if (o != (int)0x80000000) {
+ #else
+@@ -1166,6 +1174,11 @@
+ 					}
+ 
+ 
++				// (SoniqBoom: a channel muted by X68Sound_ChannelMask — played, not heard)
++				if (ChMask & 0xFF) {
++					int mch;
++					for (mch=0; mch<8; ++mch) if (ChMask >> mch & 1) OpOut[mch] = 0;
++				}
+ 				// InpInpOpm[] に OPM の出力PCMをステレオ加算
+ 				InpInpOpm[0] =    (OpOut[0] & pan[0][0])
+ 								+ (OpOut[1] & pan[0][1])
+@@ -1236,6 +1249,7 @@
+ 					{
+ 						int	o;
+ 						o = adpcm.GetPcm();
++						if (ChMask >> 8 & 1) o = (int)0x80000000;	// (SoniqBoom: muted)
+ #if X68SOUND_ENABLE_PORTABLE_CODE
+ 						if (o != (int)0x80000000) {
+ #else
+@@ -1254,6 +1268,7 @@
+ 							pan = pcm8[ch].GetMode();
+ 							int	o;
+ 							o = pcm8[ch].GetPcm();
++							if (ChMask >> (8 + ch) & 1) o = (int)0x80000000;	// (SoniqBoom: muted)
+ #if X68SOUND_ENABLE_PORTABLE_CODE
+ 							if (o != (int)0x80000000) {
+ #else
+diff -ru a/src/x68sound/x68sound_opm.h b/src/x68sound/x68sound_opm.h
+--- a/src/x68sound/x68sound_opm.h
++++ b/src/x68sound/x68sound_opm.h
+@@ -157,6 +157,7 @@
+ 	Pcm8	pcm8[PCM8_NCH];
+ 
+ //	int	TotalVolume;	// 音量 x/256
++	int	ChMask;	// (SoniqBoom) muted outputs: bits 0-7 FM 1-8, 8-15 PCM8 1-8 (8: ADPCM too)
+ 
+ 
+ public:
+@@ -170,6 +171,7 @@
+ 	void pcmset22(int ndata);
+ 
+ 	int GetPcm(void *buf, int ndata);
++	int SetChannelMask(int mask) { int was = ChMask; if (mask != -1) ChMask = mask & 0xFFFF; return was; }
+ 
+ 	void timer();
+ 	void betwint();

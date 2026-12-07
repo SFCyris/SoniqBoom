@@ -616,13 +616,17 @@ class _PoolRunner:
     workers count as hung — ``_EXTRACT_STUCK_S`` by default, None for jobs
     that may run for minutes.  Without ``feed`` the run ends once ``take``
     has nothing left; with it, items may still arrive (``wake``) until
-    ``close``."""
+    ``close``.  ``stop`` (a scan's ``_ScanStop``): once requested, the run
+    ends — its pool killed, no new one — and what is left goes to ``lost``
+    as "stopped"."""
 
     name = "Extraction"
     noun = "file(s)"
 
     def __init__(self, size: int, executor=None, *, where: str = "",
-                 stuck_s: "float | None | bool" = True, feed: bool = False) -> None:
+                 stuck_s: "float | None | bool" = True, feed: bool = False,
+                 stop: "_ScanStop | None" = None) -> None:
+        self.stop = stop
         self.size = max(1, int(size))
         self.executor = executor
         self.where = where
@@ -761,6 +765,9 @@ class _PoolRunner:
     def stuck_s(self) -> "float | None":
         return _EXTRACT_STUCK_S if self._stuck_s is True else self._stuck_s
 
+    def _stopped(self) -> bool:
+        return self.stop is not None and self.stop.requested
+
     def _submit(self, fn, args, items) -> None:
         if _pool_stopped(self.executor):
             raise RuntimeError("the pool was stopped")
@@ -785,7 +792,7 @@ class _PoolRunner:
         self.bad = 0 if self.settled else self.bad + 1
         await _kill_pool_async(self.executor)
         new = None
-        if self.bad < 3 and not self.stalled:
+        if self.bad < 3 and not self.stalled and not self._stopped():
             try:
                 new = _process_pool(self.size)
             except Exception as exc:                        # noqa: BLE001
@@ -796,6 +803,7 @@ class _PoolRunner:
             self.suspects.clear()
             self.requeue.clear()
             await self.lost(left, "stopping" if _pools_closed
+                            else "stopped" if self._stopped()
                             else "stalled" if self.stalled else "died")
             return
         log.warning("%s pool died%s — starting a new one", self.name, self.where)
@@ -853,8 +861,16 @@ class _PoolRunner:
         None when none finished for ``stuck_s`` (the workers hang)."""
         stuck = self.stuck_s()
         if self.closed:
-            done, _ = await asyncio.wait(self.active.keys(), return_when=asyncio.FIRST_COMPLETED,
+            # (a stop ends the wait too: workers stuck in a read on a hung
+            #  mount may outlive their kill — their jobs are then abandoned)
+            sf = self.stop.future if self.stop is not None else None
+            waits = {*self.active, sf} if sf is not None else self.active.keys()
+            done, _ = await asyncio.wait(waits, return_when=asyncio.FIRST_COMPLETED,
                                          timeout=stuck)
+            if sf is not None:
+                done.discard(sf)
+                if sf.done():
+                    return done
             return done or None
         timeout = None if stuck is None else max(0.0, self._last + stuck - time.monotonic())
         woken = asyncio.ensure_future(self._wake.wait())
@@ -977,9 +993,13 @@ class _PoolRunner:
                 self.settled = True
 
     async def run(self) -> None:
+        if self.stop is not None:
+            self.stop.runners.add(self)
         try:
             await self._run()
         finally:
+            if self.stop is not None:
+                self.stop.runners.discard(self)
             self.close_progress()
 
     async def _run(self) -> None:
@@ -994,6 +1014,20 @@ class _PoolRunner:
         except (BrokenExecutor, RuntimeError, OSError):
             self.dead = True
         while True:
+            if self._stopped() and self.gone and self.active:
+                # Stopped: the jobs still in flight (their pool killed; a
+                # worker stuck in an unkillable read may never answer) are
+                # not waited for — what they hold is not read this time.
+                left = [i for items, _g in self.active.values() if items for i in items]
+                for fut in self.active:
+                    fut.add_done_callback(_drop_result)
+                self.active.clear()
+                self.cfs.clear()
+                self._live = 0
+                if left:
+                    await self.lost(left, "stopped")
+            if self._stopped() and not self.gone:
+                self.dead = True                        # (``_replace`` makes no new pool)
             if self.dead and not self.gone:
                 await self._replace()
             if not self.gone and not self.dead:
@@ -1022,7 +1056,7 @@ class _PoolRunner:
             late = _units_items(self.suspects) + list(self.requeue)
             self.suspects.clear()
             self.requeue.clear()
-            await self.lost(late, "late")
+            await self.lost(late, "stopped" if self._stopped() else "late")
 
 
 from soniqboom.core import diskimage
@@ -1113,6 +1147,10 @@ class ScanProgress:
     # folder(s) just finished — letting it refresh the open folder IN PLACE
     # instead of resetting the whole tree.  Set at scan start.
     last_dirs:    list = field(default_factory=list)
+    # The last scan was ended by Settings › Stop (``stop_scan``) — what the
+    # ``running: false`` frame says instead of "complete".  A scan with
+    # progress starting clears it.
+    stopped:      bool = False
 
     def pct(self) -> int:
         return min(100, int(self.processed / self.total * 100)) if self.total else 0
@@ -1127,6 +1165,9 @@ class ScanProgress:
             "pct":          self.pct(),
             "current_file": self.current_file,
             "paused":       is_scan_paused(),
+            "stopped":      self.stopped,
+            # A stop was asked for and a scan it stops is still ending.
+            "stopping":     any(s.requested for s in _scan_stops),
             "last_plan":    dict(self.last_plan),
             "last_dirs":    list(self.last_dirs),
             # Every running scan is one that sends no progress (the folder
@@ -1368,6 +1409,129 @@ async def _await_resume() -> None:
         # update the progress's current_file label so the UI shows the
         # paused state instead of the file we're about to start on.
         await ev.wait()
+
+
+# ── Stop ────────────────────────────────────────────────────────────────────
+#
+# Settings › Stop (``POST /admin/scan/stop``).  Every running scan — a local
+# one (``_run_scan``) and each share's (``start_remote_scan``) — registers a
+# ``_ScanStop`` from its start to its end.  ``stop_scan`` asks them all to
+# stop and drops the queued full scans.  A stop is co-operative, never a task
+# cancel (a freshness poll runs its scan inside the poller's own task): the
+# walk ends at its next folder; the extraction runners (``_PoolRunner`` with
+# ``stop``) have their pools killed and give the rest up; a share's
+# downloads in flight are no longer waited for.  What is already in the
+# store stays, and so does what was read before the stop (it is committed);
+# a stopped scan deletes NOTHING — no stale / ghost cleanup, no missing-folder
+# marking — because its walk or its extraction is partial; but a local scan
+# pairs the files it read under a new name with their old rows (the same
+# bytes: ``track_moves.strong_key``), so their user data goes over at once
+# and the old row goes.
+# A scan starting after the stop has a new ``_ScanStop``: it runs normally.
+
+class _ScanStop:
+    """One running scan's stop request.  ``requested`` is a plain flag, also
+    read from the walk threads; ``future`` is done once requested (a share's
+    downloads race it); ``runners`` are the scan's extraction runners in
+    flight (their pools are killed by the request, so a wait for a job ends
+    at once)."""
+
+    __slots__ = ("requested", "future", "runners")
+
+    def __init__(self) -> None:
+        self.requested = False
+        self.future: "asyncio.Future | None" = None
+        try:
+            self.future = asyncio.get_running_loop().create_future()
+        except RuntimeError:
+            pass
+        self.runners: set = set()
+
+    def __bool__(self) -> bool:
+        return self.requested
+
+    def request(self) -> None:
+        if self.requested:
+            return
+        self.requested = True
+        if self.future is not None and not self.future.done():
+            self.future.set_result(None)
+        for r in list(self.runners):
+            if r.executor is not None:
+                _kill_pool_bg(r.executor)        # (forksafe: with what each worker started)
+            r.wake()
+
+
+class _WalkStopped(Exception):
+    """A share's walk ended by a stop (the walk then counts as partial)."""
+
+
+class _ScanStopped(BaseException):
+    """A share's download was cut short by a stop.  A BaseException: the
+    per-file ``except Exception`` handlers must not record it as the file's
+    failure (a give-up would make it wait for hours)."""
+
+
+_scan_stops: "set[_ScanStop]" = set()
+
+
+def _drop_result(f) -> None:
+    if not f.cancelled():
+        f.exception()                           # (retrieved: nobody waits for it)
+
+
+async def _unless_stopped(fut, stop: "_ScanStop | None"):
+    """``fut`` (a share's download, in a thread) — or ``_ScanStopped`` once
+    ``stop`` is requested, whichever comes first.  A download given up this
+    way finishes in its thread; its result is dropped."""
+    sf = stop.future if stop is not None else None
+    if sf is None:
+        return await fut
+    fut = asyncio.ensure_future(fut)
+    if not sf.done():
+        try:
+            await asyncio.wait((fut, sf), return_when=asyncio.FIRST_COMPLETED)
+        except asyncio.CancelledError:
+            fut.cancel()
+            raise
+    if fut.done():
+        return fut.result()
+    fut.add_done_callback(_drop_result)
+    raise _ScanStopped()
+
+
+def stop_scan() -> dict:
+    """Stop every running scan (``_ScanStop``) and drop the queued full scans
+    (a queued scoped scan — the folder watcher's changed paths — is kept:
+    it runs, silently, once the stopped scan has ended).  A paused scan is
+    resumed so it can end.  Returns ``{"stopping": n, "dropped": m}``; both 0
+    when there was nothing to stop."""
+    dropped = [q for q in _scan_queue if q[2] is None]
+    if dropped:
+        _scan_queue[:] = [q for q in _scan_queue if q[2] is not None]
+    running = [s for s in _scan_stops if not s.requested]
+    for s in running:
+        s.request()
+    if running or dropped:
+        _progress.stopped = True
+        resume_scan()
+        log.info("Scan stop: %d running scan(s) stopping, %d queued scan(s) dropped",
+                 len(running), len(dropped))
+    return {"stopping": len(running), "dropped": len(dropped)}
+
+
+def scans_stopping() -> bool:
+    """A stopped scan is still ending."""
+    return any(s.requested for s in _scan_stops)
+
+
+def _end_pool(pool, stop: "_ScanStop | None") -> None:
+    """A scan's pool at its end: killed after a stop (its workers may be in
+    the middle of a file), else released (they exit once idle)."""
+    if stop is not None and stop.requested and pool is not None:
+        _kill_pool_bg(pool)
+    else:
+        _release_pool(pool)
 
 
 def get_progress() -> ScanProgress:
@@ -1696,6 +1860,7 @@ def _find_audio_files(directories: list[str], scan_zips: bool = True,
                       known_archives: "dict[str, tuple[float | None, list[str]]] | None" = None,
                       failed_archives: "set[str] | None" = None,
                       prune: "frozenset[str] | None" = None,
+                      stop: "_ScanStop | None" = None,
                       ) -> dict[str, list[Path]]:
     """Discover the audio files of each root.  With ``scope`` (root → changed
     paths, from the folder watcher) a root lists only the files under those
@@ -1714,7 +1879,11 @@ def _find_audio_files(directories: list[str], scan_zips: bool = True,
     ``_owning_roots``): nested roots — a file belongs to the innermost
     registered root holding it, so a root's walk skips the folders inside it
     that are roots of their own (their scan lists them), and a scoped path
-    inside one."""
+    inside one.
+
+    ``stop`` (the scan's ``_ScanStop``): once requested the walk ends at the
+    next folder; the root being walked counts as one with a read error (its
+    listing is partial)."""
     import io
     import os
     import zipfile
@@ -1739,6 +1908,8 @@ def _find_audio_files(directories: list[str], scan_zips: bool = True,
     # an enumeration (it would delete tracks whose files are merely unreadable).
     walk_errors: set[str] = set()
     for d in directories:
+        if stop is not None and stop.requested:
+            break
         p = Path(d).expanduser().resolve()
         if not p.is_dir():
             log.warning("Scan dir not found, skipping: %s", p)
@@ -1759,6 +1930,9 @@ def _find_audio_files(directories: list[str], scan_zips: bool = True,
                  else os.walk(p, onerror=_on_walk_error))
         _inner = frozenset(_roots_pruned_below(_root_key, prune))
         for dirpath, _dirs, filenames in _walk:
+            if stop is not None and stop.requested:
+                walk_errors.add(_root_key)          # (partial: never pruned from)
+                break
             if _inner:
                 if any(dirpath == q or dirpath.startswith(q + os.sep) for q in _inner):
                     _dirs[:] = []                   # (a root of its own: its scan lists it)
@@ -2132,8 +2306,9 @@ class _RemoteExtractRun(_PoolRunner):
     gives up (pools that keep dying, a stop), every caller still waiting —
     and every later one — gets ``_PoolGone``."""
 
-    def __init__(self, size: int, executor, where: str) -> None:
-        super().__init__(size, executor, where=where, feed=True)
+    def __init__(self, size: int, executor, where: str,
+                 stop: "_ScanStop | None" = None) -> None:
+        super().__init__(size, executor, where=where, feed=True, stop=stop)
         self.pending: deque = deque()           # (args, the caller's future)
         self._task: "asyncio.Task | None" = None
 
@@ -2886,8 +3061,9 @@ class _CheckRun(_PoolRunner):
     name = "Unchanged-file check"
     noun = "chunk(s)"
 
-    def __init__(self, files_strs: list[str], known: dict, size: int, root: str) -> None:
-        super().__init__(size, where=f" for {root}")
+    def __init__(self, files_strs: list[str], known: dict, size: int, root: str,
+                 stop: "_ScanStop | None" = None) -> None:
+        super().__init__(size, where=f" for {root}", stop=stop)
         self.root = root
         self.chunks = deque(files_strs[i : i + _STAT_CHUNK]
                             for i in range(0, len(files_strs), _STAT_CHUNK))
@@ -2942,14 +3118,15 @@ class _CheckRun(_PoolRunner):
         return left
 
 
-async def _check_unchanged(files_strs: list[str], known: dict,
-                           scan_root: str) -> tuple[set[str], dict[str, str]]:
+async def _check_unchanged(files_strs: list[str], known: dict, scan_root: str,
+                           stop: "_ScanStop | None" = None) -> tuple[set[str], dict[str, str]]:
     """``_compute_incremental`` (``by_path``) over a big root, in chunks in a
     scan pool that outlives its workers (``_PoolRunner``) — a worker that
     crashes, or hangs on a share that stopped answering, used to fail or
     wedge the whole scan.  Files whose check was given up count as changed:
     the extraction reads them again (and finds a hung share itself)."""
-    run = _CheckRun(files_strs, known, min(4, max(1, len(files_strs) // 5000)), scan_root)
+    run = _CheckRun(files_strs, known, min(4, max(1, len(files_strs) // 5000)), scan_root,
+                    stop=stop)
     try:
         await run.run()
     finally:
@@ -3491,14 +3668,11 @@ class _DupRun(_PoolRunner):
         return job or []
 
 
-async def _run_duplicate_detection_async() -> None:
-    """Detect duplicates: heavy compute in a subprocess, apply in batches."""
-    store = get_store()
-    # Only the fields the grouping reads, copied in chunks with yields (the
-    # whole-track copy stalled the loop ~0.4 s and doubled the pickle).
+async def duplicate_grouping_input(store) -> list[dict]:
+    """What the full duplicate grouping (``compute_duplicate_groups``) is
+    given: the fields it reads of every track, copied in chunks with yields
+    (the whole-track copy stalled the loop ~0.4 s and doubled the pickle)."""
     snap = list(store._tracks.values())
-    if not snap:
-        return
     all_tracks: list[dict] = []
     from soniqboom.core import source_twins
     from soniqboom.core.catalogue import is_catalogue_path
@@ -3518,7 +3692,17 @@ async def _run_duplicate_detection_async() -> None:
                     or t.get("is_duplicate_primary") is False):
                 all_tracks.append({**{k: t.get(k) for k in _DUP_INPUT_FIELDS}, "online": True})
         await asyncio.sleep(0)
-    del snap
+    return all_tracks
+
+
+async def _run_duplicate_detection_async() -> int:
+    """Detect duplicates: heavy compute in a subprocess, apply in batches.
+    Returns how many tracks' annotation changed."""
+    store = get_store()
+    _drop_dup_key_index(store)          # (it runs for changes no delta holds)
+    if not store._tracks:
+        return 0
+    all_tracks = await duplicate_grouping_input(store)
 
     # Run the CPU-heavy algorithm in its own process (separate GIL), on the
     # scan pools' recovery machinery: a worker that crashes is replaced (and
@@ -3536,6 +3720,7 @@ async def _run_duplicate_detection_async() -> None:
     updated = await _apply_duplicate_annotations(annotations)
     dup_count = sum(1 for a in annotations.values() if a["duplicate_group_id"] is not None)
     log.info("Duplicate detection: annotated %d tracks (%d in duplicate groups)", updated, dup_count)
+    return updated
 
 
 async def _refresh_browse_after_commit(store, old_versions: "dict[str, dict | None]") -> None:
@@ -3870,15 +4055,124 @@ def _classify_reextract(store, td: dict) -> "tuple[dict | None, dict | None]":
     return old, None
 
 
-def _in_bucket0(t: dict) -> bool:
-    """Does ``t`` fall in duplicate-duration bucket 0 (under 5 s, unknown, or
-    non-finite — what ``duplicates._duration_bucket`` maps to 0)?  A numeric
-    test: normalising every track's title to find out cost ~0.7 s."""
-    try:
-        d = float(t.get("duration", 0) or 0)
-    except (TypeError, ValueError):
-        return True
-    return not math.isfinite(d) or d < 5
+def _bucket_spans(lst: list, b: int) -> "list[tuple[int, int]]":
+    """The index ranges of ``_sorted_duration`` (``lst``) holding duplicate
+    duration bucket ``b``'s tracks: ``[5b, 5b + 5)`` — for bucket 0 every key
+    under 5 (a negative length too) and the unknown lengths, keyed
+    ``_NO_VALUE_KEY`` past every bucket."""
+    import bisect
+    if b <= 0:
+        from soniqboom.core.store import _NO_VALUE_KEY
+        return [(0, bisect.bisect_left(lst, (5,))),
+                (bisect.bisect_left(lst, (_NO_VALUE_KEY,)), len(lst))]
+    return [(bisect.bisect_left(lst, (5 * b,)), bisect.bisect_left(lst, (5 * (b + 1),)))]
+
+
+def _span_bucket(t: dict) -> int:
+    """The bucket whose ``_bucket_spans`` hold stored track ``t``."""
+    from soniqboom.core.store import _NO_VALUE_KEY, _duration_value
+    v = _duration_value(t)
+    return 0 if v == _NO_VALUE_KEY or v < 5 else int(v // 5)
+
+
+class _DupKeyIndex:
+    """The duplicate-group keys (``duplicates.group_key_for``) of the store's
+    tracks, filed by duration bucket and by key, for the incremental
+    re-grouping: a key's members are read here instead of normalising every
+    track of its bucket.  Built lazily, one bucket the first time a re-group
+    needs it (nothing on the startup / commit path), then kept current by
+    the re-groups' deltas (every duplicate-relevant write is in one:
+    ``TrackStore._note_dup_dirty``).  Each entry keeps the fields its key was
+    computed from — a member whose fields moved anyway is re-filed when read
+    — and a bucket whose filed count differs from its span in
+    ``_sorted_duration`` (a write that was never recorded: a collection
+    tune's) is filed again from that span.  Dropped by a full pass (it runs
+    for changes no delta holds), for another library (``_tracks`` replaced)
+    and when the catalogue roots change (what a path means).  Not followed:
+    a key change nothing records — a path-only rewrite of a stored id, a
+    path that turns catalogue through a share's sources — until a full pass
+    (a new grouping revision, a big change, POST recompute)."""
+
+    def __init__(self, tracks: dict, gen: int) -> None:
+        from soniqboom.core.duplicates import group_key_for
+        self._key_of = group_key_for
+        self.tracks = tracks
+        self.gen = gen
+        self.filed: dict[str, tuple] = {}           # tid → (inputs, bucket, key)
+        self.by_bucket: dict[int, set[str]] = {}
+        self.by_key: dict[str, set[str]] = {}
+        self.built: set[int] = set()
+
+    def file(self, tid: str, t: "dict | None", b: "int | None" = None) -> str:
+        """File ``tid`` (stored track ``t``; None: gone) under its current
+        bucket (``b`` when the caller read it from that bucket's span) and
+        key; returns the key ("" ungrouped)."""
+        entry = self.filed.get(tid)
+        if t is None:
+            if entry is not None:
+                self._unfile(tid, entry)
+            return ""
+        inp = (t.get("title"), t.get("artist"), t.get("album_artist"), t.get("duration"),
+               t.get("path"))
+        key = None
+        if entry is not None:
+            if entry[0] == inp:
+                if b is None or entry[1] == b:
+                    return entry[2]
+                key = entry[2]          # (the same key, read from another bucket's span)
+            self._unfile(tid, entry)
+        if key is None:
+            key = self._key_of(t)
+        if b is None:
+            b = _span_bucket(t)
+        self.filed[tid] = (inp, b, key)
+        self.by_bucket.setdefault(b, set()).add(tid)
+        if key:
+            self.by_key.setdefault(key, set()).add(tid)
+        return key
+
+    def _unfile(self, tid: str, entry: tuple) -> None:
+        del self.filed[tid]
+        _inp, b, key = entry
+        ids = self.by_bucket.get(b)
+        if ids is not None:
+            ids.discard(tid)
+        if key:
+            ids = self.by_key.get(key)
+            if ids is not None:
+                ids.discard(tid)
+                if not ids:
+                    del self.by_key[key]
+
+    async def ensure_bucket(self, lst: list, b: int) -> int:
+        """File bucket ``b`` from its span when it never was, or its count
+        no longer matches; returns the tracks visited."""
+        spans = _bucket_spans(lst, b)
+        have = self.by_bucket.get(b, set())
+        if b in self.built and len(have) == sum(hi - lo for lo, hi in spans):
+            return 0
+        span_ids = [tid for lo, hi in spans for _d, tid in lst[lo:hi]]
+        for tid in have - set(span_ids):
+            self._unfile(tid, self.filed[tid])
+        tracks = self.tracks
+        for i, tid in enumerate(span_ids, 1):
+            self.file(tid, tracks.get(tid), b)
+            if i % 1000 == 0:
+                await asyncio.sleep(0)
+        self.built.add(b)
+        return len(span_ids)
+
+
+def _dup_key_index(store) -> _DupKeyIndex:
+    from soniqboom.core import catalogue
+    idx = getattr(store, "_dup_key_index", None)
+    if idx is None or idx.tracks is not store._tracks or idx.gen != catalogue._gen:
+        idx = store._dup_key_index = _DupKeyIndex(store._tracks, catalogue._gen)
+    return idx
+
+
+def _drop_dup_key_index(store) -> None:
+    store._dup_key_index = None
 
 
 async def _run_duplicate_detection_incremental(delta: "dict[str, dict | None]") -> bool:
@@ -3886,13 +4180,11 @@ async def _run_duplicate_detection_incremental(delta: "dict[str, dict | None]") 
 
     A group key is title | artist | 5-second duration bucket, so the only
     groups whose membership can change are the old and new keys of the
-    changed / removed tracks.  Their members are found in the maintained
-    duration index (one bucket each; tracks under 5 s or of unknown length —
-    bucket 0, which that index can't bisect: unknown lengths are keyed past
-    every bucket — by one pass over the library) and re-annotated with
-    the same ``compute_duplicate_groups`` the full pass uses.  Returns False
-    (caller runs the full pass) when the duration index is mid-rebuild."""
-    import bisect
+    changed / removed tracks.  Their members are read from the key index
+    (``_DupKeyIndex``: filed per bucket of the maintained duration index the
+    first time one is needed) and re-annotated with the same
+    ``compute_duplicate_groups`` the full pass uses.  Returns False (caller
+    runs the full pass) when the duration index is mid-rebuild."""
     from soniqboom.core.duplicates import (compute_duplicate_groups, group_key_for,
                                            key_duration_bucket)
     store = get_store()
@@ -3900,54 +4192,46 @@ async def _run_duplicate_detection_incremental(delta: "dict[str, dict | None]") 
         return False
     from soniqboom.core import source_twins
     from soniqboom.core.catalogue import is_catalogue_path
+    idx = _dup_key_index(store)
+    tracks = store._tracks
     keys: set[str] = set()
     untitled: set[str] = set()
     tunes: set[str] = set()             # online-collection tunes: twins, or no longer
     for tid, old in delta.items():
         if old is not None and not is_catalogue_path(old.get("path")):
-            k = group_key_for(old)
+            k = group_key_for(old)      # (its earlier values: never filed)
             if k:
                 keys.add(k)
-        cur = store._tracks.get(tid)
+        cur = tracks.get(tid)
+        k = idx.file(tid, cur)          # (the index follows every change)
         if cur is not None and is_catalogue_path(cur.get("path")):
             tunes.add(tid)
-            own = store._tracks.get(source_twins.own_of(tid) or "")
+            own_id = source_twins.own_of(tid) or ""
+            own = tracks.get(own_id)
             if own is not None:
-                k = group_key_for(own)
+                k = idx.file(own_id, own)
                 if k:
                     keys.add(k)
                 else:
-                    untitled.add(own["id"])
+                    untitled.add(own_id)
         elif cur is not None:
-            k = group_key_for(cur)
             if k:
                 keys.add(k)
             else:
                 untitled.add(tid)
-    members: dict[str, dict] = {}
     seen = 0
-    for b in sorted({key_duration_bucket(k) for k in keys}):
-        if b <= 0:
-            snap = list(store._tracks.values())
-            cands: list = []
-            for i in range(0, len(snap), 20_000):
-                cands.extend(t for t in snap[i : i + 20_000] if _in_bucket0(t))
-                await asyncio.sleep(0)
-        else:
-            lst = store._sorted_duration
-            lo = bisect.bisect_left(lst, (5 * b,))
-            hi = bisect.bisect_left(lst, (5 * (b + 1),))
-            cands = [store._tracks.get(tid) for _d, tid in lst[lo:hi]]
-        for t in cands:
-            if t is None:
-                continue
-            seen += 1
-            if seen % 1000 == 0:
-                await asyncio.sleep(0)
-            if group_key_for(t) in keys:
-                members[t["id"]] = t
+    lst = store._sorted_duration
+    # (a negative length's bucket is below 0: its tracks are in bucket 0's span)
+    for b in sorted({max(0, key_duration_bucket(k)) for k in keys}):
+        seen += await idx.ensure_bucket(lst, b)
+    members: dict[str, dict] = {}
+    for k in keys:
+        for tid in list(idx.by_key.get(k, ())):
+            t = tracks.get(tid)
+            if t is not None and idx.file(tid, t) == k:
+                members[tid] = t
     for tid in untitled:
-        t = store._tracks.get(tid)
+        t = tracks.get(tid)
         if t is not None:
             members[tid] = t
     # The twins of the library files re-grouped here go with them; a tune that
@@ -3955,11 +4239,11 @@ async def _run_duplicate_detection_incremental(delta: "dict[str, dict | None]") 
     rows = list(members.values())
     for own_id in list(members):
         for cid in source_twins.twins_of(own_id):
-            t = store._tracks.get(cid)
+            t = tracks.get(cid)
             if t is not None and cid not in tunes:
                 rows.append({**t, "twin_of": own_id, "online": True})
     for cid in tunes:
-        t = store._tracks.get(cid)
+        t = tracks.get(cid)
         if t is None:
             continue
         own = source_twins.own_of(cid)
@@ -3967,14 +4251,14 @@ async def _run_duplicate_detection_incremental(delta: "dict[str, dict | None]") 
                     else {**t, "online": True})
     annotations = compute_duplicate_groups(rows)
     updated = await _apply_duplicate_annotations(annotations)
-    log.info("Duplicate detection (incremental): %d group key(s), %d candidate(s), "
+    log.info("Duplicate detection (incremental): %d group key(s), %d track(s) filed, "
              "%d track(s) re-grouped, %d annotation(s) changed",
              len(keys), seen, len(members), updated)
     return True
 
 
 _FP_KEY = "archive_listing_fp:"
-_ARCHIVE_LISTING_VERSION = 5      # bump when archive discovery rules change
+_ARCHIVE_LISTING_VERSION = 7      # bump when archive discovery rules change
 # 2: re-list every archive once — Linux scans lost members to forked workers
 #    sharing the server's open archive (archive._forget_inherited_archives),
 #    and an automatic scan lists only the members already indexed.
@@ -3985,6 +4269,10 @@ _ARCHIVE_LISTING_VERSION = 5      # bump when archive discovery rules change
 # 5: local ZIP members named by a prefix uade leaves to another engine, when
 #    they hold such a module (``mod.Astra_1`` → ``mod.Astra_1.mod``,
 #    ``archive.owned_prefix_name``).
+# 6: SoundMon 1.0 members (soundmonrender; uade refused them, so no scan
+#    indexed them — ``core/soundmon1.py``).
+# 7: GMF songs named ``.mus`` (Simon the Sorcerer's ``MOD<n>.MUS``: uade
+#    refused them) and HMP songs named ``.hmi`` (``metadata._HMI_HEADS``).
 
 
 def _content_named(members) -> bool:
@@ -5018,13 +5306,19 @@ async def _run_scan(
     such a one: a scan failing before that never touches the count).  A
     failure is logged here; a counted-down one with no progress callback
     then sends the frame ``_scan_ended`` asks for (pages re-read: what it
-    wrote before failing is unknown).  A stop sends none."""
+    wrote before failing is unknown).  A stop sends none.  Settings › Stop
+    (``stop_scan``) is not a cancel: the scan registers a ``_ScanStop`` and
+    ends early by itself, committing what it read and deleting nothing; its
+    pools are then killed, not released."""
     pools: list = []
     counted: list = []          # non-empty while the scan counts as running
     epoch = _run_epoch
     failed = False
+    stop = _ScanStop()
+    _scan_stops.add(stop)       # (no await since the queue popped it: atomic)
     try:
-        return await _run_scan_body(directories, on_progress, scope, light, pools, counted)
+        return await _run_scan_body(directories, on_progress, scope, light, pools, counted,
+                                    stop)
     except Exception:
         failed = True
         log.exception("Scan failed with unhandled error")
@@ -5035,20 +5329,26 @@ async def _run_scan(
         # then an earlier run's coroutine, closed only now.
         _end = (_count_scan_down(on_progress, True)
                 if counted and epoch == _run_epoch else None)
+        _scan_stops.discard(stop)
         seen: set = set()
         for pool in pools:
             if id(pool) not in seen:
                 seen.add(id(pool))
-                _release_pool(pool)
+                _end_pool(pool, stop)
         if failed and on_progress is None:
             await _send_scan_end(_end)
 
 
 async def _run_scan_body(directories, on_progress, scope, light, pools: list,
-                         counted: list) -> bool:
+                         counted: list, stop: "_ScanStop | None" = None) -> bool:
     """``_run_scan``'s work; every extraction pool it makes is added to
     ``pools``; ``counted`` holds an entry from counting itself running
-    (``_scan_count``) until it counts itself down at its end."""
+    (``_scan_count``) until it counts itself down at its end.  ``stop``
+    requested (Settings › Stop): the walk, the unchanged-file check and the
+    extraction end early; what was read is committed and nothing is deleted
+    (``_ScanStop``)."""
+    if stop is None:
+        stop = _ScanStop()
     global _progress, _scan_count, _prog_batch_entered
     _changed = False
     _hvsc_new = False          # HVSC auto-configured by THIS scan → apply even if nothing changed
@@ -5242,13 +5542,23 @@ async def _run_scan_body(directories, on_progress, scope, light, pools: list,
     _failed_archives: set[str] = set()
     dir_files, walk_errors = await loop.run_in_executor(
         None, _find_audio_files, directories, _settings.scan_zips, scope, _known_archives,
-        _failed_archives, _prune,
+        _failed_archives, _prune, stop,
     )
     try:
         from soniqboom.api.art import announce_folder_changes
         await announce_folder_changes()
     except Exception:                                   # noqa: BLE001
         log.debug("folder cover announcements failed", exc_info=True)
+    if stop:
+        # Stopped while walking: nothing read, nothing counted yet (a scoped
+        # scan's changed paths are queued again — see the end of this body).
+        log.info("Scan stopped while listing %d folder(s) — nothing changed", len(directories))
+        if scope:
+            try:
+                await start_scan([], scope={r: sorted(v) for r, v in scope.items()})
+            except Exception:                           # noqa: BLE001
+                log.warning("Queueing the stopped scan's changed paths failed", exc_info=True)
+        return False
     if scope:
         # A watcher scan also tries the root's given-up files whose wait is
         # over — the next automatic scan does, wherever they lie.
@@ -5283,6 +5593,8 @@ async def _run_scan_body(directories, on_progress, scope, light, pools: list,
     # existing total instead of overwriting it.
     if _scan_count > 0 and _progress.running:
         _progress.total += total
+        if on_progress is not None:
+            _progress.stopped = False
     else:
         # A scoped (watcher) scan keeps the previous scan's summary.
         _progress = ScanProgress(total=total, running=True,
@@ -5332,6 +5644,8 @@ async def _run_scan_body(directories, on_progress, scope, light, pools: list,
         _prog_batch_entered = True
 
     for scan_root, files in dir_files.items():
+        if stop:
+            break                               # (Settings › Stop: the roots left are not read)
         _scoped_here = bool(scope) and scan_root in scope
         if _removed_now(scan_root):
             log.info("Scan: %s was removed while scanning — skipped", scan_root)
@@ -5479,7 +5793,8 @@ async def _run_scan_body(directories, on_progress, scope, light, pools: list,
                     tid_map_strs = await asyncio.to_thread(
                         lambda: {p: str(uuid.uuid5(uuid.NAMESPACE_URL, p)) for p in files_strs})
             else:
-                fresh_strs, tid_map_strs = await _check_unchanged(files_strs, known, scan_root)
+                fresh_strs, tid_map_strs = await _check_unchanged(files_strs, known, scan_root,
+                                                                  stop)
             log.info(
                 "Incremental check done for %s in %.1fs: %d fresh, %d total",
                 scan_root, time.time() - t0, len(fresh_strs), len(files_strs),
@@ -5586,6 +5901,8 @@ async def _run_scan_body(directories, on_progress, scope, light, pools: list,
                 if on_progress:
                     await on_progress(_progress)
 
+        if stop:
+            break                               # (stopped during the unchanged-file check)
         log.info(
             "Extraction starting for %s: %d files to scan, %d skipped",
             scan_root, len(files_to_scan) + len(first) + len(last) + len(tail), skipped,
@@ -5763,14 +6080,16 @@ async def _run_scan_body(directories, on_progress, scope, light, pools: list,
             never the one that hung, ``avoid``) are tried — ``_PROBE_S``
             together — again with growing pauses for up to ``_STALL_GRACE_S``
             (a share that wakes up or reconnects) before the answer is
-            "down".  A stop answers "down" at once."""
+            "down".  A stop answers "down" at once (nothing is recorded)."""
+            if stop:
+                return True
             fresh = _unread_file(runner.requeue, file_iter, (avoid, last_ok))
             waited, pause = 0.0, _STALL_PAUSE_S
             while True:
                 if await asyncio.to_thread(_source_answers, last_ok, _PROBE_S, scan_root,
                                            fresh=fresh):
                     return False
-                if _pools_closed or waited >= _STALL_GRACE_S:
+                if _pools_closed or stop or waited >= _STALL_GRACE_S:
                     return True
                 log.warning("%s doesn't answer — waiting for it (%.0f s so far)", scan_root, waited)
                 _progress.current_file = f"Waiting for {Path(scan_root).name or scan_root} to answer…"
@@ -5940,6 +6259,10 @@ async def _run_scan_body(directories, on_progress, scope, light, pools: list,
                 elif why == "stopping":
                     log.info("Server stopping — %d file(s) of %s not indexed "
                              "this time", n, scan_root)
+                elif why == "stopped":
+                    # (Settings › Stop: not errors — the next scan reads them)
+                    log.info("Scan stopped — %d file(s) of %s not read this time", n, scan_root)
+                    return
                 elif why == "stalled":
                     log.error("Extraction stalled on %s — %d file(s) not indexed "
                               "(Re-Index to retry)", scan_root, n)
@@ -5956,7 +6279,7 @@ async def _run_scan_body(directories, on_progress, scope, light, pools: list,
                 return left
 
         runner = _RootRun(max(1, min(SCAN_WORKERS, total)), executor,
-                          where=f" while scanning {scan_root}")
+                          where=f" while scanning {scan_root}", stop=stop)
         runner.slots = {}                   # id(job items) → (items, progress slot)
         runner.hung_before = set()          # files sent back in line after a hang
         runner.suspects.extend(first)       # files that crashed their worker before: alone, first
@@ -5975,7 +6298,7 @@ async def _run_scan_body(directories, on_progress, scope, light, pools: list,
         # Files a probe ran out of time on are remembered (``_GiveUps`` kind
         # "timeout") only while the source answers — a share that was slow
         # to read must not hide good files from the automatic scans.
-        if timed_out and not stalled:
+        if timed_out and not stalled and not stop:
             if await asyncio.to_thread(_source_answers, timed_out[0], listing=scan_root,
                                        fresh=timed_out[-1]):
                 for _p in timed_out:
@@ -5991,6 +6314,16 @@ async def _run_scan_body(directories, on_progress, scope, light, pools: list,
                           wanted=lambda r=scan_root: not _removed_now(r))
         except Exception:                                   # noqa: BLE001 — never fails the scan
             log.warning("could not save what %s's scan gave up", scan_root, exc_info=True)
+        if stop and not _deferred:
+            # Settings › Stop: what this root read is kept (flushed above),
+            # but its extraction is partial — no stale cleanup, no folder
+            # count, and the roots after it are not read.
+            log.info("Scan stopped in %s — nothing is removed", scan_root)
+            break
+        # (Stopped, deferred: the root's walk listed it whole, so its stale
+        #  rows are worked out below as for a whole scan — but only as the old
+        #  halves of moves: the commit pairs them with the files this scan
+        #  read and deletes nothing else.  Then the loop ends.)
 
         # ── Stale track cleanup ──────────────────────────────────────────────
         # ``track_ids_for_files`` maps EVERY discovered file to its uuid5 id (in
@@ -6041,7 +6374,8 @@ async def _run_scan_body(directories, on_progress, scope, light, pools: list,
             orphan_ids = {tid for tid in orphan_ids
                           if not _in_failed_archive((store._tracks.get(tid) or {}).get("path") or "",
                                                     _failed_archives)}
-        if _scoped is not None and orphan_ids and scan_root not in walk_errors and not stalled:
+        if (_scoped is not None and orphan_ids and scan_root not in walk_errors and not stalled
+                and not stop):              # (stopped: no live check — a hung mount)
             # Scoped: the changed file / folder is gone (or lost files) while
             # the root is still mounted → a genuine deletion.  Never on a root
             # that reads empty (a dropped mount looks exactly like that).
@@ -6102,6 +6436,9 @@ async def _run_scan_body(directories, on_progress, scope, light, pools: list,
         else:
             log.debug("Stale cleanup: no orphans for %s", scan_root)
 
+        if stop:
+            log.info("Scan stopped in %s — only moved files' old rows are removed", scan_root)
+            break
         # A scoped scan saw only part of the root: its count is recomputed from
         # the store once the delta is committed (below).
         if not _removed_now(scan_root):
@@ -6127,13 +6464,22 @@ async def _run_scan_body(directories, on_progress, scope, light, pools: list,
         _pending_tracks = [t for t in _pending_tracks if t.get("scan_root_hash") not in _gone_h]
         _pending_deleted = {tid for tid in _pending_deleted
                             if (store._tracks.get(tid) or {}).get("scan_root_hash") not in _gone_h}
+    _stop_old: set = set()
+    if stop and _pending_deleted:
+        # Settings › Stop: a stopped scan deletes nothing — not even the
+        # orphans of a root read before the stop (the next whole scan decides)
+        # — but the old row of a file it read under a new name (a move,
+        # paired below as a whole scan pairs it): its rating, plays and the
+        # rest go over to the new row now, before anyone plays the new one.
+        _stop_old, _pending_deleted = _pending_deleted, set()
     if _deferred:
         # Disjointness guard: _pending_tracks / _pending_deleted accumulate
         # across ALL roots, so with nested/overlapping registered roots a stale
         # orphan id from one root could otherwise delete a track another root
         # just (re-)extracted.  An upsert always wins over a delete.
-        if _pending_deleted:
+        if _pending_deleted or _stop_old:
             _pending_deleted -= {t["id"] for t in _pending_tracks}
+            _stop_old -= {t["id"] for t in _pending_tracks}
         from soniqboom.core import track_moves as _tm
         _made_stale: list[str] = []
         # A re-extracted file whose metadata equals the stored track (touched,
@@ -6174,13 +6520,22 @@ async def _run_scan_body(directories, on_progress, scope, light, pools: list,
         _moved_post: dict = {}             # → rows stored by an earlier pass
         _gone_rows: dict = {}
         _seen_now = {_td["id"] for _td in _pending_tracks}
-        _absent_old = (store._absent_ids - _back_ids - _seen_now) if _new_rows else set()
-        if _pending_deleted or _absent_old:
-            _recent = (_recent_ids(store, _pending_deleted | _absent_old | _seen_now)
-                       if _pending_deleted else [])
+        _absent_old = ((store._absent_ids - _back_ids - _seen_now) if _new_rows and not stop
+                       else set())          # (stopped: the roots not read may list them again)
+        # (stopped: ``_stop_old`` are old halves only — unpaired, they stay)
+        _old_c = _pending_deleted | _stop_old | _absent_old
+        if _old_c:
+            _recent = (_recent_ids(store, _old_c | _seen_now)
+                       if _pending_deleted or _stop_old else [])
             if _new_rows or _recent:
-                _all, _gone_rows = await _find_moves(
-                    store, _pending_deleted | _absent_old, _new_rows, _recent)
+                _all, _gone_rows = await _find_moves(store, _old_c, _new_rows, _recent)
+                if stop:
+                    # (stopped: the same bytes only — a pair on the size and the
+                    #  file's time alone may be a look-alike the scan read
+                    #  while the file's real new name was not read yet)
+                    _all = {o: n for o, n in _all.items()
+                            if (_k := _tm.strong_key(_gone_rows[o])) is not None
+                            and _k == _tm.strong_key(_new_rows.get(n) or store._tracks.get(n) or {})}
                 _moved = {o: n for o, n in _all.items() if n in _new_rows}
                 _moved_post = {o: n for o, n in _all.items() if n not in _new_rows}
             for _o, _n in _moved.items():
@@ -6193,6 +6548,10 @@ async def _run_scan_body(directories, on_progress, scope, light, pools: list,
         if _rest:
             _absent_mark, _gone_now = await _settle_orphans(store, _rest)
         _pending_deleted = set(_moved) | set(_moved_post) | _gone_now
+        if _stop_old:
+            log.info("Scan stopped — %d stale track(s) are left for the next scan "
+                     "(%d moved file(s) handed over)",
+                     len(_stop_old - _pending_deleted), len(_stop_old & _pending_deleted))
         _taken = set(_moved.values())
         _by_root: dict[str, dict] = {}
         if _new_rows:
@@ -6319,7 +6678,7 @@ async def _run_scan_body(directories, on_progress, scope, light, pools: list,
                 await upsert_scan_dir(_root, track_count_val=len(
                     store._tag_scan_root_hash.get(_ph(_root), ())))
 
-    if _content_relisted:
+    if _content_relisted and not stop:
         # (After the commit: a scan cut short lists them again next time.)
         await loop.run_in_executor(None, _note_local_named,
                                    [a for a in _content_relisted if a not in _failed_archives])
@@ -6342,7 +6701,7 @@ async def _run_scan_body(directories, on_progress, scope, light, pools: list,
     # Nothing added, updated or removed → the duplicate groups, HVSC data and
     # aggregations are all still right: skip the (library-wide) passes.  The
     # folder watcher's rescans are usually exactly this.
-    for d in _fp_record:
+    for d in ([] if stop else _fp_record):     # (stopped: the next scan enumerates again)
         if (d not in _gave_up_roots and not _removed_now(d)
                 and get_store().get_config(_FP_KEY + path_hash(d)) != _fp):
             get_store().set_config(_FP_KEY + path_hash(d), _fp)
@@ -6377,12 +6736,32 @@ async def _run_scan_body(directories, on_progress, scope, light, pools: list,
     # Duplicate groups: re-group whatever this scan (and the HVSC apply above,
     # and any edit since the last pass) changed — incrementally for a small
     # delta, the full subprocess pass for a big one.
-    if _changed or _hvsc_new:
+    if (_changed or _hvsc_new) and stop:
+        # (stopped: the re-group runs in the background, after the scan —
+        # the changes stay pending in the store meanwhile — at once, even
+        # a full pass: ``_regroup_after_stop``)
+        _regroup_after_stop()
+    elif _changed or _hvsc_new:
         _progress.current_file = "Detecting duplicates…"
         if on_progress:
             await on_progress(_progress)
+        _dt = asyncio.ensure_future(_regroup_duplicates_now())
         try:
-            await _regroup_duplicates_now()
+            if stop.future is not None:
+                # (a stop meanwhile: the pass ends in the background — a full
+                #  one takes minutes on a big library — and the scan now)
+                await asyncio.wait((_dt, stop.future), return_when=asyncio.FIRST_COMPLETED)
+            if _dt.done():
+                _dt.result()
+            else:
+                _scene_autoapply_tasks.add(_dt)         # (a strong ref; shutdown cancels it)
+                _dt.add_done_callback(_scene_autoapply_tasks.discard)
+                _dt.add_done_callback(
+                    lambda t: t.cancelled() or t.exception() is None
+                    or log.error("Duplicate detection failed (non-fatal): %s", t.exception()))
+        except asyncio.CancelledError:
+            _dt.cancel()
+            raise
         except Exception as exc:
             log.error("Duplicate detection failed (non-fatal): %s", exc)
 
@@ -6397,6 +6776,15 @@ async def _run_scan_body(directories, on_progress, scope, light, pools: list,
     # undone while it ran) — that root's scan, queued (it runs after this).
     for _r in _requeue_full:
         _requeue_scoped.pop(_r, None)               # (its full scan covers those paths)
+    if stop:
+        # (stopped: no full scan is queued — but the folder watcher's changed
+        #  paths a stopped scoped scan held are queued again, as a kept
+        #  queued scoped scan is: else they would wait for the next full scan)
+        _requeue_full.clear()
+        _requeue_scoped.clear()
+        for _r, _paths in (scope or {}).items():
+            if _r in dir_files and not _removed_now(_r):
+                _requeue_scoped.setdefault(_r, set()).update(_paths)
     try:
         if _requeue_full:
             await start_scan(sorted(_requeue_full), rescan_if_running=True, light=True)
@@ -6406,6 +6794,7 @@ async def _run_scan_body(directories, on_progress, scope, light, pools: list,
         log.warning("Queueing the nested roots' own scans failed", exc_info=True)
 
     counted.clear()                             # (counted down here, not by _run_scan)
+    _scan_stops.discard(stop)                   # (its end frame says stopped, not stopping)
     _end = _count_scan_down(on_progress, _changed)
 
     if on_progress:
@@ -6452,6 +6841,7 @@ def _reset_scan_state() -> None:
     _busy_dirs.clear()
     _pause_event = None
     _scan_task = None
+    _scan_stops.clear()
     _scan_queue.clear()
     _current_scan_dirs = frozenset()
     _current_scan_scoped = False
@@ -6515,9 +6905,20 @@ _dup_runner_task: "asyncio.Task | None" = None
 _DUP_REGROUP_SETTLE_S = 3.0        # a burst of edits → one re-group
 _DUP_FULL_MIN_INTERVAL_S = 600.0   # background full passes (big remote deltas) ≤ 1 / 10 min
 _dup_full_last = float("-inf")
+# A stopped local scan's changes: the runner's next pass skips the rate limit
+# once (``_regroup_after_stop``) — as the scan's own end-of-scan pass would
+# have, had it run to its end.  Cleared when a pass takes the changes.
+_dup_full_now = False
 
 
 _DUP_PENDING_KEY = "dup_regroup_pending"   # persisted: changes not yet re-grouped
+# Persisted: the grouping revision the stored annotations were made with.
+# An older one is healed at start (``_regroup_old_grouping``).
+# 1: the Duplicates view of 2.3.3 and before re-grouped the library without
+#    paths and twins — a collection's tunes grouped with library files, which
+#    an incremental re-group never revisits.
+_DUP_GROUPING_REV_KEY = "dup_grouping_rev"
+_DUP_GROUPING_REV = 1
 _dup_lock_pair: "tuple[asyncio.AbstractEventLoop, asyncio.Lock] | None" = None
 
 
@@ -6532,22 +6933,28 @@ def _dup_lock() -> asyncio.Lock:
     return _dup_lock_pair[1]
 
 
+from soniqboom.core.access import library_wide as _library_wide  # noqa: E402 — (core/access.py: runs unrestricted)
+
+
+@_library_wide
 async def _regroup_duplicates_now(*, background: bool = False) -> None:
     """Re-group the duplicate groups touched by the store's pending changes
     (``TrackStore.take_dup_dirty``): incrementally for up to
     ``_DUP_INCR_MAX`` tracks, else one full pass.  While a batch section holds
     the sorted indexes (a remote scan) the changes stay pending for the
     runner.  A pass that fails puts the work back (as a full pass)."""
-    global _dup_full_last
+    global _dup_full_last, _dup_full_now
     store = get_store()
     if background:
         # A background FULL pass is rate-limited.  The wait happens outside the
         # lock and before taking the pending set (a scan ending meanwhile takes
-        # it and re-groups itself), and scans are re-checked after it.
-        if store._dup_dirty_overflow:
+        # it and re-groups itself), and scans are re-checked after it.  (In
+        # steps: a stopped scan's changes end it early, ``_dup_full_now``.)
+        while store._dup_dirty_overflow and not _dup_full_now:
             wait = _dup_full_last + _DUP_FULL_MIN_INTERVAL_S - time.monotonic()
-            if wait > 0:
-                await asyncio.sleep(wait)
+            if wait <= 0:
+                break
+            await asyncio.sleep(min(wait, _DUP_REGROUP_SETTLE_S))
         while (_scan_task is not None and not _scan_task.done()) or store._batch_mode:
             await asyncio.sleep(2)
     lock = _dup_lock()
@@ -6567,6 +6974,7 @@ async def _regroup_duplicates_now(*, background: bool = False) -> None:
         from soniqboom.core import source_twins
         await source_twins.refresh_async(store, regroup=False, if_stale=True)
         delta, overflow = store.take_dup_dirty()
+        _dup_full_now = False                   # (taken: a stopped scan's changes too)
         if not delta and not overflow:
             _clear_dup_pending(store)
             return
@@ -6585,6 +6993,29 @@ async def _regroup_duplicates_now(*, background: bool = False) -> None:
             store._dup_dirty_overflow = True             # put the work back
             raise
         _clear_dup_pending(store)
+
+
+@_library_wide
+async def regroup_duplicates_full() -> int:
+    """Re-group the whole library now (``POST /api/smart/duplicates/recompute``):
+    the full pass, after any re-group in flight (``_dup_lock``), taking the
+    pending changes with it.  Returns how many tracks' annotation changed."""
+    global _dup_full_last, _dup_full_now
+    store = get_store()
+    async with _dup_lock():
+        from soniqboom.core import source_twins
+        await source_twins.refresh_async(store, regroup=False, if_stale=True)
+        store.take_dup_dirty()                          # (all of them: a full pass)
+        _dup_full_now = False
+        try:
+            _dup_full_last = time.monotonic()
+            updated = await _run_duplicate_detection_async()
+        except BaseException:
+            store._dup_dirty_overflow = True            # put the work back
+            _ensure_dup_runner()
+            raise
+        _clear_dup_pending(store)
+        return updated or 0
 
 
 def _clear_dup_pending(store) -> None:
@@ -6629,6 +7060,7 @@ def _on_twin_dirty() -> None:
     _twin_task.add_done_callback(lambda _t: setattr(store, "_twin_told", False))
 
 
+@_library_wide
 async def _twin_refresh_when_quiet() -> None:
     from soniqboom.core import source_twins
     store = get_store()
@@ -6650,6 +7082,17 @@ async def _twin_refresh_when_quiet() -> None:
             return                              # (its compute failed — logged: no retry loop)
 
 
+def _regroup_after_stop() -> None:
+    """A stopped local scan's changes: the background runner re-groups them
+    as soon as the scan has ended, a full pass (a big delta) too — one pass
+    past the background rate limit (``_DUP_FULL_MIN_INTERVAL_S``, there for
+    the repeated big deltas of share polls), as the scan's own end-of-scan
+    pass would have run at once."""
+    global _dup_full_now
+    _dup_full_now = True
+    _ensure_dup_runner()
+
+
 def _ensure_dup_runner() -> None:
     global _dup_runner_task
     if _dup_runner_alive():
@@ -6661,16 +7104,19 @@ def _ensure_dup_runner() -> None:
     _dup_runner_task = loop.create_task(_dup_regroup_runner(), name="dup-regroup")
 
 
+@_library_wide
 async def _dup_regroup_runner() -> None:
     """Background re-grouping for changes made outside a local scan (tag
     edits, duration backfills, enrichment, remote scans).  A running local
     scan re-groups at its own end; a remote scan's batch must close first."""
+    global _dup_full_now
     store = get_store()
     while True:
         await asyncio.sleep(_DUP_REGROUP_SETTLE_S)
         while (_scan_task is not None and not _scan_task.done()) or store._batch_mode:
             await asyncio.sleep(2)
         if not store._dup_dirty and not store._dup_dirty_overflow:
+            _dup_full_now = False               # (nothing left for the pass it allowed)
             return
         try:
             await _regroup_duplicates_now(background=True)
@@ -6708,8 +7154,30 @@ def install_dup_regroup() -> None:
             log.info("Duplicate groups: changes from the previous run were not re-grouped — "
                      "scheduling a full pass")
             store._dup_dirty_overflow = True
+    if store.get_config(_DUP_GROUPING_REV_KEY) != _DUP_GROUPING_REV:
+        _regroup_old_grouping(store)
+        store.set_config(_DUP_GROUPING_REV_KEY, _DUP_GROUPING_REV)
     if store._dup_dirty or store._dup_dirty_overflow:
         _ensure_dup_runner()
+
+
+def _regroup_old_grouping(store) -> None:
+    """Grouping revision 1 (``_DUP_GROUPING_REV``): every group an online
+    collection's tune is in is re-grouped — the tune (alone, or with the
+    library file it is) and the group's library files (their primary)."""
+    from soniqboom.core.catalogue import is_catalogue_path
+    n = 0
+    for tids in list(store._tag_dup_group.values()):
+        members = [(tid, store._tracks.get(tid)) for tid in tids]
+        if not any(t is not None and is_catalogue_path(t.get("path")) for _tid, t in members):
+            continue
+        for tid, t in members:
+            if t is not None:
+                store._note_dup_dirty(tid, t, twin=True)
+                n += 1
+    if n:
+        log.info("Duplicate groups: re-grouping %d track(s) of groups an older build "
+                 "formed with online-collection tunes", n)
 
 
 def _dup_runner_alive() -> bool:
@@ -6939,6 +7407,11 @@ def schedule_startup_enrichment() -> None:
                 await _repair.fix_render_lengths_once()
             except Exception:                       # noqa: BLE001
                 log.exception("render-length correction failed")
+            try:
+                # SoundMon 1.0 renders of an older soundmonrender, dropped once.
+                await _repair.drop_soundmon1_renders_once()
+            except Exception:                       # noqa: BLE001
+                log.exception("dropping old SoundMon 1.0 renders failed")
             try:
                 # Per-tune lengths of multi-tune SNDH / chiptune files and PSF
                 # fades still missing ("Skip short tunes"): every start, for
@@ -7816,6 +8289,7 @@ def _find_remote_audio_entries(
     archive_skip: dict | None = None,
     walk_plan=None,
     commit_plan: bool = True,
+    stop: "_ScanStop | None" = None,
 ) -> tuple[list, int, bool, set]:
     """Discover audio files via ``walk_with_stat`` — yields DirEntry
     objects preserving ``size`` and ``mtime`` from the underlying
@@ -7905,6 +8379,10 @@ def _find_remote_audio_entries(
         _failed_paths: set[str] = set()
         n_errors = 0
         for _dirpath, _dir_entries, file_entries in source.walk_with_stat("/", **walk_kwargs):
+            if stop is not None and stop.requested:
+                # Settings › Stop: a walk cut short is a partial one (no ghost
+                # cleanup — ``walk_completed`` False).
+                raise _WalkStopped(f"scan of {root_path} stopped")
             if len(listing_errors) > n_errors:
                 _failed_paths.update(_dirstate_norm(p) for p, _ in listing_errors[n_errors:])
                 n_errors = len(listing_errors)
@@ -7972,6 +8450,8 @@ def _find_remote_audio_entries(
                         if _ff is not None:
                             _ff.setdefault(fe.path, ("held", fe.size, fe.mtime))
                         continue
+                    if stop is not None and stop.requested:
+                        raise _WalkStopped(f"scan of {root_path} stopped")
                     # Crack open the remote archive (ZIP or Amiga LHA/LZH) and
                     # surface its audio members as ``<archive_rel>::<member>``.
                     entries.extend(_list_remote_zip_members(
@@ -7979,6 +8459,9 @@ def _find_remote_audio_entries(
                         enum_report=(archive_skip or {}).get("report"),
                         fetch_failed=(archive_skip or {}).get("fetch_failed"),
                     ))
+    except _WalkStopped as exc:
+        log.info("Remote walk ended: %s", exc)
+        walk_completed = False
     except Exception as exc:
         log.error("Remote walk_with_stat failed for %s: %s", root_path, exc)
         walk_completed = False
@@ -8352,8 +8835,12 @@ async def start_remote_scan(
     _scan_count += 1
     _scan_began(on_progress, [scan_root])
     _current_remote_dirs.add(scan_root)
+    stop = _ScanStop()                          # (Settings › Stop — co-operative)
+    _scan_stops.add(stop)
     if not _progress.running:
         _progress = ScanProgress(total=0, running=True)
+    elif on_progress is not None:
+        _progress.stopped = False
     _progress.current_file = f"Discovering files in {scan_root}…"
 
     batch_state = {"entered": False}
@@ -8364,7 +8851,7 @@ async def start_remote_scan(
         plan = await _remote_scan_body(
             share_id, scan_root, source, on_progress,
             dir_mtime_cap=dir_mtime_cap, executor=executor,
-            batch_state=batch_state, auto=auto,
+            batch_state=batch_state, auto=auto, stop=stop,
         ) or {}
     except Exception:
         # A dead scan must NEVER leave zombie state.  Before this guard,
@@ -8388,6 +8875,7 @@ async def start_remote_scan(
         # pool and batch level are its own.
         _current = epoch == _run_epoch
         _lib_changed, _end = False, None
+        _scan_stops.discard(stop)
         if _current:
             _current_remote_dirs.discard(scan_root)
             _scan_count = max(0, _scan_count - 1)
@@ -8397,7 +8885,7 @@ async def start_remote_scan(
                 _progress.current_file = ""
                 # Snap processed up to total ONLY when the last scan finishes
                 # (see the parallel-scan display bug note in _run_scan).
-                if _progress.processed < _progress.total:
+                if _progress.processed < _progress.total and not stop:
                     _progress.processed = _progress.total
             # (a freshness poll that added, changed or removed tracks changed
             # the library — open pages re-read: ``_send_scan_end`` below;
@@ -8409,7 +8897,7 @@ async def start_remote_scan(
                             if plan and "changed" not in plan
                             else bool(batch_state.get("changed")))
             _end = _scan_ended(on_progress, _lib_changed)
-        _release_pool(executor)
+        _end_pool(executor, stop)
         if batch_state["entered"]:
             try:
                 # shield: on cancellation the await raises immediately but
@@ -8439,6 +8927,12 @@ async def start_remote_scan(
     # refreshes, re-read files found unchanged) just gets the cheap, seq-gated
     # folder pass — unless this share's one-time header-game backfill is still
     # due (a completed scan that listed files proves the share reachable).
+    if stop:
+        # Stopped: no pass that reads the share again now (the one-time
+        # header-game / length backfills wait for a scan that ran through).
+        if _lib_changed:
+            _spawn_scene_autoapply()
+        return plan
     backfill_due = (bool(plan.get("walked"))
                     and _queue_remote_album_backfill(scan_root, plan))
     if plan.get("walked"):
@@ -8497,6 +8991,7 @@ async def _remote_scan_body(
     executor: ProcessPoolExecutor,
     batch_state: dict,
     auto: bool = False,
+    stop: "_ScanStop | None" = None,
 ) -> dict:
     """The working half of :func:`start_remote_scan`.
 
@@ -8511,8 +9006,15 @@ async def _remote_scan_body(
     set True right after ``enter_batch_mode`` and back to False after the
     body's own successful exit call, so the wrapper only force-exits it
     when the body died in between.
+
+    ``stop`` requested (Settings › Stop): the walk ends at its next folder
+    (the scan then ends with nothing changed); later, no new download starts,
+    downloads in flight are not waited for, what was read is stored — and no
+    ghost is purged, no archive marked barren, no "full walk" reported.
     """
     global _progress
+    if stop is None:
+        stop = _ScanStop()
     from soniqboom.core.filesource import FileSource
     from soniqboom.core.metadata import HEADER_BUDGET
     from soniqboom.core.remote_cache import get_cache
@@ -8665,11 +9167,18 @@ async def _remote_scan_body(
         archive_skip=archive_skip,
         walk_plan=_walk_plan,
         commit_plan=False,          # committed below, once the changes are stored
+        stop=stop,
     )
     _lists0 = getattr(source, "list_listings", 0)
     entries, _pruned, walk_completed, walk_failed_dirs = await loop.run_in_executor(
         None, _walk_fn, scan_root, source,
     )
+    if stop:
+        # Stopped while walking: nothing downloaded, nothing changed (the
+        # folder state isn't recorded either — the next walk lists again).
+        log.info("Remote scan of %s stopped while listing (%d entries so far)",
+                 scan_root, len(entries))
+        return {"stopped": True}
     walk_failed_dirs = set(walk_failed_dirs)
     # An FTP walk that fell back to LIST for some folders: most servers' LIST
     # hides dot-files and dot-folders that MLSD shows — their absence is no
@@ -9160,7 +9669,7 @@ async def _remote_scan_body(
             except Exception as exc:
                 raise _PermanentMemberError(str(exc)) from exc
 
-        return await loop.run_in_executor(None, _read)
+        return await _unless_stopped(loop.run_in_executor(None, _read), stop)
 
     async def _fetch_partial(remote_path: str, budget: int) -> bytes:
         """One stage of partial fetch.  Logs the actual bytes returned
@@ -9169,18 +9678,18 @@ async def _remote_scan_body(
         """
         if is_member_path(remote_path):        # ZIP member — fetch the whole member
             return await _fetch_zip_member(remote_path)
-        return await loop.run_in_executor(
+        return await _unless_stopped(loop.run_in_executor(
             None, lambda: source.read_partial(
                 remote_path, budget, lane="scan",
             ),
-        )
+        ), stop)
 
     async def _fetch_full(remote_path: str) -> bytes:
         if is_member_path(remote_path):
             return await _fetch_zip_member(remote_path)
-        return await loop.run_in_executor(
+        return await _unless_stopped(loop.run_in_executor(
             None, lambda: source.read_file(remote_path, lane="scan"),
-        )
+        ), stop)
 
     async def _fix_window_length(meta, remote_path: str, head: bytes, size: int) -> None:
         """Replace ``meta.duration`` when the front window ``head`` of a
@@ -9229,7 +9738,8 @@ async def _remote_scan_body(
     # a broken pool).  List-wrapped so the closure can assign it.
     _pool_dead = [False]
     # The extraction pool, on the scan pools' recovery machinery.
-    extractor = _RemoteExtractRun(SCAN_WORKERS, executor, f" while scanning {scan_root}")
+    extractor = _RemoteExtractRun(SCAN_WORKERS, executor, f" while scanning {scan_root}",
+                                  stop=stop)
     # Sidecar bookkeeping: archives that produced at least one indexed
     # track this scan, and archives whose member fetches failed (the
     # latter must never be barren-marked off a transient outage).
@@ -9245,6 +9755,8 @@ async def _remote_scan_body(
 
     async def _process_one(remote_path: str) -> None:
         nonlocal track_count
+        if stop:
+            return                              # (Settings › Stop: not read this time)
         if _pool_dead[0]:
             _progress.errors += 1
             _progress.processed += 1
@@ -9259,6 +9771,8 @@ async def _remote_scan_body(
             # requested while we were queueing.  Cheap; resumes
             # instantly when running.
             await _await_resume()
+            if stop:
+                return
             # Decide the fetch strategy based on extension + listing size.
             #   * ``HEADER_BUDGET[ext] is None`` → must fetch full.
             #   * File smaller than ~2× base budget → cheaper to fetch
@@ -9325,6 +9839,8 @@ async def _remote_scan_body(
             result = None
             was_partial = False
             for stage_idx, (label, stage_budget) in enumerate(stages):
+                if stop:
+                    return                      # (stopped: no bigger fetch starts)
                 with _phase_lock:
                     _phase_counts["download"] += 1
                 try:
@@ -9332,9 +9848,9 @@ async def _remote_scan_body(
                         file_data = await _fetch_full(remote_path)
                         was_partial = False
                     elif stage_budget == _MP4_INDEX_STAGE:
-                        file_data = await loop.run_in_executor(
+                        file_data = await _unless_stopped(loop.run_in_executor(
                             None, lambda: _tw.mp4_window(
-                                source, remote_path, listing_size, lane="scan"))
+                                source, remote_path, listing_size, lane="scan")), stop)
                         if file_data is None:
                             log.debug("No MP4 index window for %s — fetching it whole",
                                       remote_path)
@@ -9390,6 +9906,8 @@ async def _remote_scan_body(
                         file_data, remote_path, track_id, _pc_arc,
                     )
                 except BrokenExecutor:
+                    if stop:
+                        return                  # (Settings › Stop ended the extraction)
                     # The extraction was given up (``_RemoteExtractRun``:
                     # pools that kept dying, a stop) — a pool that dies is
                     # replaced, and a file that kills or hangs its worker is
@@ -9530,6 +10048,7 @@ async def _remote_scan_body(
     # collected while still running (asyncio holds only a weak ref to
     # tasks created by create_task).  The done_callback discards on
     # completion and logs at INFO so the stats land in the log.
+    _art_task = None
     if entries:
         _art_task = asyncio.create_task(
             _prefetch_folder_art_remote(scan_root, source, entries),
@@ -9548,7 +10067,8 @@ async def _remote_scan_body(
             *(_process_one(p) for p in remote_paths),
             return_exceptions=True,
         )
-        leaked = [r for r in results if isinstance(r, BaseException)]
+        leaked = [r for r in results if isinstance(r, BaseException)
+                  and not isinstance(r, _ScanStopped)]
         if leaked:
             log.error(
                 "Remote scan %s: %d file task(s) raised unexpectedly; "
@@ -9564,6 +10084,8 @@ async def _remote_scan_body(
             await _phase_task
         except (asyncio.CancelledError, Exception):
             pass
+        if stop and _art_task is not None and not _art_task.done():
+            _art_task.cancel()                  # (stopped: no more folder-cover downloads)
 
     await _flush()
     await _async_exit_batch_mode(store)
@@ -9637,8 +10159,12 @@ async def _remote_scan_body(
             "Ghost cleanup for %s skipped (partial walk): %d absent path(s) are "
             "unverified (next clean full walk decides)", scan_root, len(ghost_ids),
         )
+    elif ghost_ids and stop:
+        # SAFETY 6 (Settings › Stop): a stopped scan purges nothing.
+        log.info("Ghost cleanup for %s skipped (scan stopped): %d absent path(s) are "
+                 "left for the next scan", scan_root, len(ghost_ids))
     _browse_removed = 0                 # tracks this scan's ghost purge removed
-    if ghost_ids and len(entries) > 0 and walk_completed:
+    if ghost_ids and len(entries) > 0 and walk_completed and not stop:
         if walk_failed_dirs:
             purge_ids = [tid for rel, tid in ghost_pairs
                          if not _rel_under_any_dir(rel, walk_failed_dirs)]
@@ -9794,7 +10320,7 @@ async def _remote_scan_body(
     # ``entries`` must also be non-empty for the stamp: a full walk that
     # found nothing (share unreachable at connect) proved nothing.
     if ((enum_report or dir_mtime_cap is None)
-            and walk_completed and not _pool_dead[0]):
+            and walk_completed and not _pool_dead[0] and not stop):
         try:
             _upd = _ft.partial(
                 _update_enum_sidecar, scan_root,
@@ -9819,6 +10345,9 @@ async def _remote_scan_body(
     # New = new files now in the library: one that could not be stored is no
     # new track (no "new tracks" notice, no faster polling for it).
     scan_plan["new"] = max(0, scan_plan["new"] - _new_unstored)
+    if stop:
+        scan_plan["stopped"] = True
+        scan_plan["full_walk_ok"] = False       # (no ghost cleanup ran)
     # Hand this scan's own plan back to the wrapper (and thence to the
     # freshness poller) so cadence/toast never read the racy global.
     return scan_plan
@@ -9826,6 +10355,7 @@ async def _remote_scan_body(
 
 # ── Drill-down freshness ──────────────────────────────────────────────────────
 
+@_library_wide
 async def refresh_subtree_under_root(
     root: str, subdir: str, max_files: int = 5000,
 ) -> dict:

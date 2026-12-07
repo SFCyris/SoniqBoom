@@ -728,6 +728,13 @@ body::before {
 .hdr-more-item:disabled { opacity: 0.45; }
 .hdr-more-ico { width: 20px; text-align: center; font-weight: 700; flex: none; }
 #hdr-more-save { display: none; }   /* (≤600 px only — the ⚡ key is in the bar above that) */
+/* Multi-room has no key of its own: while the server serves it (app.js sets
+   data-sb-multiroom from ui-config) ⋯ shows at every width — above 900 px with
+   Multi-room only, the other items' keys being in the header there. */
+@media (min-width: 901px) {
+  :root[data-sb-multiroom] #btn-more { display: inline-flex; }
+  #hdr-more-menu > :not(#hdr-more-multiroom) { display: none; }
+}
 .hdr-more-ico svg { display: block; margin: 0 auto; }
 .hdr-more-item.on .hdr-more-ico { color: var(--accent); }
 
@@ -2018,7 +2025,7 @@ td.col-compo .cell-link:hover {
           drop-shadow(0 0 20px rgba(107,200,240,0.55))
           drop-shadow(0 0 40px rgba(107,200,240,0.25));
 }
-.art-thumb svg {
+.art-thumb > svg {              /* (its own icon: not the Retro medium's drawings — np-medium.css) */
   position: absolute;
   top: 50%; left: 50%;
   transform: translate(-50%, -50%);
@@ -3543,6 +3550,7 @@ a.btn-secondary { display: inline-flex; align-items: center; text-decoration: no
   border-radius: 6px;
   font-weight: 500;
 }
+.scan-ctl { display: inline-flex; gap: 8px; flex: 0 0 auto; }
 .scan-pause-btn.is-paused {
   /* When paused, swap to the accent colour so the Resume action stands
      out — the badge text is the cue the user looks for, the button is
@@ -4383,17 +4391,19 @@ a.btn-secondary { display: inline-flex; align-items: center; text-decoration: no
 
 /* ── Voices pane (js/voices/voices_tab.js): a row per chip voice — number,
    name, oscilloscope, Mute, Solo ───────────────────────────────────────────── */
+/* (the pane's top room is the content's: the export line sticks to the very
+   top of the pane, rows never show above it — P9) */
 .ti-voices-pane {
   flex: 1;
   overflow-y: auto;
-  padding: 20px 24px 28px;
+  padding: 0 24px 28px;
   display: none;
   flex-direction: column;
 }
 .ti-voices-pane.active { display: flex; }
 .ti-voices-pane.hidden { display: none; }
-.ti-voices { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
-.ti-voices-head { display: flex; align-items: center; gap: 10px; min-height: 26px; }
+.ti-voices { display: flex; flex-direction: column; gap: 10px; min-width: 0; padding-top: 20px; }
+.ti-voices-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; min-height: 26px; }
 .ti-voices-status { flex: 1; min-width: 0; font-size: 12px; color: var(--text2); }
 .ti-voices-list {
   display: flex; flex-direction: column; gap: 6px;
@@ -4402,7 +4412,7 @@ a.btn-secondary { display: inline-flex; align-items: center; text-decoration: no
 }
 .ti-voice {
   display: grid;
-  grid-template-columns: 22px minmax(56px, 104px) minmax(0, 1fr) 30px 30px;
+  grid-template-columns: 22px minmax(56px, 104px) minmax(0, 1fr) 30px 30px 30px;
   align-items: center;
   gap: 8px;
 }
@@ -4413,15 +4423,69 @@ a.btn-secondary { display: inline-flex; align-items: center; text-decoration: no
   border-radius: 6px; background: rgba(0,0,0,0.28);
 }
 .ti-voices-noscope .ti-voice-scope { visibility: hidden; }
-.ti-voice-btn, .ti-voices-reset {
+.ti-voice-btn, .ti-voices-reset, .ti-voices-play, .ti-voices-zip, .ti-voices-export-key {
   border-radius: 6px; border: 1px solid var(--border-bright);
   background: var(--bg2); color: var(--text1);
   font-size: 11px; font-weight: 700; cursor: pointer;
 }
 .ti-voice-btn { width: 30px; height: 26px; padding: 0; }
-.ti-voices-reset { padding: 3px 10px; font-size: 12px; font-weight: 600; }
-.ti-voice-btn:hover, .ti-voices-reset:hover { color: var(--text0); border-color: var(--text2); }
-.ti-voice-btn:focus-visible, .ti-voices-reset:focus-visible { outline: 2px solid var(--state-focus); outline-offset: 1px; }
+/* (26 px high, as the rows' keys) */
+.ti-voices-reset, .ti-voices-play, .ti-voices-zip, .ti-voices-export-key {
+  padding: 3px 10px; font-size: 12px; font-weight: 600; min-height: 26px; box-sizing: border-box;
+}
+.ti-voices-play[hidden], .ti-voices-save[hidden], .ti-voices-save-note[hidden],
+.ti-voices-zip[hidden], .ti-voices-export[hidden], .ti-voices-export-row[hidden],
+.ti-voices-export-bar[hidden], .ti-voices-export-key[hidden] { display: none; }
+.ti-voices-zip { flex: none; white-space: nowrap; }
+a.ti-voices-export-key { display: inline-flex; align-items: center; text-decoration: none; }
+.ti-voice-btn:hover, .ti-voices-reset:hover, .ti-voices-play:hover, .ti-voices-zip:hover:not(:disabled), .ti-voices-export-key:hover { color: var(--text0); border-color: var(--text2); }
+.ti-voice-btn:focus-visible, .ti-voices-reset:focus-visible, .ti-voices-play:focus-visible, .ti-voices-zip:focus-visible, .ti-voices-export-key:focus-visible { outline: 2px solid var(--state-focus); outline-offset: 1px; }
+.ti-voice-save { display: inline-flex; align-items: center; justify-content: center; }
+.ti-voice-save:disabled, .ti-voices-zip:disabled { cursor: default; opacity: 0.45; }
+/* Engaged (an export the key started): its legend stays legible, a border
+   in the accent says it (the accent's light shade on the light theme). */
+.ti-voice-save[data-busy], .ti-voices-zip[data-busy] {
+  opacity: 1; color: var(--text0); border: 2px solid var(--accent);
+}
+:root[data-theme="light"] :is(.ti-voice-save, .ti-voices-zip)[data-busy] { border-color: var(--accent-dim); }
+.ti-voice-save[data-busy] { padding: 0; }
+.ti-voices-zip[data-busy] { padding: 2px 9px; }
+/* The save row: the ZIP keys (static — wrapping is fine), what they hold under them. */
+.ti-voices-save { display: flex; flex-wrap: wrap; gap: 6px 8px; align-items: center; }
+.ti-voices-save-note { font-size: 11px; line-height: 1.45; color: var(--text2); margin: -4px 0 0; }
+/* The export's line: the words (wrapping, never cut), then the bar and its
+   key; it sticks to the top of the list as the list scrolls. */
+.ti-voices-export {
+  display: flex; flex-direction: column; gap: 6px; min-width: 0;
+  font-size: 12px; color: var(--text1);
+  position: sticky; top: 0; z-index: 1;
+  margin: 0 -6px; padding: 6px 6px;
+  background: var(--ti-line-bg, rgb(14,17,23));
+}
+:root[data-theme="light"] .ti-voices-export { --ti-line-bg: rgb(248,249,251); }
+.ti-voices-export-text { margin: 0; white-space: normal; overflow-wrap: anywhere; line-height: 1.4; }
+.ti-voices-export-count { font-variant-numeric: tabular-nums; }
+.ti-voices-export-row { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.ti-voices-export-bar { flex: 1 1 auto; min-width: 60px; height: 8px; accent-color: var(--accent); }
+.ti-voices-export-key { flex: none; margin-left: auto; white-space: nowrap; }
+.ti-voices-export-error .ti-voices-export-text { color: var(--danger); }
+:root[data-theme="light"] .ti-voices-export-error .ti-voices-export-text { color: #b3261e; }
+@media (prefers-reduced-motion: reduce) {
+  /* (an indeterminate bar that doesn't move: a plain filled track) */
+  .ti-voices-export-bar:indeterminate { appearance: none; -webkit-appearance: none; border: 0; border-radius: 4px;
+    background: color-mix(in srgb, var(--accent) 45%, transparent); }
+  .ti-voices-export-bar:indeterminate::-webkit-progress-bar { background: color-mix(in srgb, var(--accent) 45%, transparent); }
+  .ti-voices-export-bar:indeterminate::-moz-progress-bar { background: transparent; }
+}
+/* Narrow panels (601–760 px windows): the scope keeps its room — the
+   numbers go, the name gives way first. */
+@media (max-width: 760px) {
+  .ti-voice { gap: 6px; grid-template-columns: minmax(48px, 104px) minmax(40px, 1fr) 30px 30px 30px; }
+  .ti-voice-n { display: none; }
+  /* (room for two lines of status: "Playing with voices muted" wraps here,
+     and the save row under the head must not move on Mute — U1) */
+  .ti-voices-status { min-height: 2lh; }
+}
 .ti-voice-m[aria-pressed="true"] { background: #b3261e; border-color: #b3261e; color: #fff; }
 .ti-voice-s[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: #141414; }
 .ti-voice-off :is(.ti-voice-n, .ti-voice-name) { opacity: 0.45; }
@@ -4429,6 +4493,35 @@ a.btn-secondary { display: inline-flex; align-items: center; text-decoration: no
 .ti-voices-note { font-size: 11px; line-height: 1.45; color: var(--text2); margin: 6px 0 0; }
 :root[data-theme="light"] .ti-voice-scope { background: rgba(0,0,0,0.06); }
 :root[data-theme="light"] .ti-voices-list { --ti-scope-dim: rgba(0,0,0,0.14); --ti-scope-ink: #b4501a; }
+/* Many voices (a tracker module of 17–127 channels): compact rows, two
+   columns where the panel has room. */
+.ti-voices-list.ti-voices-many {
+  display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 280px), 1fr));
+  gap: 4px 16px;
+}
+.ti-voices-many .ti-voice { gap: 6px; }
+.ti-voices-many .ti-voice-scope { height: 22px; border-radius: 4px; }
+.ti-voices-many .ti-voice-btn { height: 22px; }
+/* One instrument alone (a tracker module of two or more): a list under the
+   export line, collapsed — one row per instrument the patterns play. */
+.ti-voices-inst[hidden], .ti-voices-inst-list[hidden] { display: none; }
+.ti-voices-inst { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.ti-voices-inst-toggle {
+  align-self: flex-start; display: inline-flex; align-items: center; gap: 6px;
+  padding: 3px 10px; min-height: 26px; box-sizing: border-box; cursor: pointer;
+  border-radius: 6px; border: 1px solid var(--border-bright); background: var(--bg2); color: var(--text1);
+  font-size: 12px; font-weight: 600;
+}
+.ti-voices-inst-toggle:hover { color: var(--text0); border-color: var(--text2); }
+.ti-voices-inst-chev { display: inline-block; width: 1em; text-align: center; }   /* (▸ / ▾: the key keeps its width) */
+.ti-voices-inst-toggle:focus-visible { outline: 2px solid var(--state-focus); outline-offset: 1px; }
+.ti-voices-inst-list {
+  list-style: none; margin: 0; padding: 3px; max-height: 240px; overflow-y: auto;
+  display: flex; flex-direction: column; gap: 4px;
+}
+.ti-inst { display: grid; grid-template-columns: minmax(2.2em, auto) minmax(0, 1fr) 30px; align-items: center; gap: 8px; min-height: 26px; }
+.ti-inst-n { font-size: 11px; color: var(--text2); text-align: right; font-variant-numeric: tabular-nums; }
+.ti-inst-name { font-size: 12px; color: var(--text0); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 .ti-scene-artist { margin-bottom: 18px; }
 .ti-scene-name {
@@ -4606,6 +4699,16 @@ body.ti-open {
   flex-shrink: 0;
 }
 .ti-nav-btn:hover:not(:disabled) { background: rgba(255,255,255,0.14); color: var(--text0); }
+/* "Share…" (a public link — share_link.js): a word, not a glyph */
+.ti-nav-btn.ti-share-btn { width: auto; min-width: 34px; padding: 0 10px; font-size: 12px; }
+.ti-nav-btn.ti-share-btn[hidden] { display: none; }
+/* Save audio and ▾ (more ways to save): one joined key, inner corners square */
+.ti-save-split { display: inline-flex; flex-shrink: 0; }
+.ti-save-split[hidden], .ti-nav-btn.ti-save-more[hidden] { display: none; }
+.ti-nav-btn.ti-save-more { width: 26px; margin-left: -1px; font-size: 12px; }
+#ti-panel .ti-nav-btn.is-split { border-top-right-radius: 0; border-bottom-right-radius: 0; }
+#ti-panel .ti-nav-btn.ti-save-more { border-top-left-radius: 0; border-bottom-left-radius: 0; }
+.ti-save-menu { z-index: 40; }
 .ti-nav-btn:disabled,
 .ti-nav-btn.ti-btn-disabled {
   opacity: 0.3;
@@ -6068,6 +6171,17 @@ tr.dragging { opacity: 0.4; }
   opacity: 0.65;
 }
 .vu-meters[hidden] { display: none; }
+/* A tune with voices: the meter in the player bar is the Voices key (app.js,
+   js/voices/discover.js) — Track Info › Voices, Mute / Solo. */
+/* Modern: the meter lies behind the whole bar, so only its foot (the bars'
+   base) takes the click — a near miss on the seek bar or a key never opens it.
+   Retro: the strip in the title's VFD is the key (player-styles.css). */
+.vu-meters.vu-voices-btn { cursor: pointer; }
+.vu-meters.vu-voices-btn::after {
+  content: ''; position: absolute; left: 0; right: 0; bottom: 0; height: 14px;
+  pointer-events: auto;
+}
+.vu-meters.vu-voices-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 
 /* When the track-info modal is open, the same ``#vu-meters`` element
    is reparented onto the 260×260 cover-art box (``#ti-art``).  The
@@ -6867,7 +6981,10 @@ th.col-rating { font-size: 14px; color: var(--accent); cursor: default; }
   color: var(--text0); padding: 7px 12px; border-radius: 5px; cursor: pointer;
   font-size: 13px; font-family: inherit;
 }
-.ctx-item:hover, .ctx-item:focus { background: var(--accent); color: #fff; outline: none; }
+/* (--accent-dim behind white: 5.6:1 — --accent was 2.9:1) */
+.ctx-item:hover, .ctx-item:focus { background: var(--accent-dim); color: #fff; outline: none; }
+.ctx-item-sub { display: block; margin-top: 2px; font-size: 11.5px; color: var(--text2); white-space: normal; }
+.ctx-item:hover .ctx-item-sub, .ctx-item:focus .ctx-item-sub { color: inherit; }
 .ctx-sep { height: 1px; background: var(--border); margin: 4px 6px; }
 .ctx-rate { display: flex; gap: 3px; padding: 5px 12px; }
 .ctx-star { cursor: pointer; font-size: 16px; line-height: 1; color: var(--bg4); }
@@ -7028,6 +7145,44 @@ th.col-rating { font-size: 14px; color: var(--accent); cursor: default; }
   color: var(--text2);
   font-size: 12px;
 }
+/* No matches (search_help.js): what to try, then the field chips (.sp-hint-op);
+   near matches shown: the line saying so and "Only exact matches". */
+.sp-nomatch { padding: 12px 14px; color: var(--text2); font-size: 12px; }
+.sp-nomatch-text { margin-bottom: 6px; }
+.sp-nomatch-ops {
+  font-family: ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
+  color: var(--text);
+  line-height: 1.6;
+}
+.sp-fix, .search-fix {
+  padding: 6px 12px;
+  font-size: 12px;
+  color: var(--text2);
+  border-bottom: 1px solid var(--border);
+}
+.search-fix { padding: 6px 14px; flex-shrink: 0; }   /* (under #browse-header, its gutter) */
+.sp-fix-exact, .search-fix-exact {
+  background: none;
+  border: none;
+  padding: 2px 0;
+  min-height: 24px;               /* WCAG 2.5.8 target size */
+  font: inherit;
+  color: var(--accent);
+  text-decoration: underline;
+  cursor: pointer;
+}
+.sp-fix-exact:focus-visible, .search-fix-exact:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+/* The results' no-matches help (library.js) sits in #track-empty. */
+.search-nomatch { max-width: 560px; margin: 0 auto; }
+.search-nomatch-text { margin-bottom: 8px; }
+.search-nomatch-ops {
+  font-family: ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
+  font-size: 12px;
+  line-height: 1.8;
+}
 .sp-more {
   padding: 6px 12px;
   text-align: center;
@@ -7130,6 +7285,8 @@ th.col-rating { font-size: 14px; color: var(--accent); cursor: default; }
 .admin-setting--sub { flex-wrap: wrap; }
 .admin-setting-sub { flex: 1 0 100%; font-size: 11px; color: var(--text2); line-height: 1.35; }
 .admin-setting-sub:empty { display: none; }
+/* Settings › System: a row's "Saved …" / "Not saved: …" line (admin.js _sysStatus). */
+.admin-setting-saved.is-err { color: #e06060; }
 .admin-setting-sub button.link-btn {
   background: none; border: 0; padding: 0; color: var(--accent); font: inherit; cursor: pointer; text-decoration: underline;
 }
@@ -7177,7 +7334,8 @@ th.col-rating { font-size: 14px; color: var(--accent); cursor: default; }
    that variance: exactly 16px, zero margin, right edge flush with the other
    controls' right edge in every engine. */
 .admin-setting input[type="checkbox"],
-.users-enabled input[type="checkbox"] {
+.users-enabled input[type="checkbox"],
+.users-lib-item input[type="checkbox"] {
   appearance: none;
   -webkit-appearance: none;
   flex: 0 0 auto;
@@ -7193,20 +7351,24 @@ th.col-rating { font-size: 14px; color: var(--accent); cursor: default; }
   transition: background 0.12s ease, border-color 0.12s ease;
 }
 :root[data-theme="light"] .admin-setting input[type="checkbox"]:not(:checked):not(:hover),
-:root[data-theme="light"] .users-enabled input[type="checkbox"]:not(:checked):not(:hover) {
+:root[data-theme="light"] .users-enabled input[type="checkbox"]:not(:checked):not(:hover),
+:root[data-theme="light"] .users-lib-item input[type="checkbox"]:not(:checked):not(:hover) {
   border-color: rgba(0,0,0,0.45);
 }
 .admin-setting input[type="checkbox"]:hover,
-.users-enabled input[type="checkbox"]:hover {
+.users-enabled input[type="checkbox"]:hover,
+.users-lib-item input[type="checkbox"]:hover {
   border-color: var(--accent);
 }
 .admin-setting input[type="checkbox"]:checked,
-.users-enabled input[type="checkbox"]:checked {
+.users-enabled input[type="checkbox"]:checked,
+.users-lib-item input[type="checkbox"]:checked {
   background: var(--accent);
   border-color: var(--accent);
 }
 .admin-setting input[type="checkbox"]:checked::after,
-.users-enabled input[type="checkbox"]:checked::after {
+.users-enabled input[type="checkbox"]:checked::after,
+.users-lib-item input[type="checkbox"]:checked::after {
   content: "";
   position: absolute;
   left: 4px;
@@ -7218,14 +7380,16 @@ th.col-rating { font-size: 14px; color: var(--accent); cursor: default; }
   transform: rotate(45deg);
 }
 .admin-setting input[type="checkbox"]:focus-visible,
-.users-enabled input[type="checkbox"]:focus-visible {
+.users-enabled input[type="checkbox"]:focus-visible,
+.users-lib-item input[type="checkbox"]:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 1px;
 }
 /* Not loaded yet / unavailable (disabled) or saving (aria-disabled). */
 .admin-setting input[type="checkbox"]:disabled,
 .admin-setting input[type="checkbox"][aria-disabled="true"],
-.users-enabled input[type="checkbox"]:disabled {
+.users-enabled input[type="checkbox"]:disabled,
+.users-lib-item input[type="checkbox"]:disabled {
   opacity: 0.45;
 }
 /* SID fidelity: pin the select + number to one width so their left AND right
@@ -7354,6 +7518,67 @@ th.col-rating { font-size: 14px; color: var(--accent); cursor: default; }
   font-size: 10.5px;
   color: var(--text2);
   letter-spacing: 0.2px;
+}
+/* Updates (admins only — update_notice.js) */
+.about-update-badge {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 1px 8px;
+  border-radius: 9px;
+  background: var(--accent);
+  color: #fff;
+  font-size: 11px;
+  font-weight: 600;
+  vertical-align: 1px;
+}
+.about-update {
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border, rgba(255,255,255,0.08));
+}
+.about-update-status { font-size: 13px; color: var(--text0); font-weight: 600; }
+.about-update-when { margin: 2px 0 8px; }
+.about-update-actions { align-items: center; flex-wrap: wrap; }
+.about-update-notes { color: var(--accent); font-size: 12px; }
+.about-update-steps-wrap { margin: 8px 0; }
+.about-update-steps-wrap summary { cursor: pointer; font-size: 12px; color: var(--text1); }
+.about-update-step { margin-top: 8px; }
+.about-update-step-title { font-size: 12px; color: var(--text1); margin-bottom: 4px; }
+.about-update-cmd {
+  margin: 0 0 4px;
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: rgba(0,0,0,0.28);
+  color: var(--text0);
+  font: 12px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+:root[data-theme="light"] .about-update-cmd { background: rgba(0,0,0,0.06); }
+.about-watchtower { margin: 8px 0; }
+.about-update-toggle { margin-top: 8px; }
+/* Retro: the badge is a lit lamp with its legend (amber: a notice to act on) */
+:root[data-ui-style="retro"] .about-update-badge {
+  background: none;
+  color: var(--text0);
+  padding: 0 0 0 14px;
+  border-radius: 0;
+  position: relative;
+  font-family: "DIN Alternate", "DIN Condensed", Bahnschrift, "Arial Narrow", sans-serif;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+:root[data-ui-style="retro"] .about-update-badge::before {
+  content: "";
+  position: absolute;
+  left: 2px;
+  top: 50%;
+  width: 7px;
+  height: 7px;
+  margin-top: -3.5px;
+  border-radius: 50%;
+  background: var(--fr-lamp, #ffb12b);
+  box-shadow: var(--fr-lamp-glow, 0 0 5px 1px rgba(255,177,43,0.7));
 }
 
 /* ── Admin log viewer ─────────────────────────────────────────────────── */
@@ -8177,6 +8402,26 @@ th.col-rating { font-size: 14px; color: var(--accent); cursor: default; }
   padding: 4px 8px;
 }
 .auth-link:hover { text-decoration: underline; }
+/* Single sign-on ("Sign in with <provider>", auth.js _applySso): an outlined
+   key above the password form, an "or" rule between them. */
+.auth-sso { display: flex; flex-direction: column; gap: 10px; margin-bottom: 14px; }
+.auth-sso .auth-sso-btn {
+  margin-top: 0;
+  width: 100%;
+  min-height: 42px;
+  background: transparent;
+  color: var(--accent);
+  border: 1px solid var(--accent);
+}
+.auth-sso .auth-sso-btn:hover:not(:disabled) { background: var(--accent); color: #111; }
+.auth-sso-note { font-size: 12px; color: var(--text2); line-height: 1.45; }
+.auth-sso .auth-error { margin-top: 0; }
+.auth-sso-or {
+  display: flex; align-items: center; gap: 10px;
+  font-size: 11px; color: var(--text2); text-transform: uppercase; letter-spacing: 0.08em;
+}
+.auth-sso-or::before, .auth-sso-or::after { content: ''; flex: 1 1 0; height: 1px; background: var(--border); }
+#auth-pw-reveal { align-self: center; }
 .auth-bootstrap-hint {
   margin-top: 14px;
   padding: 10px 12px;
@@ -8305,6 +8550,55 @@ body.auth-blocked > #app {
 .users-row-actions { display: flex; gap: 6px; }
 .users-row-actions .btn-danger[aria-disabled="true"] { opacity: 0.45; cursor: default; }
 .users-row-actions .btn-danger[aria-disabled="true"]:hover { background: rgba(220,60,60,0.14); }
+.users-row-actions .btn-lib[aria-disabled] { opacity: 0.45; cursor: default; }
+.users-tag-lib { background: rgba(107,200,240,0.16); color: #6bc8f0; }
+:root[data-theme="light"] .users-tag-lib { background: rgba(54,131,184,0.16); color: #1e5274; }
+/* an admin's kept list, not applied while it is an admin: grey italic text
+   on no fill, inside a thin outline (no opacity: it stays readable) */
+.users-tag-lib.users-tag-dim {
+  background: transparent;
+  color: var(--text2);
+  box-shadow: inset 0 0 0 1px var(--glass-border);
+  font-style: italic;
+}
+:root[data-theme="light"] .users-tag-lib.users-tag-dim { background: transparent; color: var(--text2); }
+/* Settings › Users › Library: which folders and collections an account sees
+   (admin.js _renderLib) — opens under the row, across all its columns. */
+.users-lib { grid-column: 1 / -1; border-top: 1px solid var(--glass-border); padding-top: 10px; }
+.users-lib[hidden] { display: none; }
+.users-lib-set { border: 0; margin: 0; padding: 0; min-width: 0; display: flex; flex-direction: column; gap: 6px; }
+.users-lib-legend { padding: 0; margin-bottom: 4px; font-size: 12px; font-weight: 600; color: var(--text0); }
+.users-lib-mode {
+  display: inline-flex; align-items: center; gap: 8px;
+  font-size: 12px; color: var(--text1); cursor: pointer; width: fit-content;
+}
+.users-lib-mode input { margin: 0; accent-color: var(--accent); }
+.users-lib-list {
+  display: flex; flex-direction: column; gap: 2px;
+  margin-left: 22px; max-height: 240px; overflow-y: auto;
+}
+.users-lib-list.is-off { opacity: 0.5; }
+.users-lib-list.is-off .users-lib-item { cursor: default; }
+.users-lib-list.is-off .users-lib-item:hover { background: none; }
+.users-lib-list.is-off .users-lib-item input[type="checkbox"]:disabled { opacity: 1; cursor: default; }
+.users-lib-item {
+  display: grid; grid-template-columns: 16px minmax(0, 1fr) auto; align-items: center;
+  gap: 8px; padding: 4px 6px; border-radius: 6px; font-size: 12px; color: var(--text0); cursor: pointer;
+}
+.users-lib-item:hover { background: rgba(255,255,255,0.05); }
+:root[data-theme="light"] .users-lib-item:hover { background: rgba(0,0,0,0.04); }
+.users-lib-text { display: flex; flex-direction: column; min-width: 0; }
+.users-lib-label, .users-lib-path { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.users-lib-path { font-size: 11px; color: var(--text2); }
+.users-lib-meta { font-size: 11px; color: var(--text2); white-space: nowrap; }
+.users-lib-hint, .users-lib-status { margin: 2px 0 0; font-size: 11px; color: var(--text2); }
+.users-lib-actions { display: flex; gap: 8px; margin-top: 4px; }
+.users-lib-actions .users-add-btn { height: 28px; }
+@media (max-width: 520px) {
+  .users-lib-item { grid-template-columns: 16px minmax(0, 1fr); }
+  .users-lib-meta { grid-column: 2; }
+  .users-lib-list { margin-left: 0; }
+}
 .users-empty {
   padding: 14px 12px;
   font-size: 12px;
@@ -8362,6 +8656,29 @@ body.auth-blocked > #app {
 :root[data-theme="light"] .users-add-btn { color: #8c3d0e; }
 #users-new-msg, #users-list-msg, #users-reg-msg { margin-top: 10px; }
 .users-settings { grid-template-columns: minmax(0, 1fr); max-width: 420px; }
+/* Settings › Users › Sign-in (sso_settings.js) */
+.sso-settings .sso-sub { margin: 16px 0 8px; font-size: 13px; color: var(--text0); font-weight: 600; }
+.sso-settings .sso-grid { grid-template-columns: minmax(0, 1fr); max-width: 560px; }
+.sso-settings .admin-setting input[type="text"],
+.sso-settings .admin-setting input[type="password"] {
+  flex: 0 1 280px; width: 280px; min-width: 0; box-sizing: border-box;
+  background: rgba(255,255,255,0.06); border: 1px solid var(--glass-border);
+  border-radius: 6px; padding: 4px 8px; color: var(--text0); font-size: 12px;
+}
+.sso-settings .admin-hint code { overflow-wrap: anywhere; }
+.sso-accounts { display: flex; flex-direction: column; gap: 6px; margin-top: 8px; max-width: 640px; }
+.sso-account {
+  display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 220px) 72px 80px;
+  align-items: center; gap: 8px; font-size: 12px;
+}
+.sso-account-name { min-width: 0; overflow-wrap: anywhere; color: var(--text0); }
+.sso-account-name em { color: var(--text2); }
+.sso-account-email {
+  width: 100%; min-width: 0; box-sizing: border-box;
+  background: rgba(255,255,255,0.06); border: 1px solid var(--glass-border);
+  border-radius: 6px; padding: 4px 8px; color: var(--text0); font-size: 12px;
+}
+.sso-account-link { color: var(--text2); }
 
 @media (max-width: 720px) {
   .users-new-form { grid-template-columns: 1fr 1fr; }
@@ -9312,6 +9629,7 @@ body.auth-blocked > #app {
 }
 .service-status.is-on  { background: rgba(56, 178, 107, 0.18); color: #4ddc8a; }
 .service-status.is-off { background: rgba(220, 80, 70, 0.18);  color: #ff9b8a; }
+.service-link { display: inline-block; margin: 4px 0 0 10px; font-size: 12px; color: var(--accent); }
 
 /* Toggle switch (CSS-only) ────────────────────────────────────────────── */
 .service-toggle {
@@ -10180,6 +10498,7 @@ body.auth-blocked > #app {
 .st-row-group .st-row-name { font-weight: 500; }
 
 .st-empty { color: var(--text2, #999); padding: 28px 6px; font-size: 13px; }
+.st-error .st-retry { margin-left: 8px; padding: 5px 12px; }   /* (stations.js _loadError) */
 
 /* ── Stations: search-preview group + info modal ─────────────────────────────── */
 .sp-group-hdr {
@@ -10327,3 +10646,98 @@ body.auth-blocked > #app {
 .playlist-close-btn:hover { color: var(--text0); background: rgba(255,255,255,0.08); }
 .radio-close { border-radius: 6px; }   /* (keeps the radio view's own colours) */
 .ti-close { width: 30px; height: 30px; }
+
+/* ── An export's progress notice: a bar on its own line under the words and
+   keys (export_audio.js followInToast).  Its height never changes; the fill
+   grows by a transition; while nothing can be measured a sweep runs over an
+   empty track (still stripes with reduced motion).  (!important: utils.js
+   sets the toast's gap inline.) */
+.sb-toast.sb-toast-has-bar { flex-wrap: wrap; row-gap: 6px !important; }
+.sb-toast-bar {
+  flex: 1 0 100%; order: 10; position: relative; box-sizing: border-box;
+  height: 4px; margin: 0 6px 2px 0; border-radius: 2px; overflow: hidden;
+  background: rgba(255,255,255,0.25);
+}
+.sb-toast-bar-fill {
+  height: 100%; width: 0; border-radius: 2px; background: #fff;
+  transition: width 0.4s ease-out;
+}
+.sb-toast-bar-indeterminate::after {
+  content: ""; position: absolute; top: 0; left: 0; height: 100%; width: 35%;
+  border-radius: 2px; background: #fff;
+  animation: sb-toast-bar-sweep 1.4s ease-in-out infinite;
+}
+@keyframes sb-toast-bar-sweep {
+  from { transform: translateX(-100%); }
+  to   { transform: translateX(290%); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .sb-toast-bar-fill { transition: none; }
+  .sb-toast-bar-indeterminate::after {
+    animation: none; width: 100%; opacity: 0.6;
+    background: repeating-linear-gradient(-45deg, #fff 0 6px, transparent 6px 12px);
+  }
+}
+/* Retro: an amber bar (engaged, as the notice's lamp) on the dark glass. */
+:root[data-ui-style="retro"] .sb-toast-host .sb-toast-bar { background: rgba(111,247,233,0.14); }
+:root[data-ui-style="retro"] .sb-toast-host .sb-toast-bar-fill,
+:root[data-ui-style="retro"] .sb-toast-host .sb-toast-bar-indeterminate::after {
+  background: #ffb12b; box-shadow: 0 0 5px rgba(255,177,43,0.6);
+}
+@media (prefers-reduced-motion: reduce) {
+  :root[data-ui-style="retro"] .sb-toast-host .sb-toast-bar-indeterminate::after {
+    background: repeating-linear-gradient(-45deg, #ffb12b 0 6px, transparent 6px 12px); box-shadow: none;
+  }
+}
+
+/* ── Toasts in Retro (desktop): a message on a display, dark in both themes,
+   with a lamp by the lamp legend — amber: a job under way (data-kind
+   "progress"), green: done ("ok"), red: an alert ("error"), unlit: anything
+   else — and keys edged so they show on the glass.  (!important: utils.js
+   styles each toast inline.  /m and /multiroom don't load app.css: their
+   toasts stay their own.) */
+:root[data-ui-style="retro"] .sb-toast-host .sb-toast {
+  border: 1px solid #000 !important;
+  background: radial-gradient(120% 160% at 50% 0%, #0b2628 0%, #061517 60%, #030c0d 100%) !important;
+  color: #6ff7e9 !important;
+  text-shadow: 0 0 6px rgba(111,247,233,0.35);
+  font: 600 13px/1.4 var(--fr-face) !important;
+  letter-spacing: 0.02em;
+}
+:root[data-ui-style="retro"] .sb-toast-host .sb-toast::before {
+  content: "";
+  flex: 0 0 auto;
+  align-self: center;
+  width: 8px;
+  height: 8px;
+  margin-right: 4px;
+  border-radius: 50%;
+  background: #141517;
+  box-shadow: 0 0 0 1px rgba(255,255,255,0.18);
+}
+:root[data-ui-style="retro"] .sb-toast-host .sb-toast[data-kind="progress"]::before {
+  background: #ffb12b; box-shadow: 0 0 5px 1px rgba(255,177,43,0.7);
+}
+:root[data-ui-style="retro"] .sb-toast-host .sb-toast[data-kind="ok"]::before {
+  background: #3be16c; box-shadow: 0 0 5px 1px rgba(59,225,108,0.6);
+}
+:root[data-ui-style="retro"] .sb-toast-host .sb-toast[data-kind="error"]::before {
+  background: #ff3d33; box-shadow: 0 0 5px 1px rgba(255,61,51,0.65);
+}
+:root[data-ui-style="retro"] .sb-toast-host .sb-toast[data-kind="error"] {
+  background: radial-gradient(120% 160% at 50% 0%, #2b0d0b 0%, #170605 60%, #0c0303 100%) !important;
+  color: #ff8a7a !important;
+  text-shadow: 0 0 6px rgba(255,107,94,0.45);
+}
+:root[data-ui-style="retro"] .sb-toast-host .sb-toast-action button {
+  border: 1px solid #8c9096 !important;
+  background: var(--fr-key-bg) !important;
+  box-shadow: var(--fr-key-shadow);
+  color: var(--fr-key-text) !important;
+  text-shadow: none;
+  font: 700 12px/1 var(--fr-face) !important;
+  letter-spacing: 0.06em;
+}
+:root[data-ui-style="retro"] .sb-toast-host .sb-toast :focus-visible {
+  outline-color: var(--state-focus) !important;
+}

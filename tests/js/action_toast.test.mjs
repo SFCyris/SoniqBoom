@@ -31,6 +31,7 @@ function makeDom() {
     constructor(tag) {
       this.tagName = tag.toUpperCase(); this.children = []; this.parent = null;
       this.style = {}; this.listeners = {}; this.attrs = {}; this.className = ''; this.textContent = '';
+      this.dataset = {};                 // (data-kind: the toast's kind, the Retro lamp)
     }
     append(...ns) { ns.forEach((n) => this.appendChild(n)); }
     appendChild(n) { n.remove(); n.parent = this; this.children.push(n); return n; }

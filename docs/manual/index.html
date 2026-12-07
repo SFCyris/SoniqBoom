@@ -135,7 +135,7 @@ bash <span class="k">run.sh</span>            <span class="c"># starts the serve
     <div class="note"><b>The installer sets up every renderer for you.</b> One run of
       <code>install.sh</code> installs <code>sidplayfp</code> (SID), <code>fluidsynth</code> (MIDI),
       <code>libopenmpt</code> (trackers), <code>uade</code> (AHX + Amiga exotica), <code>libgme</code> (console
-      chiptunes), <code>adplay</code> (AdLib/OPL), the Atari ST renderers (<code>psgplay</code> and <code>sc68</code>), <code>zxtune123</code> (the PSF console-rip family, S98 and Farbrausch V2 files, the ZX Spectrum tracker modules, MED&nbsp;2–4 modules and VGM files that use a chip libgme lacks), <code>kssrender</code> (MSX KSS music and MGSDRV songs, built from the libkss sources and the MGSDRV driver on every system; it needs a C compiler, git and curl), <code>dsfrender</code> (Sega Dreamcast and Naomi DSF rips, built from the Highly Theoretical and psflib sources on every system; it needs a C compiler, git and zlib), <code>milkyrender</code> (early Digital Sound Interface Kit <code>.dsm</code> modules, built from the MilkyPlay sources on every system; it needs a C++ compiler and git), <code>mlrender</code> (Musicline Editor tunes uade renders only as silence, built from the musicline_playback sources on every system; it needs a C++ compiler and git), <code>mdxrender</code> (Sharp X68000 MDX songs, built from the portable_mdx sources on every system; it needs a C and C++ compiler and git), <code>gt2reloc</code> (GoatTracker songs, built from the GoatTracker sources on every system; it needs a C and C++ compiler and SDL&nbsp;1.2's headers), <code>sunvoxrender</code> (SunVox projects, built from the SunVox Library sources on every system; it needs make, a C and C++ compiler, curl and unzip, and on Linux the ALSA and JACK headers), <code>furnace-headless</code> (Furnace, FamiTracker and DefleMask modules, built from the Furnace sources on every system; it needs CMake, a C and C++17 compiler, git and zlib's headers), <code>xmprender</code> (the modules only libxmp plays and the packed Amiga modules SoniqBoom converts, built from the libxmp sources on every system; it needs CMake, a C compiler and curl), <code>sawteethrender</code> (Sawteeth songs, compiled from SoniqBoom's own source on every system; it needs a C compiler) and <code>midirender</code> (game MIDI and the OPL3 / OPN2 / MT-32 MIDI synths, built from the libADLMIDI, libOPNMIDI and munt sources on every system; it needs CMake, a C and C++14 compiler and curl) — Homebrew packages and source builds on macOS; on
+      chiptunes), <code>adplay</code> (AdLib/OPL), the Atari ST renderers (<code>psgplay</code> and <code>sc68</code>, with <code>sc68render</code> built from sc68's sources for the Logic Pro export), <code>zxtune123</code> (the PSF console-rip family, S98 and Farbrausch V2 files, the ZX Spectrum tracker modules, MED&nbsp;2–4 modules and VGM files that use a chip libgme lacks), <code>kssrender</code> (MSX KSS music and MGSDRV songs, built from the libkss sources and the MGSDRV driver on every system; it needs a C compiler, git and curl), <code>dsfrender</code> (Sega Dreamcast and Naomi DSF rips, built from the Highly Theoretical and psflib sources on every system; it needs a C compiler, git and zlib), <code>milkyrender</code> (early Digital Sound Interface Kit <code>.dsm</code> modules, built from the MilkyPlay sources on every system; it needs a C++ compiler and git), <code>mlrender</code> (Musicline Editor tunes uade renders only as silence, built from the musicline_playback sources on every system; it needs a C++ compiler and git), <code>mdxrender</code> (Sharp X68000 MDX songs, built from the portable_mdx sources on every system; it needs a C and C++ compiler and git), <code>gt2reloc</code> (GoatTracker songs, built from the GoatTracker sources on every system; it needs a C and C++ compiler and SDL&nbsp;1.2's headers), <code>sunvoxrender</code> (SunVox projects, built from the SunVox Library sources on every system; it needs make, a C and C++ compiler, curl and unzip, and on Linux the ALSA and JACK headers), <code>furnace-headless</code> (Furnace, FamiTracker and DefleMask modules, built from the Furnace sources on every system; it needs CMake, a C and C++17 compiler, git and zlib's headers), <code>xmprender</code> (the modules only libxmp plays and the packed Amiga modules SoniqBoom converts, built from the libxmp sources on every system; it needs CMake, a C compiler and curl), <code>sawteethrender</code> (Sawteeth songs, compiled from SoniqBoom's own source on every system; it needs a C compiler), <code>soundmonrender</code> (SoundMon 1.0 modules, compiled from SoniqBoom's own source on every system; it needs a C compiler) and <code>midirender</code> (game MIDI and the OPL3 / OPN2 / MT-32 MIDI synths, built from the libADLMIDI, libOPNMIDI and munt sources on every system; it needs CMake, a C and C++14 compiler, patch and curl) — Homebrew packages and source builds on macOS; on
       Linux your distribution's packages (apt, dnf, pacman or zypper), the prebuilt <code>zxtune123</code> and
       source builds of <code>psgplay</code>, <code>uade</code> and <code>sc68</code> where the distribution has none, plus
       <code>lha</code> from lhasa for LHA archives where the distribution packages it. On Linux, <code>sidplayfp</code>
@@ -289,7 +289,11 @@ docker compose -p soniqboom -f deploy/docker-compose.https.yml <span class="k">u
        <strong>Add to queue</strong>, <strong>Add to playlist…</strong>, a row of rating stars, the
        <em>Problem</em> report, <strong>Go to artist</strong> or <strong>Go to album</strong> to pivot to
        everything by that artist or on that album, <strong>Find folder</strong> to open the track's folder in the
-       folder tree with the track marked (handy for a search result), and <strong>Get info</strong> for Track Info. And the
+       folder tree with the track marked (handy for a search result), <strong>Save audio</strong> for a tune the server
+       renders with <strong>Save audio and source (ZIP)</strong>, <strong>Save Logic Pro project (ZIP)</strong> and (a
+       tracker module or a game MIDI song) <strong>Save MIDI file</strong> under it, or <strong>Save audio of 3 tunes (ZIP)</strong>
+       for a selection (see <a href="#voices-save">Save audio and stems</a> and <a href="#voices-logic">Logic Pro
+       project and MIDI file</a>), and <strong>Get info</strong> for Track Info. And the
        <strong>◎ Locate</strong> button on the player bar —
        or the <span class="kbd">G</span> key — scrolls the list back to whatever's playing, which is marked with
        a small animated equalizer. If part of a long list can't be loaded from the server, its rows say so and
@@ -299,8 +303,10 @@ docker compose -p soniqboom -f deploy/docker-compose.https.yml <span class="k">u
     <p>Click a row to select it and double-click it to play from there (<span class="kbd">J</span> /
        <span class="kbd">K</span> move the keyboard focus and <span class="kbd">Enter</span> plays the focused row);
        <span class="kbd">⌘</span>/<span class="kbd">Ctrl</span>-click and <span class="kbd">Shift</span>-click select
-       several, and with two or more selected a bar offers <b>▶ Play</b>, <b>+ Queue</b>, <b>+ Playlist</b> and
-       <b>× Clear</b>. Click an Album Artist or Album cell to open it; click an Artist cell to search for that artist (<code>artist:"name"</code>: the tracks whose artist or album artist is that name). Artists, Album Artists, Albums, Genres and Years
+       several, and with two or more selected a bar offers <b>▶ Play</b>, <b>+ Queue</b>, <b>+ Playlist</b>,
+       <b>Save audio (ZIP)</b> (when the selection holds tunes the server renders) and <b>× Clear</b>; when a key
+       clears the selection and the bar goes, the keyboard focus goes to the list, so <span class="kbd">J</span> /
+       <span class="kbd">K</span> and <span class="kbd">Tab</span> go on from there. Click an Album Artist or Album cell to open it; click an Artist cell to search for that artist (<code>artist:"name"</code>: the tracks whose artist or album artist is that name). Artists, Album Artists, Albums, Genres and Years
        list each name with its number of tracks and a filter box above the list; tracks without the tag are under
        <em>[No Artist]</em>, <em>[No Album Artist]</em> or <em>[No Album]</em>. The <b>⊞</b> button switches an
        Albums list to a cover grid and back. The browser's Back button goes up one level, and after a reload
@@ -751,7 +757,7 @@ docker compose -p soniqboom -f deploy/docker-compose.https.yml <span class="k">u
     </figure>
     <figure>
       <div class="frame"><div class="chrome"><i></i><i></i><i></i></div>
-        <img src="img/24b-stations-retro.png" alt="The same view in the Retro hi-fi style: a tuner with a display showing the station and its current track, TUNED and STEREO lamps, a needle signal meter, the favourites as numbered preset keys with the playing one lit, and a backlit glass dial above the station cards"></div>
+        <img src="img/24b-stations-retro.png" alt="The same view in the Retro hi-fi style: a tuner with a display showing the station and its current track, TUNED and STEREO lamps, a needle signal meter, the favourites as numbered preset keys with the playing one lit, and a backlit glass dial above the station cards, and the station on a cassette in the player bar's corner"></div>
       <figcaption>Retro hi-fi: the Stations view as a tuner, the favourites on its preset keys.</figcaption>
     </figure>
     <p><strong>Live now-playing.</strong> In the web app, as each song changes, the current track's title appears in the player —
@@ -803,8 +809,8 @@ docker compose -p soniqboom -f deploy/docker-compose.https.yml <span class="k">u
     <div class="fig-2">
       <figure>
         <div class="frame"><div class="chrome"><i></i><i></i><i></i></div>
-          <img src="img/07-trackinfo.jpg" alt="Track Info in the Modern style for a 22-channel FastTracker 2 module: a VU bar per channel over the cover, the format, channel count and size, the module details and the pattern grid following the song"></div>
-        <figcaption>A 22-channel <b>FastTracker 2</b> module — VU per channel, module details, pattern grid.</figcaption>
+          <img src="img/07-trackinfo.jpg" alt="Track Info in the Modern style for a 16-channel FastTracker 2 module: the Info, Scene and Voices tabs, a VU bar per channel over the cover, the format, channel count and size, the module details and the pattern grid following the song"></div>
+        <figcaption>A 16-channel <b>FastTracker 2</b> module — VU per channel, module details, pattern grid.</figcaption>
       </figure>
       <figure>
         <div class="frame"><div class="chrome"><i></i><i></i><i></i></div>
@@ -836,26 +842,508 @@ docker compose -p soniqboom -f deploy/docker-compose.https.yml <span class="k">u
       <em>Enable visualizations</em> and <em>Now-playing</em> switches turn the meters, the signal path and the
       visualizer off on this device.</div>
 
-    <h3>Voices — mute, solo and scopes for chip tunes</h3>
-    <p>For a C64 SID tune, a console chiptune played through libgme and an AdLib / OPL tune, Track Info has a
+    <h3>Voices — mute, solo and scopes for chip tunes and modules</h3>
+    <p>For a C64 SID tune, a console chiptune played through libgme, an AdLib / OPL tune and a tracker module played
+       through libopenmpt (MOD, XM, S3M, IT, MPTM and the other module formats it reads), Track Info has a
        <b>Voices</b> tab: a row per voice of the tune that is playing, with its name, an oscilloscope of that voice
        on its own, and <b>M</b> (mute) and <b>S</b> (solo) keys. Muting or soloing plays the tune rendered again with the
-       other voices switched off inside the emulation — for a SID, its filter and mixer then act on the voices left —
-       in place of the saved render, from the same position, a moment after the key is pressed. When such a tune
+       other voices switched off inside the emulation — for a SID, its filter and mixer then act on the voices left;
+       for a module, libopenmpt mutes those channels itself — in place of the saved render, from the same position,
+       a moment after the key is pressed. When such a tune
        starts playing in the browser, the server plays it through once and keeps its place every second or so (further
        apart in long tunes) — for a SID tune the <code>sidmix</code> tool, for an AdLib tune <code>oplvoices</code>
-       (both built by <code>install.sh</code> and in the Docker image), for a console chiptune a helper of SoniqBoom's
-       own — so Mute and Solo are heard within a fraction of a second, however far into the tune, and a change from
+       (both built by <code>install.sh</code> and in the Docker image), for a console chiptune or a module a helper of
+       SoniqBoom's own — so Mute and Solo are heard within a fraction of a second, however far into the tune, and a change from
        one set of voices to another has no gap. Only when the tune was already playing before that run started (the
        page opened or reloaded part-way through) does the first key wait while the run catches up: about 1 s per 20 s
-       of tune for one SID chip, per 8 s for three, per 20 s for a VGM, per 20–50 s for an AdLib tune. Without those tools
+       of tune for one SID chip, per 8 s for three, per 20 s for a VGM, per 20–50 s for an AdLib tune, per 45 s for a
+       module the Amiga resampler plays (ProTracker and the other Amiga formats) and per 200 s or more for other
+       modules. Without those tools
        a mix starts at the beginning of the tune and needs a few seconds to reach a point far into it, as it does in the
        macOS app: its dependency setup installs neither <code>sidmix</code> nor <code>oplvoices</code>, and it plays
-       console chiptunes without the helper. <b>All voices</b> goes back to the saved render, which never changes. Muting lasts
+       console chiptunes and modules without the helper. <b>All voices</b> goes back to the saved render, which never changes. Muting lasts
        until the track changes. A muted SID render lines up with the saved one, unless the server's sidplayfp can't fix
-       the C64's power-on delay: then it can sit a few milliseconds apart from it. A tune for two or three SID chips has a row for each voice of every chip — 6 or 9. The scopes are a
+       the C64's power-on delay: then it can sit a few milliseconds apart from it. A tune for two or three SID chips has a row for each voice of every chip — 6 or 9.</p>
+    <p>A module's rows are its channels, named as the module names them, else <i>Channel 1</i>, <i>Channel 2</i>, …;
+       a module of more than 16 channels (an IT or MPTM module can have 64 or more) gets compact rows, in two columns
+       where the panel has room. Its mix is rendered with the saved render's settings — the Amiga resampler, the
+       loop count and fade, the subsong — and in 32-bit float like it: with every channel heard it is the same
+       render as normal playback, and the server compares the two as it renders the module; should they ever
+       differ by more than rounding, it offers no Mute or Solo for that render. For a module, the run that keeps
+       its place starts once the module has played 20 seconds (at once when the Voices tab is open), so a module
+       skipped sooner costs nothing. Modules longer than 30 minutes, an old MED
+       module (MED 2–4), an early DSIK module, Imago Orpheus modules and the Amiga player formats uade plays have no
+       mixer. A module's scopes fill in around the playhead first — the channels in view first, then the others,
+       then further ahead and behind — and follow a seek or a scroll. The scopes are a
        now-playing visualization: they draw only while the tab shows, are hidden with the visualization switches off
        (Mute and Solo still work) and show one still frame with reduced motion. Other formats have no Voices tab.</p>
+
+    <div class="fig-2">
+      <figure>
+        <div class="frame"><div class="chrome"><i></i><i></i><i></i></div>
+          <img src="img/40-voices-mod-retro.png" alt="The Voices tab in the Retro hi-fi style for a 4-channel ProTracker module: a row per channel with its name, an oscilloscope and M and S keys, channel 2 muted — its row dimmed and its M lamp lit amber — with Playing with voices muted and the All voices key above, and the note on how the mix is made below"></div>
+        <figcaption>A 4-channel <b>ProTracker</b> module with channel 2 muted.</figcaption>
+      </figure>
+      <figure>
+        <div class="frame"><div class="chrome"><i></i><i></i><i></i></div>
+          <img src="img/41-voices-many.png" alt="The Voices tab in the Modern style for a 58-channel Impulse Tracker module: 58 voices, compact rows named Channel 1, Channel 2 and on, each with its oscilloscope and M and S keys"></div>
+        <figcaption>A <b>58-channel</b> Impulse Tracker module — compact rows.</figcaption>
+      </figure>
+    </div>
+
+    <h3 id="voices-save">Save audio and stems</h3>
+    <p>A tune the server renders — SID, tracker modules, Amiga and Atari ST formats, console chiptunes, AdLib,
+       MIDI and the other retro formats — can be saved as you hear it: <b>Save audio</b> in Track Info's header, or in a
+       track's right-click menu, saves the tune (the tune chosen, for a file of several) as a lossless FLAC file named
+       <i>Artist - Title</i> (with <i>(tune N)</i> when you picked one of a file's several tunes). It is the server's render of the tune — the same
+       engine, chip model, length, loops and fade, and the same render gain — at the stereo width it plays with in this browser; a
+       mono render (a single SID chip) stays mono. The server makes the file in the background, and a notice with a progress bar
+       follows it: <i>Rendering “…” first…</i> with the seconds counting while the server renders the tune (when it hasn't
+       already), then <i>Saving “…” as FLAC…</i>. Its one key, <b>Cancel</b>, is the way to stop it — the notice has no ×,
+       and Escape in it leaves it running. The browser's download starts when the file is ready, and the notice says
+       what was sent (<i>Sent to your downloads: “…” (6.5 MB)</i>) with <b>Download again</b> for the next 20 seconds — for
+       when the browser asked first or blocked it; <b>Save audio</b> pressed again in that time gives the same file. A
+       tune that has played is saved from its render straight away. An online collection's tune that isn't on the
+       server yet is downloaded for it, as a play downloads it; <i>About these files.txt</i> names the collection, the
+       file's place in it and its address.</p>
+    <p>The <b>▾</b> joined to <b>Save audio</b> (<i>More ways to save</i>) opens a menu of <b>Audio only (FLAC)</b> — the
+       same as Save audio — and <b>Audio and source (ZIP)</b>, with <b>Logic Pro project (ZIP)</b> and (a tracker
+       module or a game MIDI song) <b>MIDI file</b> under them (see <a href="#voices-logic">Logic Pro project and MIDI file</a>); the
+       right-click menu has them as <b>Save audio and source (ZIP)</b>, <b>Save Logic Pro project (ZIP)</b> and
+       <b>Save MIDI file</b>. <b>Audio and source</b> saves one ZIP holding a folder <i>Artist - Title</i> with the FLAC (the same file Save audio gives),
+       <i>About these files.txt</i> and a <i>Source</i> folder with the tune's own files as the library stores them:
+       the file itself and the files it needs beside it to play — the other half of a two-file Amiga module (TFMX
+       <i>mdat.</i> / <i>smpl.</i>, …), a Sonix score's <i>Instruments</i> folder, a ZoundMonitor module's
+       <i>Samples</i> folder, a PSF rip's <i>_lib</i> files, an MDX tune's PDX samples, a C64 Sidplayer tune's
+       <i>.str</i> stereo half, an AdLib tune's bank or patch file — kept in their folders, so the folder plays as it is
+       when unpacked. A packed module is saved packed, as stored; nothing of the player or its data (SoundFonts, the
+       Amiga players) goes in. A file that can't be read (a share gone offline) is left out and the end of the export
+       says how many; when none can be read the ZIP holds the FLAC alone and says so. Every account that can play the
+       tune can save it this way, read-only accounts included, as with the stems ZIPs.</p>
+    <p>To save several tunes at once, select them in the library and press <b>Save audio (ZIP)</b> in the selection bar,
+       or right-click the selection for <b>Save audio of 3 tunes (ZIP)</b> (with one tune among them it is plain
+       <b>Save audio</b>). The ZIP holds a folder named for the tunes — <i>Album Artist - Album</i> when they are all
+       from one album, <i>Artist - 3 tunes</i> when they are all by one artist, else <i>3 tunes</i> — with one FLAC per
+       tune in list order (<i>01 Artist - Title.flac</i>, …), each the file Save audio gives for it, and <i>About these
+       files.txt</i>, which lists each tune's file, engine and length, and the selected tracks that couldn't be saved
+       and why (not a tune the server renders, a share offline, an online collection's tune that couldn't be downloaded
+       because too many are being fetched at the moment, a tune that can't be played, a render that failed). Up to 50 tunes go in one ZIP; with more selected the
+       notice says so and nothing is made. A notice follows it — <i>Saving 3 tunes as FLAC</i>, how many are done
+       beside it and a progress bar under it — with <b>Cancel</b> and <b>Hide</b>: Hide removes the notice and the tunes go on being saved, and the
+       end still says what was sent. The selection is cleared once the server has taken the job; if it was refused
+       (two exports running already, say) the selection stays and the notice offers <b>Try again</b>. A ZIP that would
+       pass the 8 GB limit or the free disk space stops adding tunes and is sent with the tunes made so far.</p>
+    <p>On the <b>Voices</b> tab, the save key on a voice's row downloads that voice alone (FLAC); for a voice that is silent all through the tune it says so instead. Under the tab's
+       header is the save row, and a line under it says what its keys hold:</p>
+    <ul>
+      <li><b>Download all stems (ZIP)</b> (SID, console chiptunes, AdLib): one ZIP file holding a folder <i>Artist -
+          Title - stems</i> with <i>00 Full mix.flac</i> and a file per voice named after it (<i>01 Voice 1.flac</i>,
+          <i>02 Square 2.flac</i>, …). A voice that is silent all through the tune gets no file: the end of the
+          export says how many were left out, <i>About these files.txt</i> names them, and the other files keep
+          their numbers. A SID or AdLib voice counts as silent when, played alone, it gives exactly what the chip gives
+          with every voice muted.</li>
+      <li><b>Channel stems (ZIP)</b> (a tracker module): the same with a file per channel, in <i>Artist - Title -
+          channel stems</i>; a channel that plays no sound is left out the same way.</li>
+      <li><b>Download single instruments</b> (a tracker module of two or more instruments the tune plays): opens a
+          list under the line of every instrument (sample, in a module without instruments) the tune plays, with its
+          number and name, and a key that saves that one alone (FLAC, <i>Artist - Title - 03 Bass.flac</i>) — the
+          same file as in the instrument ZIP. One that is never heard says so instead. The list is one stop for
+          <span class="kbd">Tab</span>; <span class="kbd">↑</span> / <span class="kbd">↓</span>,
+          <span class="kbd">Home</span> and <span class="kbd">End</span> move in it.</li>
+      <li><b>Instrument stems (ZIP)</b> (a tracker module with more than one instrument): <i>Artist - Title -
+          instrument stems</i>, with the full mix and a file per instrument that is heard in the tune — per sample
+          for a module without instruments (MOD, S3M). Each file keeps the module's own number and name for it
+          (<i>03 Bass.flac</i>, <i>07 Instrument 07.flac</i> where the module names none, <i>Sample 07</i> for a sample), so the
+          numbers can be matched with the module's list in a tracker. An instrument the tune never plays, or that
+          makes no sound, is left out: the end of the export says how many, and the ZIP's <i>About these
+          files.txt</i> names them. A sample that holds sound counts whether the module names it or not; an empty
+          slot — most of a MOD's 31, or one that holds only a line of text — doesn't.</li>
+      <li><b>Logic Pro project (ZIP)</b> and (a tracker module) <b>MIDI file</b>: the tune as Logic Pro projects, or
+          a module's notes as a MIDI file — see <a href="#voices-logic">Logic Pro project and MIDI file</a>. The
+          line under the row says what the project holds.</li>
+    </ul>
+    <p>Each ZIP also has a <i>Source</i> folder with the tune's own file, as the library stores it and under its own
+       name: a file from an archive is the file itself, not the archive; an online collection's tune is the copy the
+       server fetched. An AdLib tune that needs a bank or patch file beside it to play gets the ones its player looks
+       for (a ROL's own-named <i>.bnk</i> and <i>standard.bnk</i>, a Sierra tune's <i>patch.003</i>, a KSM's
+       <i>insts.dat</i>). If the file can't be read when the ZIP is made (a share that went offline), the ZIP is made
+       without it and the end of the export says so.</p>
+    <p>A tracker module's two ZIPs also have a <i>Samples</i> folder with the module's own samples, decoded from it
+       (a packed sample is unpacked) — not rendered: every sample that holds data, whether the tune plays it or not,
+       one WAV file per sample, at the sample's own bit depth (8 or 16 bits) and channels, at
+       its middle-C (C-5) rate, with its loop (and an IT sample's sustain loop) marked in the file, as samplers read
+       it. The files are numbered by the module's own sample numbers (<i>sample01.wav</i>, <i>sample02.wav</i>, …),
+       since a sample's name in a module often makes no usable file name; <i>Samples.txt</i> beside them lists each
+       sample as <i>Sample #1 : "its name"</i>, its file name and its format, and a slot that has a name but no
+       sample data (a text line, an AdLib instrument) as such. ProTracker-style MODs, Scream Tracker 3 (S3M),
+       FastTracker 2 (XM), Impulse Tracker (IT) and OpenMPT (MPTM) modules get it; for another module format, or a
+       MOD variant stored some other way, the ZIP is made without it and <i>About these files.txt</i> says why. A
+       sample larger than 64 MB, or one that would take the ZIP past its size limit, is listed in
+       <i>Samples.txt</i> as not saved. The end of the export counts the samples saved (<i>— the full mix,
+       4 channels, the source file and 15 samples</i>).</p>
+    <p>Each ZIP also has <i>About these files.txt</i> beside the full mix, a short text that opens in any editor: the
+       tune (artist, title, the tune number for one of several, the source file), the engine and its version as it
+       rendered the tune (with the SID chip model and number of chips, the libgme format, the AdLib emulator, or the
+       module's ending and Amiga resampler), the sample rate, bit depth, length, ending, render gain and stereo
+       width, what each file is — and which voices, channels or instruments were left out — how the stems relate to the full mix, and the
+       SoniqBoom version and date that made it.</p>
+    <p>A line under the save row follows the export: <i>Rendering “…” first…</i> with the seconds counting while the
+       server renders the tune, then how many of the files are made, with a bar and <b>Cancel</b>; it stays in view
+       at the top of the list as the list scrolls. When it is done the line says what was sent and offers <b>Download
+       again</b> while the server keeps the file; if it failed the line says why and stays, with <b>Try again</b>, or
+       <b>Play</b> where the tune has to play again first (its render settings changed, say). One export runs at a time
+       on the tab: shown on another tune, the line names the tune it is for and the keys wait. Closing Track Info
+       doesn't stop it — it goes on in a notice with a progress bar and <b>Cancel</b>, which says when it is done. Stems are rendered by the
+       engine that plays the tune, each voice, channel or instrument on its own over the whole tune, and every file is
+       exactly as long as the full mix, sample for sample, so they line up in an audio editor. A module's stems —
+       channels or instruments — add up to the full mix to within rounding. A SID chip's filter and output stage and a
+       NES's mixer don't simply add their voices, so SID and NSF stems add up to something close to the mix, not the
+       mix itself; an AdLib tune's stems match it to within the dither each file gets. The Voices tab's save row is for the tune that is playing; a tune that is not playing is rendered by the
+       server for its stems, as a play renders it. For a tracker module the tab's words say
+       <i>channels</i> (<i>8 channels</i>, <i>All channels</i>), as its rows are its channels. The server keeps the stems
+       it makes in the conversion cache (<i>Stems (Save audio)</i> in its list), so the same stem again — a voice after
+       its ZIP, the ZIP after a voice, an instrument after the instrument ZIP — is made at once, as long as the tune and its
+       render settings are the same (another stereo width is applied as the file is written): the line then goes
+       straight to what was sent. Kept stems are
+       the first to make room in the cache, so they never push out renders that were played. An export the server hasn't the free disk space for is
+       refused, and one whose files pass 8 GB as they are made stops there, its files removed, rather than filling
+       the disk.</p>
+    <p>Every account can save audio and stems, read-only accounts included — and since the stems ZIPs hold the tune's
+       source file, every account that can make them gets the tune's original file this way — and the same goes for
+       <b>Audio and source</b>. An ordinary audio file (MP3, FLAC, …) is never saved this way; downloading one as it
+       is stays with admin and edit accounts. A ZIP of several tunes holds only tunes the account can see in the
+       library. A public share link's
+       visitors can't. A finished file stays on the server for 15 minutes after it is made or last downloaded (an
+       account's last four), so a download that broke off can be started again.</p>
+
+    <h3 id="voices-logic">Logic Pro project and MIDI file</h3>
+    <p>A tune the server renders can also be saved as a Logic Pro project: <b>Logic Pro project (ZIP)</b> on the
+       Voices tab's save row and in the menu of the <b>▾</b> beside <b>Save audio</b> in Track Info, and <b>Save Logic
+       Pro project (ZIP)</b> in a tune's right-click menu (one tune, not a selection). For a tracker module with a
+       Voices tab, and for a game MIDI song, <b>MIDI file</b> (right-click: <b>Save MIDI file</b>) saves the notes
+       alone. No tune needs to be playing: the server renders a tune that is not, as a play renders it, and reads its voices
+       (an online collection's tune that isn't on the server yet is downloaded for it, as for Save audio). The keys and rows show while <a href="#settings-daw">Offer Logic Pro and
+       MIDI exports</a> is on. The server makes the files in the background with the same progress bar,
+       <b>Cancel</b> and <b>Download again</b> as the stems, and the end says what was sent (<i>— two Logic Pro
+       projects (Notes of 4 audio and 16 MIDI tracks; Instruments, with the MIDI tracks’ instruments loaded), the
+       full mix, the MIDI file and the source file</i>).</p>
+    <p>The ZIP, <i>Artist - Title - LogicPro.zip</i>, holds a folder of the same name with the project or projects,
+       <i>README.txt</i>, <i>About these files.txt</i>, the notes as a MIDI file (<i>Artist - Title.mid</i>) where the
+       tune has notes, the tune as heard as a FLAC (<i>00 Full mix.flac</i>) where the project's tracks are voices, channels or parts, and a
+       <i>Source</i> folder with the tune's own files, as in the stems ZIPs. A tune with notes gets two
+       projects:</p>
+    <ul>
+      <li><b>Notes</b> (<i>Artist - Title - Notes.logicx</i>): an audio track per voice or channel, cut at the notes — every note a region
+          with an audio file of its own, cut from the voice's render where the note starts — and the notes as MIDI
+          tracks. For moving, copying, cutting or muting single notes. Its MIDI tracks are silent: no instrument is
+          loaded on them, as the audio tracks already play the notes.</li>
+      <li><b>Instruments</b> (<i>Artist - Title - Instruments.logicx</i>): the MIDI tracks alone, each with a Logic
+          Sampler and the track's own instrument already loaded, so it plays the tune from its notes. For changing
+          notes, writing new ones and playing the tune's instruments. The instrument files and their audio are inside
+          this project (right-click it, <b>Show Package Contents</b>, <i>Media › Sampler Instruments</i>); for an
+          instrument made of recordings from the tune, that audio is the voice's whole render.</li>
+    </ul>
+    <p>A voice or channel as one whole file is what the Voices tab gives: <b>Channel stems (ZIP)</b> for a tracker
+       module, <b>Download all stems (ZIP)</b> for a SID, a console chiptune or an AdLib tune (see <a
+       href="#voices-save">Save audio and stems</a>); the ZIP's <i>README.txt</i> says so for these tunes.</p>
+    <p>Two example exports are attached to the SoniqBoom 2.4.0 release on GitHub:
+       <a href="https://github.com/SFCyris/SoniqBoom/releases/download/v2.4.0/Logic-Pro-example-Jason-Page-Uridium-2-loader.zip">Jason Page – Uridium 2 loader</a>
+       (an Amiga tune uade plays) and
+       <a href="https://github.com/SFCyris/SoniqBoom/releases/download/v2.4.0/Logic-Pro-example-Wayfinder-fr-014-garbage-collection.zip">Wayfinder – fr-014 garbage
+       collection</a> (a V2M song).</p>
+    <p>A game MIDI song, a Standard MIDI file and a V2M song get the Notes project too: an audio track per part,
+       each played alone by the same synth and cut at its notes — a region runs from one note's start to the next,
+       and as a part's notes can sound together, a region is not always one note — and the notes as silent MIDI
+       tracks, one per MIDI channel and instrument. The Instruments project comes with it. Cut at their notes, these
+       projects run at 110.25&nbsp;BPM (120&nbsp;BPM at 48&nbsp;kHz), not the song's tempo; the ZIP's MIDI file has
+       the song's own timing. What each tune gets:</p>
+    <ul>
+      <li><b>Tracker modules</b> with Mute and Solo on the Voices tab: Notes and Instruments, a track per
+          channel. The notes are the module's rows, with its tempo and an order marker for each order. A MIDI track
+          is a channel and instrument, and each of its notes plays its own recording from the channel's render. With
+          <a href="#settings-daw">Logic Pro export: audio tracks</a> set to <b>Per channel and instrument</b>, a
+          channel of the Notes project gets an audio track for each instrument it plays.</li>
+      <li><b>C64 SID tunes and GoatTracker songs</b>: Notes and Instruments where the server's
+          <i>sidmix</i> is version 1.5 or later, a track per SID voice, each the voice alone over the whole tune (the
+          same render as its stem). The notes are read from the chip's registers: a note starts where the tune's
+          player opens the voice's gate, or moves its pitch to another note and stays there. A MIDI track is named
+          after the voice and the waveform the note starts with (<i>Voice 1 - Pulse</i>), and its instrument is a
+          recording of that voice and waveform. A GoatTracker song (<i>.sng</i>) is converted to a SID tune by
+          <i>gt2reloc</i>, as it plays. A SID tune has no tempo to read: the projects run at 110.25&nbsp;BPM, on
+          which a note's region starts up to 3&nbsp;ms before the note. With an older <i>sidmix</i>, or none, the
+          ZIP has the one project of the voices.</li>
+      <li><b>AdLib tunes and KLM</b> (CMF, ROL, AdLib MIDI, the AdLib trackers' formats and every other the AdLib
+          player reads, and Wacky Wheels' KLM songs): Notes and Instruments where the server's
+          <i>oplvoices</i> is version 1.2 or later, a track per OPL channel. The notes and instruments are read from
+          what the tune's player writes to the chip: a note starts where a channel's key is switched on — or, with
+          the key held, where its pitch moves to another note and stays — at the pitch of its frequency registers,
+          and its velocity is its level; an instrument is the sound the channel's two operators are set to
+          (<i>Patch 03</i>), the same on whichever channel plays it; a rhythm-mode drum is an instrument by its name
+          (<i>Snare drum</i>), on the usual drum key. A MIDI track is named after its channel and instrument
+          (<i>OPL 1 - Patch 03</i>). Each instrument is recorded alone from the same player and chip emulation —
+          each key at up to three of the levels the tune plays it, up to 4 seconds a key, at the chip's own
+          49,716&nbsp;Hz — so it plays any key, to change and write notes with; <i>About these files.txt</i> names
+          an instrument that could not be recorded. A pitch slide and a change of volume within a note are not in
+          the MIDI tracks; a four-operator voice of an OPL3 tune is read as its two halves. The projects run at
+          110.25&nbsp;BPM, not the tune's tempo. With an older <i>oplvoices</i> the ZIP has the one project of the
+          channels.</li>
+      <li><b>The AY and YM chip formats</b>: ZX Spectrum modules (PT2, PT1, STC, ST1, ST3, STP, ASC, AS0, SQT, PSC,
+          PSM, GTR, FTC, VTX, PSG, AYC) and Atari ST <i>.ym</i> files get Notes and Instruments, a track for
+          each of the chip's voices A, B and C. The notes are read from the chip's registers (a <i>.ym</i> file's own
+          register frames), and an instrument is a voice's sound — tone, noise, tone and noise, envelope — recorded
+          from the tune. A Pro Tracker 3 module (<i>.pt3</i>) and an Atari ST <i>.sndh</i> file get the same two
+          projects, with their notes read from each voice's own sound, as a console chiptune's are. An
+          <i>.sndh</i> file's voices together are close to the full mix, not equal to it. A TurboSound module —
+          two AY chips — gets six tracks, <i>Chip 1 A</i> to <i>Chip 2 C</i>, each chip's module played on its
+          own. A SAM Coupé E-Tracker module (<i>.cop</i>) gets a track per SAA1099 voice, which together are the
+          full mix exactly, with the module's own notes and an instrument per sample.</li>
+      <li><b>S98</b> (YM2608, YM2203, YM2612, YM2151, YM2413, the OPL chips, YM2149 / AY, SN76489): Notes and
+          Instruments, a track per chip voice, named after the chip and the voice (<i>YM2608 FM 1</i>, <i>YM2149 #2
+          A</i>). The notes are read from the log's register writes, with their levels as velocities. Each
+          instrument — an FM patch, an SSG or PSG sound, an OPL patch, a rhythm drum, an ADPCM sample — is
+          recorded alone by the same player on the same chip, key by key at the levels the tune plays it, so it
+          plays any key; a MIDI track is named after its voice and instrument. A log with more instruments than
+          an export can record has instruments recorded from the tune instead.</li>
+      <li><b>MDX</b> (Sharp X68000, with the PDX sample file a song names): Notes and Instruments, a
+          track per channel — <i>FM 1</i> to <i>FM 8</i> and <i>ADPCM</i>, or <i>PCM 1</i> to <i>PCM 8</i> for
+          a song that plays eight sample channels — which together add up to the full mix. The notes are read
+          from what the song's driver writes to the YM2151 chip and from the samples it starts, with their levels as
+          velocities. Each instrument — an FM voice (<i>Voice 12</i>) or a PDX sample — is recorded alone by the
+          same player, key by key at the levels the song plays it, so it plays any key. A song whose sample plays
+          at several rates the notes don't tell apart has instruments recorded from the tune instead. With an
+          <i>mdxrender</i> older than 1.2 an MDX song has the project of the full mix.</li>
+      <li><b>MGSDRV</b> (MSX, <i>.mgs</i>): Notes and Instruments, a track for each chip voice the song
+          plays — <i>PSG A</i> to <i>C</i>, <i>SCC 1</i> to <i>5</i>, <i>OPLL 1</i> to <i>9</i> and the OPLL's
+          <i>Rhythm</i> — which together add up to the full mix. The notes are read from what the song's driver
+          writes to the chips, and an instrument is a voice's patch or sound, recorded from the tune. With a
+          <i>kssrender</i> older than 1.3 an MGSDRV song has the project of the full mix.</li>
+      <li><b>FamiTracker and DefleMask</b> (<i>.ftm</i>, <i>.dmf</i>, played by Furnace): Notes and
+          Instruments, a track per channel, named as the system names it (<i>Pulse 1</i>, <i>Triangle</i>, <i>FM
+          1</i>). The notes come from Furnace's own log of what it plays, on the key of the pitch heard; an
+          instrument is a channel's instrument, recorded from the tune. The NES's mixer doesn't simply add its
+          channels, so a NES tune's channels together are a little louder than the full mix.</li>
+      <li><b>Amiga formats</b> uade plays (MED, AHX, TFMX, Future Composer, SoundMon, Sonic Arranger, Oktalyzer
+          and the others): Notes and Instruments, a track for each of the four Paula channels; together they
+          add up to the full mix. The notes are read from what the player writes to Paula (a sample
+          started, its period and volume), and an instrument is a channel's sample, recorded from the tune. A
+          channel the player mixes several voices into itself (Oktalyzer's eight voices, Hippel 7V, Mugician 2) is
+          one whole track with no notes.</li>
+      <li><b>V2M</b> (Farbrausch V2): the Notes project, with an audio track per MIDI channel, each channel played
+          alone, and the Instruments project. The notes are the file's own events; an instrument is a channel's
+          program, recorded key by key, so it plays any key. The MIDI file has the song's tempo. The V2 synth shares
+          its voices and effects among the channels, so the channels together are close to the full mix, not equal
+          to it.</li>
+      <li><b>Game MIDI songs and Standard MIDI files</b> (XMIDI, HMI, HMP, GMF, DMX MUS where the server's
+          <i>midirender</i> is version 1.1 or later, 1.2 for an HMI song; MID and RMI): the Notes project and the
+          Instruments project. The Notes project has an audio track per part — a MIDI channel and its instrument,
+          played alone by the same synth — where it has room for them all, else one track of the full mix; the parts
+          together are close to the full mix, not equal to it, as the synth shares its voices among them. A MIDI
+          track is a part (<i>Ch03 - 034 Electric Bass (finger)</i> where the instrument numbers are General MIDI's;
+          <i>Ch03 - Program 034</i> for an XMIDI or GMF song, whose numbers are often its game's own, and on the
+          MT-32). Its instrument is the song's own as the synth it plays on sounds it — the FM chip with the game's
+          instrument bank, the MT-32, or for a Standard MIDI file the server's SoundFont — recorded key by key at up
+          to three of the velocities the song plays, at the channel's usual volume and pan. Such an instrument
+          sounds while a key is held — for as long as the recording, 4 seconds a key at most; a drum plays to its
+          end — and answers the keys and velocities around those recorded, so notes can be changed and written
+          like any other. <i>Artist - Title.mid</i> is the song as a MIDI file (a Standard MIDI file's is the file
+          itself). The song's volume moves, pitch bends, modulation and sustain pedal are in that file, not in the
+          project's tracks.</li>
+      <li><b>Console chiptunes</b> (NSF, GBS, SPC, VGM and the other formats libgme plays): Notes and
+          Instruments, a track per voice. Their player gives out no note data, so the notes are read from the
+          sound: each voice's starts, pitches and levels are measured from its own render. A note repeated on the
+          same pitch can be missed, a drum played inside a note can be a note of its own, and a noise voice has
+          starts only. An instrument is a voice's sound — tone or noise — recorded from the tune. A Sega Mega
+          Drive / Master System VGM file (YM2612 and SN76489) has its notes read from the file's own register
+          writes instead, with its FM patches and PSG sounds recorded alone, key by key, so they play any key; a
+          voice that writes no notes (a DAC sample stream) has them read from its sound. A VGM file of the
+          chips <i>zxtune123</i> plays (a Sharp X68000's YM2151 and OKIM6258, the YM2413, YM2203, YM2608, the OPL
+          chips and the AY-3-8910) has its notes read from its register writes too, a track per FM and PSG voice —
+          the file played with the other voices' notes cleared — with each instrument recorded alone, key by
+          key (cut from the voices' tracks instead when they don't all fit the export's recording time); the
+          samples the file starts on the OKIM6258 are one track together, and each sample is an instrument cut
+          from it. A VGM file that also uses another chip (the SegaPCM, OKIM6295, YM2610, NES APU, Game Boy …)
+          has the project of the full mix.</li>
+      <li><b>Dreamcast DSF and Saturn SSF</b> (<i>.dsf</i>, <i>.minidsf</i>, <i>.ssf</i>, <i>.minissf</i>):
+          Notes and Instruments with a track per
+          instrument — a sample in the game's sound memory, whichever of the chip's 64 slots plays it —
+          named <i>Instrument 01</i> and on (on the Saturn, of the SCSP's 32 slots), each with its own share of
+          the chip's reverb; together they are
+          close to the full mix. A note is a slot started on the instrument, on the key its pitch gives with
+          the sample itself as middle C; where an instrument starts several notes at once, the highest is the
+          note. Where the reverb can't be split by instrument, the instruments are dry and one more track,
+          <i>Effects (reverb / DSP)</i>, has the chip's effects of all of them: added together the tracks are
+          the full mix exactly (<i>dsfrender</i> 1.3). A rip with more instruments than a project holds
+          tracks, or whose instruments don't add up to the mix either way, has the project of the full mix;
+          so has any DSF with a <i>dsfrender</i> older than 1.2, and any SSF with one older than 1.4. An SSF rip
+          still plays through <i>zxtune123</i>; <i>dsfrender</i> 1.4 runs the same Saturn emulation for its
+          instruments, and the export checks that its render is the one that plays.
+          These exports are large: a three-minute rip of 24 instruments is about 1&nbsp;GB.</li>
+      <li><b>The modules libxmp plays</b> (Archimedes Tracker, Coconizer, Liquid Tracker, Funktracker,
+          Megatracker and the packed ProTracker formats) and <b>HivelyTracker</b> (<i>.hvl</i>): Notes and
+          Instruments like any tracker module — a track per channel, the module's own rows as notes with its
+          tempo and its positions as markers, an instrument per channel and instrument. With an
+          <i>xmprender</i> older than 1.1 a libxmp module has the project of the full mix.</li>
+      <li><b>SunVox</b> (<i>.sunvox</i>): Notes and Instruments, a track for each sound-making module
+          of the project, heard through the effects it is routed to, with the notes its patterns play on it
+          and the project's tempo. A project that uses random effects or noise renders a little differently
+          each time, so its tracks are close to the full mix, not equal to it. With a <i>sunvoxrender</i>
+          older than 1.3 a SunVox project has the project of the full mix.</li>
+      <li><b>SC68</b> (Atari ST <i>.sc68</i>): Notes and Instruments, a track for each of the YM chip's voices
+          A, B and C — and the STE's sample sound as a track of its own — or the four Paula channels of an Amiga
+          tune, which together add up to the full mix. The YM chip doesn't simply add its voices, so each voice's
+          track is its share of the full mix, measured from renders of the voices alone and together. The notes
+          are read from the chip's registers, and an instrument is a voice's sound, recorded from the tune. It
+          needs <i>sc68render</i>, built with the sc68 player.</li>
+      <li><b>Nintendo DS</b> (<i>.2sf</i>, <i>.mini2sf</i>, <i>.ncsf</i>, <i>.minincsf</i>): Notes and
+          Instruments where the rip holds the DS sound library (SDAT) — a track per track of the song's sequence,
+          each the song with the other tracks silenced, the notes straight from the sequence, and the game's own
+          samples as the instruments, with their root keys, loops and drum kits. The DS's tone and noise sounds
+          are instruments made from their settings, without their envelope. A <i>.2sf</i> rip whose song plays
+          the tone and noise channels, and one that is no SDAT song, has the project of the full mix.</li>
+      <li><b>PlayStation</b> (<i>.psf</i>, <i>.minipsf</i>, <i>.psf2</i>, <i>.minipsf2</i>): Notes and
+          Instruments where the rip plays Sony's own sequence and sound bank formats (SEQ / SEP with VAB on the
+          PlayStation, SQ with HD and BD on the PlayStation 2) — a track per MIDI channel, the notes from the
+          sequence with its tempo, and the rip's own samples as the instruments. A rip whose game has its own sound
+          driver has the project of the full mix.</li>
+      <li><b>Game Boy Advance</b> (<i>.gsf</i>, <i>.minigsf</i>): Notes and Instruments where the game uses
+          Nintendo's standard sound engine (MusicPlayer2000) — a track per track of the song (tracks that share
+          one of the GBA's tone channels are one track), the notes from the song with its tempo, and the game's
+          own samples as the instruments; the GBA's tone and noise voices are instruments made from their
+          settings, without the chip's volume envelope. The tone channels' sound depends on the console's timing, so the tracks together are close to the
+          full mix, not equal to it. A game with another sound engine has the project of the full mix.</li>
+      <li><b>Every other tune the server renders</b> (USF, a VGM file of the other chips <i>zxtune123</i> plays, TFM Music Maker and the
+          other ZX FM and digital formats, a module with no Mute and Solo): one project, one audio track with the
+          full mix. So is a tune whose format's tool above isn't installed on the server.</li>
+    </ul>
+    <p>A tune that would be more than 12,000 regions when cut at every note keeps its Notes project: neighbouring
+       regions of a track are joined until the project is within that number, so a region there runs over several
+       notes; <i>About these files.txt</i> says so. Where a SID's or an AdLib tune's notes can't be read from the
+       chip's registers they are read from each voice's sound, as a console chiptune's are. A tune whose format has
+       no separate voices gets one project with the full mix.</p>
+    <p>A tune with more MIDI tracks than a project holds (64 — a Sierra AdLib <i>.sci</i> tune with a track per
+       channel and instrument can have more) gets a Notes project with no MIDI tracks and several Instruments
+       projects — <i>Artist - Title - Instruments.logicx</i>, <i>Artist - Title - Instruments 2.logicx</i> and on —
+       of up to 64 tracks each, each with its own instruments inside.</p>
+    <p>A voice or channel that is silent all through the tune is left out; the end of the export says how many, and
+       <i>About these files.txt</i> names them.</p>
+    <p>The audio tracks play the tune as SoniqBoom renders it: every region is cut from the channel's or voice's
+       render and placed where it was cut, so the projects' audio tracks play what SoniqBoom plays. The audio is the server's render with its
+       render gain — 24-bit for a render in 32-bit float (a tracker module's), else 16-bit; 44.1 or 48&nbsp;kHz as
+       rendered, another rate resampled to 48&nbsp;kHz — at the render's own stereo width: the stereo width setting is
+       for playback and isn't applied. A mono render (a single SID chip) is written as two equal channels. A quiet
+       render — its loudest moment 7&nbsp;dB or more below full scale — is raised by 6, 12, 18&nbsp;dB or more, up to
+       36&nbsp;dB, until its loudest moment is 1 to 7&nbsp;dB below full scale: the full mix and every audio track by
+       the same amount, so the tracks still add up to the full mix, and the instruments recorded from the tune with
+       them (the samples a DS, PlayStation or Game Boy Advance rip holds keep their own level).
+       <i>About these files.txt</i> says by how much. Regions can be moved, copied, cut or muted like any other.</p>
+    <p>To load a track's instrument on a MIDI track of another project, click the track's Instrument slot and
+       choose <b>Sampler › Sampler (Multi-Sample)</b>, open Sampler's gear menu, choose <b>Import Mapping without
+       Synth Parameters…</b> and pick the file with the track's name in the Instruments project's <i>Media › Sampler
+       Instruments</i>; mute the audio track of the same channel. <i>README.txt</i> says so too. An instrument made of
+       recordings from the tune (all but the AdLib, V2M and MIDI ones, which are recorded key by key) plays each
+       note's own recording from the channel's render, on the note's key: a note's velocity picks its recording (it
+       doesn't change the level), so leave the velocities as they are while the Sampler instrument plays. A tracker module's tempo follows its rows: a row is a
+       sixteenth note where the module sets no other number of rows per beat (a shorter or longer note where that
+       would make a very fast or slow tempo), each stretch of rows of one length gets its own tempo, and a
+       module with more than 64 such stretches (one that swings by changing its speed every row) gets one tempo for
+       the whole tune. A marker names each order as the tune enters it
+       (<i>Order 03 - Pattern 07</i>). A project keeps its tempo to four decimals of a BPM. To keep
+       every row on its own sample, the project's tempo track also holds tempo changes too small to hear: where a
+       module's tempo falls between two such values the two take turns, and single rows get a tempo slightly off
+       (in most tunes a tenth of a BPM at most). In a module whose rows are not all one length — OpenMPT's own
+       tempo modes, a tune that changes its speed every row — some regions start up to 20 ms before their note, on
+       a tick whose sample is certain, and many rows can have a tempo of their own; a note with no such tick near it
+       has no region of its own and plays in the region before it. A row held long by a pattern delay in a very
+       slow tune can start its region early too. The MIDI file has the module's own tempos, without these.</p>
+    <p>The MIDI file — in the ZIP, or alone as <i>Artist - Title.mid</i> from <b>MIDI file</b> — has a track per
+       channel and instrument with the notes at their real lengths (up to the channel's next note or note-off) and
+       volumes (the volume column as velocity), the same tempo changes and order markers, for any program that reads
+       MIDI files. It names no instrument sounds. Saving it alone renders no stems. A game MIDI song's file holds
+       the MIDI events the server's sequencer plays, at the times it plays them — a track per MIDI channel with
+       its programs, controllers and pitch bends, channel 10 the drums — and runs at 120&nbsp;BPM to keep the
+       song's times (its bars are not the song's). For a DMX MUS, HMI or HMP song, whose instrument numbers are
+       General MIDI's, the entry reads <b>General MIDI file</b>; an XMIDI or GMF song's numbers are often its
+       game's own, and a song written for the MT-32 keeps that synth's.</p>
+    <p><i>About these files.txt</i> is short: the tune; where it comes from when it is in a public collection —
+       HVSC, Modland, Aminet or scene.org — with its path there and its address, also for a file in your own library
+       that is the same file; what each file is; how it was rendered (engine, chip or resampler, ending, tempo,
+       sample rate, bit depth, length); and the scene notes Track Info's Scene tab knows — composer, groups,
+       release, party placing, where it was used, the game — with links: Demozoo, the composer's and the release's
+       own pages Demozoo lists and, for a SID tune with <i>Show CSDb data for SID tunes</i> on, CSDb. All of it
+       comes from data already on the server (the downloaded scene indexes, the HVSC documents, CSDb answers Track
+       Info kept); nothing is looked up online for an export.</p>
+    <p>The projects are made for Logic Pro 12 and later. GarageBand can't open a Logic Pro project;
+       <i>README.txt</i> says how to use the files there: right-click the project, choose <b>Show Package
+       Contents</b>, open <i>Media › Audio Files</i> and drag the files to the start of new tracks, and (a tracker module)
+       open the MIDI file for the notes and the tempo.</p>
+    <p>The project's audio is uncompressed; inside the ZIP it is compressed. A module of many channels still makes a
+       large ZIP — a 96-second 4-channel MOD is about 150&nbsp;MB, a 3-minute 24-channel XM about 875&nbsp;MB — and
+       these exports take more CPU time and disk space on the server than the other ways to save a tune; the same
+       8&nbsp;GB and free-disk-space limits apply. A project holds at most 240 tracks, 64 of
+       them MIDI tracks: <b>Per channel and instrument</b> beyond that makes the audio tracks per channel, and a
+       tune with more MIDI tracks than a project holds has them in its Instruments projects alone, as above. Every account can make these exports, read-only accounts
+       included, as with the stems.</p>
+
+    <h3>Piano — a SID tune's notes, registers and slow play</h3>
+    <p>For a C64 SID tune, Track Info also has a <b>Piano</b> tab. It follows the tune that is playing — its
+       position, a pause, a seek, another tune of the file chosen in the tune list — and when the queue moves on
+       from the tune Track Info shows to another SID tune, Track Info moves with it. For each SID chip of the tune
+       (two or three for a 2SID / 3SID tune, each with its address, model and clock) it shows a keyboard of eight
+       octaves (C0–B7) with a marker on the key each voice plays: voice 1 blue, voice 2 pink, voice 3 violet, each in
+       its own band of the key, filled while the voice's gate is on and an outline for the release time its register
+       sets after the gate goes off. Below each keyboard are the chip's registers: per voice the note with how far it
+       is from the tempered pitch in cents, the frequency register, the pulse width, the waveform bits (noise, pulse,
+       sawtooth, triangle, test, ring modulation, sync, gate) and the attack, decay, sustain and release; and the
+       filter's cutoff, resonance, routing (the voices and the external input that go through it), mode (low, band
+       and high pass, voice 3 off) and the volume. Notes are named from the frequency register at the tune's clock —
+       PAL, or NTSC when the tune asks for it — with A4 at 440 Hz. In the Retro hi-fi style the registers sit in a
+       display window: a bit that is set glows amber, a gate that is on green. For a C64 SID tune Track Info opens
+       wider — on every tab, so changing tabs moves nothing — in a window 1200 px wide or more; in a narrower one it
+       keeps its usual width and the keyboards fit into it with narrower keys.</p>
+    <p>The registers come from the browser: it plays the tune from its start in its own copy of the SID engine the
+       server renders with (libsidplayfp with reSIDfp, as for the per-voice meter), on the chip models the server's
+       render uses (<em>SID fidelity</em>), in step with the audio, and keeps what the tune last wrote to each register
+       100 times a second of tune — a change that lasts less than 10 ms (the fastest updates of a multi-speed tune, a
+       very short gate pulse) can fall between two of them. In the one case where the engine can't take the server's
+       chip models (the tune names no model for its first chip, another chip names its own, and the setting makes
+       the default an 8580), the tab says so. It does this only while the tab shows, up to about 20 seconds past the
+       playing position, and stops when Track Info closes; what it has read of the playing tune is kept while Track
+       Info shows another track, for when it comes back to it. The tab reads as far as the length the server renders
+       the tune to; if the tune plays on past it, the last registers stay, dimmed, and the tab says so. While casting,
+       the tab says it follows the playback in this browser, which is paused, and shows no registers as live. On a recent Mac the engine plays a one-chip tune about ten
+       times faster than real time and a 3SID tune about four times, so when the tab opens part-way through a tune,
+       or after a seek far ahead, it shows <em>Catching up with the tune…</em> (the registers shown dimmed) until it
+       gets there — about 6 seconds per minute of tune for one chip, 15 for three. It needs WebAssembly with SIMD, as the browser's per-voice
+       meter does; without it the tab says so and offers slow play alone. With reduced motion or the visualization
+       switches off, the tab still follows the tune, four times a second. The phone page has no Track Info, and no
+       Piano.</p>
+    <p><b>Slow play</b> — the <b>½×</b> and <b>¼×</b> keys on the tab — plays the tune at half or a quarter of its
+       speed, so the notes can be followed. It plays the server's render slower: everything in it slows down together,
+       tempo and pitch alike — an octave lower at ½×, two octaves at ¼× (the lowest notes drop below hearing there).
+       That is the default, and the accurate one: the sound is the tune's own, slowed. The <b>Keep pitch
+       (time-stretched — not the original sound)</b> switch beside the keys has the browser time-stretch the render
+       instead: the notes keep their pitch at ½× and ¼×, but what you hear is the
+       browser's reworking of the sound, not the tune as it sounds. Each browser remembers the switch; it only acts
+       while the tune is slowed, so playback at 1× is never touched.
+       Slow play is for playback in this browser, while Track Info shows the tune's file. It goes back to <b>1×</b>
+       when another tune starts, when Track Info shows another track or closes, when casting starts and when a voice
+       is muted on the Voices tab (a muted mix plays at normal speed). With crossfade on, the last seconds of a slowed
+       tune, where it fades into the next, play at normal speed; when the next track can't start early and the tune
+       fades out on its own instead, the fade lasts as long as the slowed end takes to play. Safari holds the position
+       for up to a second after a change of speed.</p>
+
+    <div class="fig-2">
+      <figure>
+        <div class="frame"><div class="chrome"><i></i><i></i><i></i></div>
+          <img src="img/42-piano-retro.png" alt="The Piano tab in the Retro hi-fi style for Rob Hubbard's Monty on the Run at half speed: the ½× key's lamp lit amber, Playing at ½× speed — an octave lower, the Keep pitch switch off, a keyboard from C0 to B7 with a blue, a pink and a violet marker on the keys the three voices play, and below it, in a display window, each voice's note, frequency, pulse width, waveform bits with the set ones lit and the gate green, attack, decay, sustain and release, and the filter's cutoff, resonance, routing, mode and volume"></div>
+        <figcaption><b>Retro hi-fi</b>, slowed to <b>½×</b>: the keys the three voices play and the chip's registers.</figcaption>
+      </figure>
+      <figure>
+        <div class="frame"><div class="chrome"><i></i><i></i><i></i></div>
+          <img src="img/43-piano-3sid.png" alt="The Piano tab in the Modern style for Earmind, a 3SID tune: the speed keys at 1×, and for chip 1 at $D400 and chip 2 at $DE00 (both 8580, PAL) a keyboard each with the voices' markers and the registers of their three voices; the third chip follows further down"></div>
+        <figcaption>A <b>3SID</b> tune: a keyboard and registers for each chip (two of the three shown).</figcaption>
+      </figure>
+    </div>
 
     <h3>The pattern view — watch the module play</h3>
     <p><strong>Track Info</strong> opens with the <b>ⓘ</b> button on the player bar, <span class="kbd">I</span> or a
@@ -876,8 +1364,8 @@ docker compose -p soniqboom -f deploy/docker-compose.https.yml <span class="k">u
 
     <h3>Multi-song files — the tune picker</h3>
     <p>A single SID, SNDH or SC68 file, an Amiga player-format module, a tracker module with several subsongs,
-       a GoatTracker song, a FamiTracker module, or a console rip (NSF, NSFe, GBS, AY, SAP, HES, KSS)
-       often holds many
+       a GoatTracker song, a FamiTracker module, an XMIDI file of a DOS game (each of its songs that plays
+       a note), or a console rip (NSF, NSFe, GBS, AY, SAP, HES, KSS) often holds many
        separate tunes — a game's whole soundtrack in one file. Open <strong>Track Info</strong> on one and a
        <strong>tune picker</strong> lists every subsong: <b>▶</b> play (on the tune that's playing, pause and resume),
        <b>+</b> queue or <b>☰</b> add any one to a playlist, or <b>Play all</b>, <b>Add all</b>, <b>☰ Playlist</b>
@@ -902,7 +1390,7 @@ docker compose -p soniqboom -f deploy/docker-compose.https.yml <span class="k">u
     <div class="fig-2">
       <figure>
         <div class="frame"><div class="chrome"><i></i><i></i><i></i></div>
-          <img src="img/31-tunepicker.png" alt="Track Info in the Modern style for the HVSC SID Commando: a three-voice SID meter, the 6581 chip badge, and the tune picker of its 19 tunes with their lengths and STIL names, the default tune playing, Play all, Add all, Playlist and shuffle buttons, Jump to, and the STIL commentary below"></div>
+          <img src="img/31-tunepicker.png" alt="Track Info in the Modern style for the HVSC SID Commando in its wider SID layout, with the Info, Scene, Voices and Piano tabs: a three-voice SID meter over the cover, and the tune picker of its 19 tunes with their lengths and STIL names, the default tune playing, Play all, Add all, Playlist and shuffle buttons, Jump to, and the STIL commentary below"></div>
         <figcaption>The <b>tune picker</b> for a 19-tune HVSC SID — names and lengths from Songlengths and STIL.</figcaption>
       </figure>
       <figure>
@@ -946,6 +1434,7 @@ docker compose -p soniqboom -f deploy/docker-compose.https.yml <span class="k">u
     <ul>
       <li>a SID tune — from the HVSC <strong>Songlengths</strong> database;</li>
       <li>a tune of a multi-tune SNDH, NSFe or AY file — from the file itself;</li>
+      <li>a tune of an XMIDI file with several songs — once it is scanned;</li>
       <li>the tune a file plays by default — from its length before any fade-out: for a module, YM, PSF or MIDI
           file once it is scanned, for an Amiga, AHX, SC68 or AdLib tune once it has played or SoniqBoom has
           measured it in the background while it was shown in a list
@@ -964,7 +1453,8 @@ docker compose -p soniqboom -f deploy/docker-compose.https.yml <span class="k">u
        (<em>Report a problem…</em>) and, when a track can't be played, on the message that says so
        (<b>Mark broken</b>, when the file itself failed to play). Reporting needs edit rights; every user sees the
        report — who made it, when, and which renderer and version played the track. Identical copies of a module,
-       chiptune or SID file are marked too, and a file that is removed and comes back unchanged keeps its report;
+       chiptune or SID file are marked too (by an account with a <a href="#library-access">limited library</a>,
+       only the copies it sees), and a file that is removed and comes back unchanged keeps its report;
        a changed file starts without one. A track marked
        broken, and one no engine can decode (<b>corrupt</b> — such as a YM4 file, or a <code>.ym</code> file that isn't a YM register
        dump), is passed by when a list plays through, while a click
@@ -1061,7 +1551,7 @@ docker compose -p soniqboom -f deploy/docker-compose.https.yml <span class="k">u
     </figure>
     <figure>
       <div class="frame"><div class="chrome"><i></i><i></i><i></i></div>
-        <img src="img/11b-equalizer-retro.png" alt="The equalizer in the Retro hi-fi style: a slider per band in its slot with an LED level column beside it, a cyan display strip with the curve over the spectrum, preset keys with the Rock key's lamp lit, and the Display key"></div>
+        <img src="img/11b-equalizer-retro.png" alt="The equalizer in the Retro hi-fi style: a slider per band in its slot with an LED level column beside it, a cyan display strip with the curve over the spectrum, preset keys with the Flat key's lamp lit, and the Display key"></div>
       <figcaption>The <b>Retro hi-fi</b> style — sliders set the bands, the LEDs beside them follow the music.</figcaption>
     </figure>
     <div class="fig-2">
@@ -1084,7 +1574,7 @@ docker compose -p soniqboom -f deploy/docker-compose.https.yml <span class="k">u
       </figure>
       <figure>
         <div class="frame"><div class="chrome"><i></i><i></i><i></i></div>
-          <img src="img/29b-nowplaying-retro.png" alt="Now playing in the Retro hi-fi style: a record on a turntable with its tonearm, the cover (here a placeholder) as its label, under a display with PLAY, the title and the artist"></div>
+          <img src="img/29b-nowplaying-retro.png" alt="Now playing in the Retro hi-fi style: a record on a turntable with its tonearm, the cover (here the one SoniqBoom draws for a module without cover art) as its label, under a display with PLAY, the title and the artist"></div>
         <figcaption><b>Retro hi-fi</b>: the cover as a record's label on a turntable.</figcaption>
       </figure>
     </div>
@@ -1101,7 +1591,11 @@ docker compose -p soniqboom -f deploy/docker-compose.https.yml <span class="k">u
        Amiga, chip, AdLib, PSF or SNDH tune of known length it fills in from the left while the tune renders; other
        rendered tunes show it once they have rendered. Your keyboard's media keys, the lock screen and your system's media controls show the playing
        track and play, pause and skip, and while SoniqBoom is on screen the display stays awake as music plays.
-       In the <b>Retro hi-fi</b> <a href="#ui-style">style</a> the player bar looks like a cassette deck: the title
+       In the <b>Retro hi-fi</b> <a href="#ui-style">style</a> the player bar looks like a cassette deck: the
+       cover in its corner is printed on the music's medium, as on the phone's <a href="#mobile-medium">Now&nbsp;Playing</a> —
+       a cassette for everyday music, radio and while nothing is loaded; a 5¼-inch or 3½-inch floppy, a 3-inch disk,
+       a game cartridge or a CD for retro music — and while it plays the reels, the disk or the CD turn and a cartridge's label glints (all
+       stand still when your system asks for reduced motion, and while the sound waits — a track buffering, a station tuning); click it, or press Enter on it, for Track&nbsp;Info. The title
        and artist glow on a display window — for a tracker, SID or chip tune with an LED column per channel under
        them (beside them in a narrow window) — the times sit in small display windows, the waveform is an amber strip
        with a lit playhead, the transport and toolbar buttons are hardware keys (a lamp lights on a key that is
@@ -1109,12 +1603,19 @@ docker compose -p soniqboom -f deploy/docker-compose.https.yml <span class="k">u
        now-playing and cast (<span class="badge beta">Beta</span>) buttons move into the toolbar's <b>⋯</b> menu, between 601 and 900&nbsp;px the
        lyrics and playlists buttons too, and between 601 and 720&nbsp;px the equalizer button.</p>
 
+    <figure>
+      <div class="frame"><div class="chrome"><i></i><i></i><i></i></div>
+        <img src="img/48-retro-bar-media.png" alt="Six corners of the Retro hi-fi player bar, each with the title display beside it: a C64 SID on a 5¼-inch floppy, a ProTracker module on an Amiga 3½-inch floppy, a ZX Spectrum Pro Tracker 3 tune on a 3-inch disk, an NES tune on a game cartridge, a PlayStation tune on a CD and an MP3 on a cassette"></div>
+      <figcaption><b>Retro hi-fi</b>: the cover on the music's medium in the player bar's corner — floppies, a 3-inch disk, a cartridge, a CD and a cassette.</figcaption>
+    </figure>
+
     <h3>Time-synced lyrics</h3>
     <p>Lyrics come from the file's own tags or, when it has none, from LRCLib or lyrics.ovh — the one that has been
        answering faster is asked first, the other only when it finds nothing; synced lyrics scroll line-by-line with playback. SID, tracker, chiptune, Amiga, Atari&nbsp;ST, PSF and
-       AdLib tunes show only lyrics stored in the file — MIDI files are looked up online too. Open them with the
+       AdLib tunes show only lyrics stored in the file — Standard MIDI files (karaoke) are looked up online too, game
+       MIDI songs (XMI, DMX MUS, HMI …) are not. Open them with the
        <b>Lyrics</b> button in the player toolbar (a side panel — drag its edge to resize it, or focus the edge and press <span class="kbd">←</span> / <span class="kbd">→</span>) or the <em>Lyrics</em>
-       tab of Track Info. With <em>Save fetched lyrics to files</em> (gear → Metadata → Lyrics,
+       tab of Track Info, which regular songs and Standard MIDI files have. With <em>Save fetched lyrics to files</em> (gear → Metadata → Lyrics,
        off by default) lyrics opened in SoniqBoom's own player by an edit or admin account are written into a
        local file that has none; a lookup from a Subsonic app or a read-only account never writes
        to a file.</p>
@@ -1141,8 +1642,8 @@ docker compose -p soniqboom -f deploy/docker-compose.https.yml <span class="k">u
        portrait, with a link to the full article — whenever the artist has one. The artist is matched
        through MusicBrainz using the album and track you're viewing, and the bio comes from the matched
        artist's Wikipedia page: "Ghost" on an Impera track is the Swedish band, not the apparition.
-       A retro track — SID, tracker, Amiga, Atari&nbsp;ST or PSF-family — shows a <b>Scene</b> tab in place of
-       Lyrics: the composer's <a href="https://demozoo.org/" target="_blank" rel="noopener">Demozoo</a>
+       A retro track — SID, tracker, chiptune (NES, Game Boy, SNES, Mega Drive …), AdLib, Amiga, Atari&nbsp;ST or
+       PSF-family — shows a <b>Scene</b> tab in place of Lyrics (a game MIDI song has neither): the composer's <a href="https://demozoo.org/" target="_blank" rel="noopener">Demozoo</a>
        profile (real name, groups, aliases and links), the release the tune comes from and more by the same
        composer, plus the tune's Modland location and format — read from the Demozoo index
        (<strong>gear → Metadata → Scene groups (Demozoo)</strong>). Its <em>About the artist</em> card then shows the notes and location of the
@@ -1375,11 +1876,11 @@ docker compose -p soniqboom -f deploy/docker-compose.https.yml <span class="k">u
         <tr><td><strong>GoatTracker</strong> (C64)</td><td>GoatTracker 1.x and 2.x songs (SNG)</td><td><code>gt2reloc</code> (GoatTracker's packer) converts the song to a SID tune, sidplayfp plays it (an Amiga <code>.sng</code> — ZoundMonitor, Richard Joseph — is told apart by its content: uade123)</td></tr>
         <tr><td><strong>C64 Sidplayer</strong></td><td>Sidplayer songs (MUS), with the STR of a stereo song</td><td>sidplayfp (an Amiga UFO <code>.mus</code> is told apart by its content: uade123)</td></tr>
         <tr><td><strong>MIDI</strong></td><td>MID, MIDI, KAR, RMI</td><td>FluidSynth + SoundFonts, or <code>midirender</code> on OPL3 FM, OPN2 FM or a Roland MT-32 (gear → Renderers → MIDI synths)</td></tr>
-        <tr><td><strong>Game MIDI</strong> (DOS)</td><td>XMIDI (XMI), DMX MUS (Doom), HMI, HMP, GMF, KLM</td><td><code>midirender</code>: OPL3 FM with the sound library's instrument bank (libADLMIDI, Nuked OPL3), OPN2 FM (libOPNMIDI) or MT-32 (libmt32emu, with your own ROMs)</td></tr>
+        <tr><td><strong>Game MIDI</strong> (DOS)</td><td>XMIDI (XMI), DMX MUS (Doom), HMI, HMP, GMF (also under Simon the Sorcerer's own <code>.mus</code> name), KLM</td><td><code>midirender</code>: OPL3 FM with the sound library's instrument bank (libADLMIDI, Nuked OPL3), OPN2 FM (libOPNMIDI) or MT-32 (libmt32emu, with your own ROMs)</td></tr>
         <tr><td><strong>Tracker / module</strong></td><td>MOD, S3M, XM, IT, MTM, MED, OCT, 669, DBM, ULT, STM, FAR, GDM, IMF, OKT, SFX, WOW, AMF, DSM, FTM (Face The Music), PTM (PolyTracker, ProTracker IFF), DSYM, DTM, DMF, MDL, PSM, J2B, MO3, OXM, MPTM, RTM, STX, XMF, UMX; OctaMED and ChipTracker under their other names (MD0–MD3, MMD3, OMED, OCSS, CHP, CHIP)</td><td>libopenmpt (MED 2–4 modules: zxtune123; early DSIK <code>.dsm</code> modules, the <code>DSM\x10</code> variant: milkyrender (MilkyPlay))</td></tr>
         <tr><td><strong>libxmp modules</strong></td><td>Archimedes Tracker (MUSX), Coconizer (COCO), FlexTrax (FLX), Funktracker (FNK), Liquid Tracker (LIQ), Megatracker (MGT); the Titanics Player, STIM, The Dark Demon and Eureka packers; 15 packers SoniqBoom converts to ProTracker (Ben Replay, Binary Packer, Devils Replay, GnoiPacker, GPMO, GnuPlayer, HCD Protector, Newtron, Perfect Song, PMD3, NoiseTracker Compressed, The Player 2.2A / 3.0A)</td><td><code>xmprender</code> (libxmp)</td></tr>
         <tr><td><strong>Amiga</strong> (Hively / AHX)</td><td>AHX, HivelyTracker (HVL)</td><td>AHX: uade123, stopping where the song ends · HVL: the bundled HivelyTracker engine, which also measures AHX song ends (outside Docker it is built on first play and needs a C compiler)</td></tr>
-        <tr><td><strong>Amiga exotica</strong> (UADE)</td><td>~175 custom players — TFMX (also a <code>.tfx</code> song with its <code>.sam</code>), Future Composer, Jochen Hippel, SidMon, SoundMon, SoundFactory, David Whittaker, Delta Music, Musicline Editor, plus ~110 ProWizard-packed formats, also under the names NostalgicPlayer's collection gives some of them (CH1–CH3, SD1, SD2, MP, WNP, STP, FUZZAC, KSM …)</td><td>uade123 (a Musicline Editor tune uade renders only as silence, or can't render: mlrender)</td></tr>
+        <tr><td><strong>Amiga exotica</strong> (UADE)</td><td>~175 custom players — TFMX (also a <code>.tfx</code> song with its <code>.sam</code>), Future Composer, Jochen Hippel, SidMon, SoundMon, SoundFactory, David Whittaker, Delta Music, Musicline Editor, plus ~110 ProWizard-packed formats, also under the names NostalgicPlayer's collection gives some of them (CH1–CH3, SD1, SD2, MP, WNP, STP, FUZZAC, KSM …)</td><td>uade123 (a Musicline Editor tune uade renders only as silence, or can't render: mlrender; a SoundMon 1.0 module, which uade refuses: <code>soundmonrender</code>, NostalgicPlayer's SoundMon player ported to C)</td></tr>
         <tr><td><strong>Atari ST</strong></td><td>SNDH, YM, SC68</td><td>psgplay / bundled StSound engine (outside Docker it is built on first play and needs a C++ compiler) / sc68</td></tr>
         <tr><td><strong>Console rips</strong> (PSF family)</td><td>PSF, PSF2, USF, GSF, 2SF, SSF, DSF (Dreamcast), NCSF and their mini variants (MiniPSF, MiniUSF …)</td><td>zxtune123 (Dreamcast and Naomi DSF: <code>dsfrender</code> when it is installed — a rip it refuses or renders no sound from plays through zxtune123; a <code>.psf</code> without a PSF header is Amiga SoundFactory: uade123)</td></tr>
         <tr><td><strong>Console chiptune</strong></td><td>NSF, NSFe, SPC, GBS, VGM, VGZ, AY, KSS, SAP, GYM (packed GYMX too), HES</td><td>libgme (VGM/VGZ using a chip other than the Sega PSG and YM2612 — YM2413, YM2151, NES APU, AY-3-8910 …: zxtune123; KSS — MSX and Sega Master System / Game Gear music, with the MSX-MUSIC, MSX-AUDIO and SCC sound chips: kssrender, or libgme where kssrender isn't installed)</td></tr>
@@ -1454,6 +1955,13 @@ docker compose -p soniqboom -f deploy/docker-compose.https.yml <span class="k">u
       <li>Some AirPlay devices show a <b>PIN</b> the first time you connect — type it into the pairing dialog to authorise SoniqBoom. The pairing is remembered, so the PIN isn't asked for again.</li>
       <li>Open <b>Audio quality</b> in the picker to choose: <b>Auto</b> (the file as it is when the device plays it, otherwise lossless when the device supports it, otherwise MP3 320) or <b>MP3 320</b> (smallest bandwidth, widest compatibility). The picker also lists <b>Original</b> and <b>FLAC</b>; these choose the format the same way as Auto. The picker on the phone page offers Auto and MP3 320.</li>
     </ol>
+    <p>The device fetches the audio through a link that works only for that device. A link stays valid for twice the
+      track's length plus 30 minutes (an hour is assumed when the length isn't known) — in a Chromecast queue counted from
+      when that track's turn comes — so pausing, resuming and seeking keep working. No link lives longer than
+      <b>Longest cast link</b> in <a href="#settings">gear → <b>System → Cast</b></a> (admins; 1 to 168 hours, 24 by
+      default, stored as <code>"cast_link_max_hours"</code> in <code>SoniqBoom.conf</code>); a change applies to links made
+      from then on, without a restart. A track that needs a longer link gets that limit, and once it ends a seek or resume
+      on the device fails. The play links of the DLNA Media Server (below) last exactly this long.</p>
     <figure>
       <div class="frame"><div class="chrome"><i></i><i></i><i></i></div>
         <img src="img/06-cast.png" alt="The cast picker overlay, headed 'Cast to device (Beta)', listing discovered Chromecast, AirPlay and DLNA devices"></div>
@@ -1469,7 +1977,11 @@ docker compose -p soniqboom -f deploy/docker-compose.https.yml <span class="k">u
       search it, and play any track without signing in. SID, MIDI, tracker modules, AdLib, Atari&nbsp;ST, PSF,
       console chiptunes and the Amiga formats are offered as FLAC and as MP3 (in that order) and start at once; the first time a tune plays in FLAC or in MP3, the player can't skip
       ahead within it. Controllers find it through SSDP on UDP
-      port&nbsp;1900, so a firewall on the server must let that port through.</div>
+      port&nbsp;1900, so a firewall on the server must let that port through. Its browse, cover and play addresses
+      answer only requests from a local-network address (private, loopback or link-local) that carry no proxy
+      forwarding header (such as <code>X-Forwarded-For</code>, <code>Forwarded</code> or <code>X-Real-IP</code>); its play links
+      stay valid for <b>Longest cast link</b> (24 hours unless an admin changes it). Links a controller got from an
+      earlier browse keep the life they were made with; browsing again gets fresh ones.</div>
   </section>
 
   <!-- ── MULTI-ROOM ───────────────────────────────────────────────── -->
@@ -1534,7 +2046,8 @@ docker compose -p soniqboom -f deploy/docker-compose.https.yml <span class="k">u
   <section id="apps">
     <h2 class="sec"><span class="num">12</span>Listen anywhere</h2>
     <div class="grid cols-3">
-      <div class="card"><span class="ico">📲</span><h4>Subsonic apps</h4><p>SoniqBoom speaks the OpenSubsonic API. Point Amperfy, Symfonium, DSub or Feishin at your server's address and sign in with your SoniqBoom username and password — apps that sign in with a token work with it too — or with a Subsonic app password or an OpenSubsonic API key from <a href="#settings">Settings</a>. Subsonic apps that run in a web browser, such as Airsonic-refix or Feishin's web version, can connect from another address with the same server URL and sign-in.</p></div>
+      <div class="card"><span class="ico">📲</span><h4>Subsonic apps</h4><p>SoniqBoom speaks the OpenSubsonic API. Point Amperfy, Symfonium, DSub or Feishin at your server's address and sign in with your SoniqBoom username and password — apps that sign in with a token work with it too — or with a Subsonic app password or an OpenSubsonic API key from <a href="#settings">Settings</a>. Subsonic apps that run in a web browser, such as Airsonic-refix or Feishin's web version, can connect from another address with the same server URL and sign-in. With <a href="#share-links">Public share links</a> on, apps that can share songs (Subsonic <code>createShare</code>, <code>getShares</code>, <code>updateShare</code>, <code>deleteShare</code>) make the same links as <b>Share…</b> — a link made by an app expires within 30 days (an app asking for a later
+      date or none gets 30 days, and the answer shows it).</p></div>
       <div class="card"><span class="ico">🔁</span><h4>Multi-room</h4><p>Play the same track in lockstep across your devices — see <a href="#multiroom">Multi-room sync</a>.</p></div>
       <div class="card"><span class="ico">⬇️</span><h4>Installable PWA</h4><p>Add SoniqBoom to your home screen or dock for a full-screen, app-like experience.</p></div>
     </div>
@@ -1546,8 +2059,10 @@ docker compose -p soniqboom -f deploy/docker-compose.https.yml <span class="k">u
        gear. <em>Library</em> browses All, <a href="#mobile-folders">Folders</a>, Artists, Album Artists, Albums, Genres, Years and Playlists;
        <em>Radio</em> has ★&nbsp;Favorites, Scene and Browse; <em>Search</em> looks in the field you
        pick and narrows by filters (see below), shows how many tracks match and loads more of them as you scroll. Tap a track to play it, swipe it left to add it to the
-       queue (in the queue and in a playlist, to remove it), and long-press it for <b>▶ Play Now</b>,
-       <b>+ Add to Queue</b>, <b>♫ Add to Playlist…</b> and, with edit rights, <b>⚠︎ Report a problem…</b>.
+       queue (in the queue and in a playlist, to remove it), and long-press it for <b>▶ Play now</b> (it plays
+       right after the current track; the rest of the queue stays), <b>↪ Play next</b>, <b>+ Add to end of queue</b>,
+       <b>♫ Add to Playlist…</b> and, with edit rights, <b>⚠︎ Report a problem…</b>. A track swiped out of the queue,
+       the queue's <b>Clear</b>, <b>Play next</b> and <b>Add to end of queue</b> each show a message with <b>Undo</b> for a few seconds.
        Long-press a playlist to <b>✎ Rename</b> or <b>🗑 Delete</b> it. Tune in <a href="#radio">internet radio</a>
        streamed straight to your phone, and <strong>sign in right on the phone</strong>. On an iPad or another large
        display (both sides at least 428&nbsp;px — also the largest phones held upright), the top bar's
@@ -1622,7 +2137,22 @@ docker compose -p soniqboom -f deploy/docker-compose.https.yml <span class="k">u
        meter display get its room — and a <b>Cast</b> (<span class="badge beta">Beta</span>) key joins Shuffle and Repeat (its lamp lights while you cast);
        the mini-player is back as soon as you press another tab key. Where the page is at least 428&nbsp;px wide and
        428&nbsp;px tall — the largest phones and an iPad — the mini-player stays, with its own Cast key.</p>
-    <p id="mobile-meters">Under the cassette, Now&nbsp;Playing has a <strong>meter display</strong>. <b>Meter</b> shows one LED
+    <p id="mobile-medium">Now&nbsp;Playing shows the music on a cassette, with the cover as its label. Retro music
+       comes on its machine's own medium instead: a <b>5¼-inch floppy</b> for the Commodore&nbsp;64, the Atari 8-bit
+       computers and DOS-era PC music; a <b>3-inch compact disk</b> for ZX&nbsp;Spectrum and Amstrad&nbsp;CPC tunes; a
+       <b>3½-inch floppy</b> for the Amiga, the Atari&nbsp;ST and PC tracker modules; a <b>game cartridge</b>, shaped
+       by console family, for cartridge consoles and handhelds; and a <b>CD</b> for PlayStation, PlayStation&nbsp;2, Saturn
+       and Dreamcast music. The cover sits on its label (a handwritten title when there is none);
+       while it plays the disk turns, the drive's head steps across the window as the tune goes on, a shutter opens,
+       a strip fills along the cartridge's label, or the CD turns (slower as it plays on) while the pickup's sled
+       moves outward, and the counter counts tracks or banks. A station stays on the
+       cassette.</p>
+    <figure>
+      <div class="frame"><div class="chrome"><i></i><i></i><i></i></div>
+        <img src="img/39-mobile-nowplaying-media.png" alt="Four Now Playing decks from the phone page: a Commodore 64 tune on a 5¼-inch floppy, a ZX Spectrum tune on a 3-inch compact disk, an NES tune on a game cartridge with a strip along its label, and a PlayStation tune on a CD in an open tray with the optical pickup beside it"></div>
+      <figcaption>Retro music on its own medium: floppy, 3-inch disk, cartridge and CD.</figcaption>
+    </figure>
+    <p id="mobile-meters">Under the cassette (or disk or cartridge), Now&nbsp;Playing has a <strong>meter display</strong>. <b>Meter</b> shows one LED
        column per voice for a tracker module, SID, chiptune, Amiga, Atari or PSF tune, numbered by voice, with a
        peak segment held above each column (until the tune's per-voice levels are ready it shows a spectrum and
        says so), and two needle meters, left and right, for any other audio (MP3, FLAC, …). <b>Spectrum</b> shows a
@@ -1665,8 +2195,8 @@ docker compose -p soniqboom -f deploy/docker-compose.https.yml <span class="k">u
       </figure>
       <figure style="margin:0">
         <div class="frame"><div class="chrome"><i></i><i></i><i></i></div>
-          <img src="img/36-mobile-nowplaying-retro.png" alt="The phone page's Now Playing: a portable cassette player with the reels in the cassette's window, the meter display with one LED column per voice of a tracker module under the METER, SPECTRUM and SCOPE legends, a display with PLAY, the format and the title, time windows beside the waveform in the position slider, Previous, Play and Next keys, and Shuffle, Repeat and Cast keys with lamps above the tab keys"></div>
-        <figcaption>Now&nbsp;Playing — a portable cassette player with the meter display.</figcaption>
+          <img src="img/36-mobile-nowplaying-retro.png" alt="The phone page's Now Playing: a tracker module on a 3½-inch floppy in the drive's window, its title on the label, the meter display with one LED column per voice of a tracker module under the METER, SPECTRUM and SCOPE legends, a display with PLAY, the format and the title, time windows beside the waveform in the position slider, Previous, Play and Next keys, and Shuffle, Repeat and Cast keys with lamps above the tab keys"></div>
+        <figcaption>Now&nbsp;Playing — a tracker module on its 3½-inch floppy, with the meter display.</figcaption>
       </figure>
     </div>
     <figure>
@@ -1677,12 +2207,12 @@ docker compose -p soniqboom -f deploy/docker-compose.https.yml <span class="k">u
     <div class="fig-2 fig-lp" style="margin:28px auto">
       <figure style="margin:0">
         <div class="frame"><div class="chrome"><i></i><i></i><i></i></div>
-          <img src="img/37-ipad-nowplaying-meters.png" alt="Now Playing on an iPad held sideways: the cassette player, the title display, the waveform position slider and the keys on the left, and the meter display on the right with a tall LED column per voice of a 10-channel Impulse Tracker module, peak segments held above them"></div>
+          <img src="img/37-ipad-nowplaying-meters.png" alt="Now Playing on an iPad held sideways: the 3½-inch floppy in the drive's window, the title display, the waveform position slider and the keys on the left, and the meter display on the right with a tall LED column per voice of a 10-channel Impulse Tracker module, peak segments held above them"></div>
         <figcaption>Now&nbsp;Playing on an iPad held sideways — an LED column per voice of a tracker module.</figcaption>
       </figure>
       <figure style="margin:0">
         <div class="frame"><div class="chrome"><i></i><i></i><i></i></div>
-          <img src="img/38-ipad-nowplaying-spectrum.png" alt="Now Playing on an iPad held upright: the cassette player, under it the spectrum analyser with a bar per octave band and peak marks, the title display, the waveform position slider and the keys"></div>
+          <img src="img/38-ipad-nowplaying-spectrum.png" alt="Now Playing on an iPad held upright: the 3½-inch floppy in the drive's window, under it the spectrum analyser with a bar per octave band and peak marks, the title display, the waveform position slider and the keys"></div>
         <figcaption>Held upright, with the spectrum analyser.</figcaption>
       </figure>
     </div>
@@ -1691,6 +2221,134 @@ docker compose -p soniqboom -f deploy/docker-compose.https.yml <span class="k">u
         <img src="img/14-mobile.png" alt="The SoniqBoom desktop UI in a narrow phone-width browser, showing the track list and the player transport"></div>
       <figcaption>The <b>desktop UI at phone width</b> — what a phone shows when opened with <code>/?ui=desktop</code>.</figcaption>
     </figure>
+    <h3 id="share-links">Share links and the embeddable player</h3>
+    <p>Send someone a tune — a SID, a module, any track — that they can play in a browser with nothing to install and
+       no account. An admin turns it on first: gear → <b>System → Services → Public share links</b> (off by default;
+       it applies at once, no restart). Then admin and edit accounts make links; read-only accounts can't.</p>
+    <ul>
+      <li><b>Make a link.</b> Right-click a track (or several) and choose <b>Share…</b>, press <b>Share…</b> at the top of
+        Track Info, or choose <b>Share a link…</b> in a playlist's ⋯ menu. Pick how long the link works (1 day, 7 days,
+        <b>30 days</b>, 90 days, 1 year or never), add a note if you like, and choose whether the page offers a
+        <b>Download</b> button for the original file (not for a single tune of a multi-tune file) and whether it shows
+        your name (both off unless you tick them). <b>Download off only hides the Download button:</b> for MP3, FLAC,
+        Ogg, Opus, WAV and AAC (and ALAC in Safari) the listener's browser receives the original file to play it — its
+        tags and embedded cover included; SID, modules and the other rendered formats send rendered audio, not the
+        file.
+        <b>Create link</b> shows the link with <b>Copy link</b>, <b>Copy embed code</b> and <b>Open</b>. On the phone,
+        long-press a track and choose <b>Share…</b>: the link (30 days) goes to the system share sheet, or to the
+        clipboard where there is none.</li>
+      <li><b>What a link shares.</b> One track, one tune of a multi-tune file (a row or Track Info that shows one tune — the
+        tune playing, for example), several tracks, or a playlist's tracks as they are when you make the link — tracks added to the
+        playlist later are not part of it. A multi-tune file shared whole lists all its tunes.</li>
+      <li><b>The page.</b> <code>/s/…</code> is a small Retro hi-fi player: the music's medium — a cassette, a floppy, a
+        3-inch disk, a cartridge or a CD — with the cover printed on it, play / pause, seeking, previous and next, the track
+        or tune list and the length. Chat apps show the title, artist and cover when the link is pasted.</li>
+      <li><b>Embed it.</b> <b>Copy embed code</b> gives an <code>&lt;iframe&gt;</code> for any web page — the same player,
+        compact, at <code>/s/…/embed</code>. Only the embed may be shown inside another site's page.</li>
+      <li><b>What a visitor gets.</b> The shared tracks only: their title, artist, album, composer, year, length, format
+        and cover — never a file path, another track or your account name (unless you chose to show it). Tunes that
+        need rendering are rendered as for you; tunes of an online collection download on play, as always.</li>
+      <li><b>Manage links.</b> gear → <b>System → My Account → Share links</b> (gear → <b>Preferences</b> for accounts
+        without admin rights) lists your links with their visits and expiry, <b>Copy link</b> and <b>Revoke</b>. Admins
+        see every account's links under <b>Users → Share links</b>. Both lists work while sharing is off too, so a link
+        can be revoked without turning sharing on. A revoked link stops at once — also for someone in the middle of a
+        track — and an expired one says so. Turning <b>Public share links</b> off pauses every link until it is on again.</li>
+      <li><b>Links follow the account.</b> A link made in the browser lasts until it expires, you revoke it, or
+        your password changes — signing out doesn't end it. A link a Subsonic app made with an API key or the
+        Subsonic app password ends when that key is revoked or that app password is removed or replaced; an app
+        changes only links apps made (a link made in the web player is changed there). Like API keys, links follow
+        the password: when you change your own password
+        in the web player, the links made in that same browser session stay and every other link of yours ends (those
+        made in other sessions or by Subsonic apps); an admin's reset of your password, a change from a Subsonic app and
+        <code>soniqboom-setadm -passwd</code> end all of them. Making an account read-only ends its links for good —
+        making it edit or admin again brings none back. Disabling an account only pauses its links (shown as
+        <em>paused (account disabled)</em> in the lists); enabling it brings them back. Removing an account removes
+        its links.</li>
+      <li><b>Limits.</b> Each visitor's address may open a few streams at once and a few hundred requests a minute; a link
+        that goes viral is answered within those limits — and within limits for all visitors together, an IPv6
+        network counted as one, and a visitor who stops reading or reads very slowly is cut off. A visitor's renders
+        run at the lowest priority, after your own background work (the next track, lookahead, durations, meters):
+        your play never waits for a slot behind a visitor's render, and when you play a tune a visitor's render of it
+        is queued for, that render goes ahead at once at your priority. A reverse proxy installed on the same machine as
+        SoniqBoom passes the visitors' addresses on; one in front of the Docker image (it connects from the Docker
+        bridge's gateway, such as <code>172.17.0.1</code>) or on another machine needs exactly its address in the
+        <code>FORWARDED_ALLOW_IPS</code> environment variable — never <code>*</code> — or every visitor counts as the
+        proxy (see DEPLOY.md; the HTTPS compose file sets it for its Caddy). On Docker Desktop, colima, rootless
+        Docker, and for IPv6 visitors through Docker's port forwarding, the proxy container only sees Docker's
+        gateway: all visitors then share one budget, for the sign-in lockout too — DEPLOY.md shows how to keep their
+        own addresses (a proxy on the host).</li>
+      <li><b>The address in the link.</b> A link starts with the address you reached SoniqBoom by when you made it (the
+        <code>Host</code> your browser or app sent; a reverse proxy's <code>X-Forwarded-Host</code> is not used). If
+        visitors reach your server under another name (a public domain in front of a home server, say), or your proxy
+        changes the <code>Host</code> header, set <code>"share_base_url": "https://music.example.com"</code> in
+        <code>SoniqBoom.conf</code>; Subsonic apps get links with that address too.</li>
+    </ul>
+
+    <div class="fig-2">
+      <figure>
+        <div class="frame"><div class="chrome"><i></i><i></i><i></i></div>
+          <img src="img/44-share-dialog.png" alt="The Share dialog for Commando: Link works for 30 days, a note reading All 19 tunes of Commando, the Allow download of the original file and Show my name on the page boxes unticked with the note on what Download off means, and Cancel and Create link"></div>
+        <figcaption>The <b>Share…</b> dialog.</figcaption>
+      </figure>
+      <figure>
+        <div class="frame"><div class="chrome"><i></i><i></i><i></i></div>
+          <img src="img/45-share-link.png" alt="The same dialog after Create link: the link, Copy link, Copy embed code and Open, the date the link works until, and Done"></div>
+        <figcaption>The link, ready to copy or embed.</figcaption>
+      </figure>
+    </div>
+    <div class="fig-2">
+      <figure>
+        <div class="frame"><div class="chrome"><i></i><i></i><i></i></div>
+          <img src="img/46-share-page.png" alt="A share link's page in a browser: a small Retro hi-fi player with Commando on a 5¼-inch floppy with its cover on the label, the title, Rob Hubbard and the year on a display, the format, a seek bar, previous, pause and next keys, and the file's tunes with their lengths, the playing one's lamp lit"></div>
+        <figcaption>The <b>page</b> a link opens — no account, nothing to install.</figcaption>
+      </figure>
+      <figure>
+        <div class="frame"><div class="chrome"><i></i><i></i><i></i></div>
+          <img src="img/47-share-embed.png" alt="The embed in another site's page: a blog post with the compact player — the floppy, the display with the title and artist, the seek bar and keys — and the tune list, inside an iframe"></div>
+        <figcaption>The <b>embed</b> in another site's page.</figcaption>
+      </figure>
+    </div>
+
+    <h3 id="channels">Channels — a playlist as internet radio</h3>
+    <p>A channel plays a playlist or a smart playlist round the clock as one internet-radio stream with its own URL,
+       for VLC and the network players and receivers that play internet-radio URLs — no account needed to listen.
+       An admin turns channels on first: gear → <b>System → Services → Channels</b> (off by default; it applies at
+       once, no restart, and turning it off stops every channel). Then admin and edit accounts make channels;
+       read-only accounts can't.</p>
+    <ul>
+      <li><b>Make a channel.</b> Open a playlist or a smart playlist, choose <b>Make a channel…</b> in its ⋯ menu, give
+        it a name and pick the format: <b>MP3</b> (128, <b>192</b>, 256 or 320 kbit/s) plays on nearly everything;
+        <b>AAC</b> (96 to 256 kbit/s, <b>160</b> first) sounds better at the same rate. <b>Create channel</b> shows the
+        stream URL with <b>Copy URL</b>, and the <b>M3U file</b> and <b>PLS file</b> for players that take a playlist
+        file. Add the URL as an internet-radio station on the device, or open it in VLC. Some receivers play only plain
+        <code>http://</code> addresses.</li>
+      <li><b>What plays.</b> The tracks play shuffled, each once, until all have played; then a new shuffle starts,
+        never with the track that just ended. A smart playlist follows its search: tracks the library gains or loses
+        join or leave the channel at the next track chosen after the change (its search runs again at most every ten
+        minutes, or half a minute after the library changed). Retro formats are rendered as for the web player, at the same level
+        (a multi-tune file plays its default tune, or the tune a playlist entry names). A player that asks for track titles shows
+        <code>Artist - Title</code>, changing as each track starts.</li>
+      <li><b>When it runs.</b> A channel plays while someone listens: the first listener starts it, everyone hears the
+        same stream from the track playing now (one encoder on the server however many listen), and about ten seconds
+        after the last one leaves it rests. The next listener hears the next track of the shuffle — a channel doesn't
+        play on to itself while nobody listens (after a server restart, a new shuffle starts). A server plays at most 4 channels at once, 2 of them from one
+        account (admins' included), and takes 16 listeners per channel (3 from one address); a further one is asked to try
+        again later.</li>
+      <li><b>Your channels.</b> gear → <b>System → My Account</b> (gear → <b>Preferences</b> for non-admin accounts)
+        lists them with what is on air and how many listen. <b>Copy URL</b>, <b>M3U file</b> and <b>PLS file</b> give the URL
+        again; <b>New URL</b> replaces it and <b>Revoke URL</b> ends it — either way the old URL stops at once, listeners
+        included; <b>Delete</b> removes the channel (the playlist stays). The button asks again (<b>Confirm …</b>) before it ends a URL or a channel. Admins see every
+        account's channels under gear → <b>Users</b> and can revoke or delete them. A Subsonic app lists your channels
+        among its internet radio stations.</li>
+      <li><b>It follows the account.</b> A channel plays only what its account may play (tracks hidden from the account
+        never play). A password change ends its URL — your own change in the web player keeps the URLs made in that
+        session; disabling the account pauses its channels; making it read-only ends their URLs; deleting it deletes
+        them.</li>
+      <li><b>The address.</b> Channel URLs start with the address you opened SoniqBoom at, or with
+        <code>share_base_url</code> in <code>SoniqBoom.conf</code> when it is set, as share links do. A device on your
+        network needs an address it can reach — not <code>localhost</code>.</li>
+    </ul>
+
     <h3>Take it offline</h3>
     <p>In the desktop player, press the <b>⤓ download button</b> in the player toolbar to keep the current track in
        this browser — it then plays from that copy, also while the connection to the server is lost, as long as
@@ -1707,7 +2365,7 @@ docker compose -p soniqboom -f deploy/docker-compose.https.yml <span class="k">u
     </figure>
     <figure>
       <div class="frame"><div class="chrome"><i></i><i></i><i></i></div>
-        <img src="img/21b-transport-retro.png" alt="The player bar in the Retro hi-fi style playing an MP3: the title and artist on a display, twin L and R needle meters either side of the metal transport keys, time counters beside an amber waveform, the toolbar as metal keys with lamps and a VOL fader"></div>
+        <img src="img/21b-transport-retro.png" alt="The player bar in the Retro hi-fi style playing an MP3: a cassette in the corner, the title and artist on a display, twin L and R needle meters either side of the metal transport keys, time counters beside an amber waveform, the toolbar as metal keys with lamps and a VOL fader"></div>
       <figcaption><b>Retro hi-fi</b>: an MP3 playing, with L and R needle meters beside the transport keys (a tracker or chip tune shows an LED column per channel in the title display instead).</figcaption>
     </figure>
 
@@ -1770,8 +2428,8 @@ docker compose -p soniqboom -f deploy/docker-compose.https.yml <span class="k">u
     <h3 id="online-collections">Online collections</h3>
     <p>The admin panel's <strong>Collections</strong> tab adds public music archives to your library without
        copying them: each one is listed from the archive's own index (scene.org from its folders), as a folder of its
-       own in the folder tree, browsable and searchable at once, and a tune is downloaded only when you play it (or
-       open its Track Info). A new install switches them all on: <code>install.sh</code> asks first (press Enter
+       own in the folder tree, browsable and searchable at once, and a tune is downloaded only when you play it, open
+       its Track Info or save it (Save audio, stems, a Logic Pro project). A new install switches them all on: <code>install.sh</code> asks first (press Enter
        for yes), and a first start that wasn't asked — a new Docker deployment, the menu-bar app — does it unless
        <code>SONIQBOOM_COLLECTIONS</code> says otherwise. Updating an existing install, <code>install.sh</code>
        asks once too (from its terminal), only about what isn't there yet. A collection that is already on, or that
@@ -2019,9 +2677,12 @@ soniqboom collections list             # what there is, and what is still waitin
        one). The Library tab's <strong>Auto-Refresh (Remote Shares)</strong> section lists each
        share with when it was last checked and when it will be checked next; its <strong>Check now</strong> button
        checks at once, and a notice appears only when new tracks are found. To rebuild everything by hand, use
-       <strong>↻ Rebuild Index</strong>; to re-scan a single folder, use its <strong>Re-Index</strong> button.
-       While a scan is running you can <strong>Pause</strong> it and later <strong>Resume</strong> from where it left
-       off.</p>
+       <strong>↻ Rebuild Index</strong> (it asks first, as re-reading every folder can take a long time on network
+       shares); to re-scan a single folder, use its <strong>Re-Index</strong> button.
+       While a scan is running, its progress line shows how many files it reads per second and about how long is
+       left. You can <strong>Pause</strong> it and later <strong>Resume</strong> from where it left off, or
+       <strong>Stop</strong> it: what was read so far is kept, no track is removed (a file that was moved keeps
+       its plays and rating), and the next scan runs normally.</p>
     <p>The Library tab's <strong>Library Health</strong> cards show how many tracks and scan folders are indexed and
        whether the search index is in order. If titles, artists or albums show the replacement character
        <code>�</code>, or modules show a placeholder title such as <code>&lt;unnamed&gt;</code>,
@@ -2065,8 +2726,8 @@ docker compose start</pre>
        with a message, and nothing is converted. Those copies are kept until you delete them. A database written by a
        newer release than the one starting is refused rather than opened.</p>
     <div class="note">The backup holds your <em>library database</em>, not the audio files or SoniqBoom's settings. User
-       accounts, saved play queues, and the favourites, album / artist ratings and bookmarks from Subsonic apps are kept
-       in SoniqBoom's data folder (<code>users.json</code> and <code>users.json.bak</code>, <code>sessions.json</code>, <code>subsonic_state.json</code> and <code>secret.key</code>),
+       accounts, saved play queues, share links, and the favourites, album / artist ratings and bookmarks from Subsonic apps are kept
+       in SoniqBoom's data folder (<code>users.json</code> and <code>users.json.bak</code>, <code>sessions.json</code>, <code>shares.json</code>, <code>subsonic_state.json</code>, <code>secret.key</code> and <code>credential.key</code>),
        not in the <code>.sbz</code> — back up that whole folder too, keeping those files together, along with your music.
        It is <code>~/Library/Application Support/SoniqBoom</code> on macOS, <code>~/.local/share/soniqboom</code> on
        Linux (or <code>$XDG_DATA_HOME/soniqboom</code>), <code>/data</code> in Docker, or the <code>data_dir</code> /
@@ -2074,28 +2735,32 @@ docker compose start</pre>
        your network shares, folder aliases, services and other admin settings. They stay in the macOS / Linux folder
        above even when you set a different data folder (<code>SoniqBoom.conf</code> is wherever
        <code>SONIQBOOM_CONF</code> points, if you set it); in Docker they are in <code>/data/soniqboom</code> on the volume.
-       On a native install, share passwords and scrobble tokens only work on the machine that saved them: after moving to
-       another machine, enter them again. In Docker they are encrypted with the key in <code>/data/credential.key</code>;
-       keep that file with the rest of <code>/data</code>.</div>
+       Share passwords, scrobble tokens and the saved Discogs and IGDB keys are encrypted with the key in
+       <code>credential.key</code> in the data folder (<code>/data/credential.key</code> in Docker), which is created
+       when it is first needed; keep that file with the rest of the folder. Restored without it, they have to be entered
+       again.</div>
 
     <h3>User accounts &amp; roles</h3>
     <p>Manage people in the admin panel's <strong>Users</strong> tab — add a user, set their role, enable or disable
        them, set a password, or remove them. A user name is 2–64 characters: letters, digits, <code>.</code>,
        <code>_</code> and <code>-</code>. You can't remove your own account, or demote or disable it while it is
        the only enabled admin. A lower role, a disabled account or a new password set there signs that user out
-       everywhere; a higher role doesn't. Removing a user also removes their API keys, listening history and play counts, favourite
+       everywhere; a higher role doesn't. A new password also revokes the user's Subsonic API keys and generated
+       Subsonic app password. Removing a user also removes their API keys, share links, listening history and play counts, favourite
        stations, playlists (a shared one disappears for everyone who imported it), and their Subsonic app favourites,
        album and artist ratings, saved play queue and bookmarks. Admins don't see other accounts' history, play counts,
        favourites or private playlists. Three roles decide what each person can do:</p>
     <table>
       <thead><tr><th>Capability</th><th>Read-only</th><th>Edit</th><th>Admin</th></tr></thead>
       <tbody>
-        <tr><td>Browse &amp; play the whole library, keep your own play history</td><td>✓</td><td>✓</td><td>✓</td></tr>
+        <tr><td>Browse &amp; play the library (all of it, unless an admin <a href="#library-access">limits it</a>), keep your own play history</td><td>✓</td><td>✓</td><td>✓</td></tr>
         <tr><td>Your own radio Favorites, playlists, and importing shared playlists</td><td>✓</td><td>✓</td><td>✓</td></tr>
         <tr><td>Share your playlists with every account</td><td>—</td><td>✓</td><td>✓</td></tr>
         <tr><td>Rate tracks (ratings are shared by every account)</td><td>—</td><td>✓</td><td>✓</td></tr>
         <tr><td>Edit tags &amp; track info, report broken or glitched tracks</td><td>—</td><td>✓</td><td>✓</td></tr>
         <tr><td>Download original files in Subsonic apps</td><td>—</td><td>✓</td><td>✓</td></tr>
+        <tr><td>Make <a href="#share-links">public share links</a> (when an admin turned them on)</td><td>—</td><td>✓</td><td>✓</td></tr>
+        <tr><td>Make <a href="#channels">channels</a> (when an admin turned them on)</td><td>—</td><td>✓</td><td>✓</td></tr>
         <tr><td>Manage users, folders, settings &amp; backups</td><td>—</td><td>—</td><td>✓</td></tr>
       </tbody>
     </table>
@@ -2111,6 +2776,73 @@ docker compose start</pre>
           an uppercase letter, a lowercase letter, a number and a symbol. It applies whenever a password is set — on
           the sign-in page, in the Users tab, with <code>setup-admin.sh</code> and from Subsonic apps; existing
           passwords keep working. While it is off, any password up to 1,024 characters is accepted.</li>
+    </ul>
+
+    <h3 id="single-sign-on">Single sign-on</h3>
+    <p>Under gear → <strong>Users → Sign-in</strong> an admin lets people sign in through a reverse proxy that signs
+       every request in (Authelia, Authentik, Caddy <code>forward_auth</code>, nginx <code>auth_request</code>), or
+       with an OpenID Connect provider — the login screen then shows <strong>Sign in with &lt;provider&gt;</strong> on
+       the computer and on the phone page. Both are off by default; setting them up is described in
+       <code>DEPLOY.md</code> (“Single sign-on”).</p>
+    <ul>
+      <li>The proxy's user header counts only on connections from the trusted proxy addresses. It names an existing
+          account (or, with <strong>Create accounts for new users</strong>, makes one); a disabled or unknown account
+          is refused, and so is a request that carries the user or groups header twice. The header always wins over
+          another user still signed in on that browser.</li>
+      <li>An OpenID Connect sign-in links to an account once — by the same user name (<strong>Link an existing
+          account by user name</strong>, off by default: turn it on when the provider controls the user names, as
+          your own Authelia, Authentik or Keycloak does — with a provider where people pick their own name, someone
+          could take over a matching account), or by the verified email set for the account under
+          <strong>Accounts</strong> — and from then on by the provider's id for the person.
+          An admin's account is linked by user name only for a member of the <strong>Admin group</strong>; otherwise
+          the admin signs in with the password, or links by verified email. <strong>Unlink</strong> forgets a
+          link.</li>
+      <li>An <strong>Admin group</strong> makes its members admins; accounts the sign-on created go back to the chosen
+          role when they leave it. A sign-in that names no groups at all (no groups header, no groups claim) leaves
+          the role as it is.</li>
+      <li><strong>Password sign-in for administrators only</strong> hides the password form for everyone else
+          (<strong>Administrator sign-in with a password</strong> shows it) and closes sign-up; admins always keep
+          their password. It applies while the OpenID Connect sign-in is available. Everyone else's account
+          password then works nowhere: Subsonic apps that send it stop working and need a Subsonic app password
+          or an API key, and stream links an app password (<strong>gear → Preferences</strong>).</li>
+      <li>Subsonic apps don't use single sign-on: make an API key or app password under
+          <strong>gear → System → My Account</strong> (<strong>gear → Preferences</strong> for accounts without admin
+          rights). An account the sign-on created has no password of its own:
+          it makes one right after signing in through the proxy, or within 10 minutes of signing in with the
+          provider.</li>
+      <li><strong>Sign out</strong> after a proxy sign-in goes to the proxy's logout address when one is set.</li>
+      <li>Accounts the sign-on created don't receive per-user data from a restored backup; to give someone their
+          restored data, an admin creates their account first, and the sign-on links to it.</li>
+    </ul>
+
+    <h3 id="library-access">Library access per account</h3>
+    <p>Every account sees the whole library unless an admin limits it. To choose what one account sees, click
+       <strong>Library</strong> on its row in the <strong>Users</strong> tab, pick <strong>Only these:</strong>, tick
+       the music folders, network shares and online collections it may see, and click <strong>Save</strong>; its row
+       then shows <strong>Limited library</strong>. <strong>All folders and collections</strong> gives it the whole
+       library again.</p>
+    <ul>
+      <li>The ticked list is all a limited account sees: a folder, share or collection added later stays hidden from it
+          until you tick it there.</li>
+      <li>Ticking a folder also shows the music folders added inside it; they are ticked with it and say
+          <em>In …</em>.</li>
+      <li>Admins always see the whole library, so their <strong>Library</strong> button is greyed out. A limited account
+          you make an admin keeps its list, unused: its row shows <strong>Limited library (off)</strong> in grey, and
+          the list applies again at once if it stops being an admin. A new account, however it is created, sees the whole
+          library until you limit it.</li>
+      <li>A limited account finds only its tracks everywhere it looks: track lists and counts, folders, artists,
+          albums, genres and years, search, smart playlists and duplicates, its play queue, multi-room rooms, Subsonic
+          apps (their music-folder list shows only its folders) and the share links it makes. A track outside its
+          library answers as if it didn't exist. Its playlists keep the entries it can't see, unlisted and near where they
+          were, and list them again once you give their folder back.</li>
+      <li>A playback report it makes or clears (<b>Broken</b>, <b>Glitched</b> or <b>No problem</b>) reaches only
+          the identical copies it sees. Copies in folders it doesn't see keep their own report, so with <em>Tracks
+          that can't be played</em> set to <strong>Hide them</strong> it can't hide a track from other accounts. A
+          copy of the same file added later, in any folder, starts without its report.</li>
+      <li>A change applies at once, with no new sign-in: the account's open pages re-read their lists. Its share links
+          stop playing the tracks it no longer sees.</li>
+      <li>The <a href="#cast">DLNA Media Server</a> (Beta) has no sign-in, so it offers the whole library to
+          every device on your network, whatever an account's library access.</li>
     </ul>
 
     <h3>Reset a password or recover access</h3>
@@ -2130,7 +2862,9 @@ bash setup-admin.sh -user bob -disable                                 <span cla
        <strong>gear → System → My Account</strong> and set anyone else's with the <strong>Password</strong> button in
        the <strong>Users</strong> tab. Edit and read-only accounts have no password setting in the web app: an admin
        sets a new one for them, or they change it from a Subsonic app that offers a password change. Changing your own
-       password keeps you signed in on that browser and signs you out everywhere else. A web app sign-in
+       password keeps you signed in on that browser and signs you out everywhere else. Any password change — your own,
+       one an admin sets, or one made from a Subsonic app or with <code>soniqboom-setadm</code> — revokes that
+       account's Subsonic API keys and generated Subsonic app password, so apps that used them need a new one. A web app sign-in
        lasts until the browser hasn't used SoniqBoom for seven days, and restarts don't end it: each use moves its end
        on, and the browser's sign-in cookie is renewed at most once an hour. An account keeps at most 50 browser
        sign-ins; a new one beyond that ends the one unused longest.</p>
@@ -2159,19 +2893,20 @@ bash setup-admin.sh -user bob -disable                                 <span cla
       <div class="card"><span class="ico">🎹</span><h4>MIDI synths</h4><p>In <strong>gear → Renderers → MIDI synths</strong>, choose what MIDI plays on. <em>Standard MIDI files</em> (MID, KAR, RMI) play on the <strong>SoundFont</strong> (FluidSynth, the default), on an <strong>OPL3</strong> FM chip (the AdLib / Sound Blaster sound, Nuked OPL3), on an <strong>OPN2</strong> FM chip (the Mega Drive's, Nuked OPN2) or on a <strong>Roland MT-32</strong>. <em>Game MIDI</em> (XMI, DMX MUS, HMI / HMP, GMF) plays on OPL3 with the instruments of the game's sound library (the default), on OPN2 or on the MT-32. The MT-32 needs ROMs SoniqBoom doesn't include: put your own MT-32 or CM-32L control ROM and PCM ROM files in a folder on the server, enter it under <em>MT-32 ROM folder</em> and press <strong>Check ROM folder</strong> — the line below it says which ROMs were found, or <em>MT-32 ROMs not set</em>. Press <strong>Save MIDI synths</strong>; the next play of each song renders it on the new synth.</p></div>
       <div class="card"><span class="ico">🎛️</span><h4>SID fidelity</h4><p>In <strong>gear → Renderers → SID fidelity</strong>, dial in how the C64 chip is voiced: pick the <strong>6581</strong> or <strong>8580</strong> model (or <em>Auto</em>, which follows each tune), tick <em>Force model over tune's own choice</em> to use your model even for tunes that name one, and toggle filter emulation, filter curve and digiboost, then <strong>Save SID options</strong> — the next play of a tune uses the new sound. <em>SID duration</em> under <strong>System → Settings</strong> is the length of a SID without an HVSC entry, and also of a console chiptune whose file states no length. For SIDs, a change applies to those indexed after it; SIDs already in the library keep the length they were given when they were scanned.</p></div>
       <div class="card"><span class="ico">📈</span><h4>Scrobbling</h4><p>Admins: in <strong>gear → System → My Account</strong>, paste your <strong>ListenBrainz user token</strong> (from <a href="https://listenbrainz.org/profile" target="_blank" rel="noopener">listenbrainz.org/profile</a>) and/or your <strong>last.fm session key</strong>, then <strong>Save scrobble tokens</strong>. ListenBrainz logs plays as soon as the token is saved; last.fm also needs the server started with your last.fm API key and secret in the environment variables <code>SONIQBOOM_LASTFM_API_KEY</code> and <code>SONIQBOOM_LASTFM_API_SECRET</code>. Plays from the web player and from Subsonic apps are both scrobbled.</p></div>
-      <div class="card"><span class="ico">📲</span><h4>Subsonic apps</h4><p>Copy your server URL from <strong>gear → System → Subsonic / OpenSubsonic API</strong> and sign in with your <strong>SoniqBoom username and password</strong>. Apps that sign in with a token (salt + hash) work with your SoniqBoom password too. You can optionally give them a separate <strong>Subsonic app password</strong>: click <em>Generate new password</em> under <strong>gear → System → My Account</strong> (or <strong>gear → Preferences</strong> for accounts without admin rights) and copy it into the app — it is shown once, and from then on token apps must use it. Apps that support OpenSubsonic API keys can sign in with a key instead: <em>Create key</em> in the same place, copy it into the app (also shown once), and <em>Revoke</em> it to sign that app out. In Subsonic apps, tracks that have no album are listed as albums named after their folder (<em>Group album-less tracks into folder albums</em> in the Subsonic panel, on by default); a folder shared by many artists, such as a compo pack, becomes one album per artist, and letter folders (<em>A</em>, <em>B</em> … or <em>A-F</em>) are grouped per artist under their parent folder and named after it, so an artist gets one album for the whole archive rather than one per letter. Turn the option off to reach those tracks only by browsing folders. Then see <a href="#apps">Listen anywhere</a>.</p></div>
+      <div class="card"><span class="ico">📲</span><h4>Subsonic apps</h4><p>Copy your server URL from <strong>gear → System → Subsonic / OpenSubsonic API</strong> and sign in with your <strong>SoniqBoom username and password</strong>. Apps that sign in with a token (salt + hash) work with your SoniqBoom password too. You can optionally give them a separate <strong>Subsonic app password</strong>: click <em>Generate new password</em> under <strong>gear → System → My Account</strong> (or <strong>gear → Preferences</strong> for accounts without admin rights), enter your SoniqBoom password, and copy the new app password into the app — it is shown once, and from then on token apps must use it. Apps that support OpenSubsonic API keys can sign in with a key instead: <em>Create key</em> in the same place (it also asks for your SoniqBoom password), copy it into the app (also shown once), and <em>Revoke</em> it to sign that app out. Changing your SoniqBoom password revokes your API keys and a generated app password: generate a new app password for apps that sign in with a token, and create new keys. In Subsonic apps, tracks that have no album are listed as albums named after their folder (<em>Group album-less tracks into folder albums</em> in the Subsonic panel, on by default); a folder shared by many artists, such as a compo pack, becomes one album per artist, and letter folders (<em>A</em>, <em>B</em> … or <em>A-F</em>) are grouped per artist under their parent folder and named after it, so an artist gets one album for the whole archive rather than one per letter. Turn the option off to reach those tracks only by browsing folders. Then see <a href="#apps">Listen anywhere</a>.</p></div>
       <div class="card"><span class="ico">🧩</span><h4>What Subsonic apps see</h4><p>Apps list one music folder for each scan folder in your library. A file that holds several tunes (SID, NSF and similar) also lists its other tunes in album and folder views as “Title (Tune n/N)” — up to 60 per file; each of those entries plays that tune. Downloading the original file from an app needs an admin or edit account. An app can ask for MP3, Ogg or FLAC (and WAV for files SoniqBoom converts anyway), and for a maximum bit rate, which is met by encoding to MP3 or Ogg. Apps' internet-radio list is the signed-in account's <a href="#radio">radio Favorites</a>, played through SoniqBoom; any account can add, change and remove stations of its own list from the app. Apps also see the artist of a SID, tracker, Amiga, Atari&nbsp;ST or AdLib tune as its composer, and an album's label as its record label. An app's artist page gets the biography and photo Track Info finds for that artist and, for a scene musician, the library's artists who share a scene group with them as similar artists. An admin can add, change and remove accounts from an app: its admin role makes an Admin, any role that changes content (download, playlist, jukebox …) an Edit account, and none a Read-only one; changing accounts or passwords from an app needs the main password (<code>u</code> with <code>p</code>, or HTTP Basic), not a token or API key. For app developers: SoniqBoom reports Subsonic API 1.16.1 with the OpenSubsonic extensions <code>songLyrics</code>, <code>formPost</code>, <code>indexBasedQueue</code>, <code>apiKeyAuthentication</code>, <code>topSongsByArtistId</code>, <code>transcoding</code>, <code>transcodeOffset</code>, <code>playbackReport</code> and <code>sonicSimilarity</code> — apps can report what is playing with <code>reportPlayback</code> and find similar tracks with <code>sonicSimilarity</code>; <code>f=jsonp</code> requests must send their own credentials (<code>u</code> with <code>p</code> or with <code>t</code> and <code>s</code>, an API key, or HTTP Basic) and never use the browser session; a request with no credentials gets Subsonic error 10.</p></div>
-      <div class="card"><span class="ico">🔌</span><h4>Optional services</h4><p>The <strong>System → Services</strong> panel turns each network service on or off — OpenSubsonic API, Multi-room, Cast <span class="badge beta">Beta</span> and the DLNA Media Server <span class="badge beta">Beta</span> (off by default). Changes take effect after a server restart — use <strong>Restart now</strong> in the panel. While a service is off, its pages and API answer “not found”. On the server (from inside the SoniqBoom folder) you can do the same with <code>.venv/bin/soniqboom services list</code> and <code>… services enable</code> / <code>disable</code> followed by <code>subsonic</code>, <code>multiroom</code>, <code>cast</code> or <code>dlna_server</code> (in Docker: <code>docker compose exec soniqboom soniqboom services list</code>), then restart.</p></div>
+      <div class="card"><span class="ico">🔌</span><h4>Optional services</h4><p>The <strong>System → Services</strong> panel turns each network service on or off — OpenSubsonic API, Multi-room, Cast <span class="badge beta">Beta</span>, the DLNA Media Server <span class="badge beta">Beta</span> (off by default), <a href="#share-links">Public share links</a> (off by default) and <a href="#channels">Channels</a> (off by default). Changes take effect after a server restart — use <strong>Restart now</strong> in the panel — except Public share links and Channels, which apply at once. While a service is off, its pages and API answer “not found” (the lists of your share links and channels stay, to revoke or delete one). On the server (from inside the SoniqBoom folder) you can do the same with <code>.venv/bin/soniqboom services list</code> and <code>… services enable</code> / <code>disable</code> followed by <code>subsonic</code>, <code>multiroom</code>, <code>cast</code>, <code>dlna_server</code>, <code>sharing</code> or <code>channels</code> (in Docker: <code>docker compose exec soniqboom soniqboom services list</code>), then restart (not needed for <code>sharing</code> and <code>channels</code>).</p></div>
       <div class="card"><span class="ico">📦</span><h4>Game names from archive names</h4><p>In <strong>gear → Metadata → Game names from archive names</strong>, <em>Game from archive names</em> (on by default) names a retro track's game after its archive when the archive's name is a known game of the track's platform, from the included title lists (Wikidata, No-Intro, the MAME software lists, ZXDB) and your HVSC copy. <strong>Download TOSEC</strong> and <strong>Download Redump</strong> add more titles on request. It applies right away and after each scan; turning it off removes only the names it added.</p></div>
       <div class="card"><span class="ico">🏷️</span><h4>Retro genres</h4><p>A retro track whose file names no genre is listed under the genres SoniqBoom knows for it: what it is — <em>Game</em>, <em>Demo</em>, <em>Cracktro</em>, <em>Music Disk</em>, <em>Diskmag</em> or <em>Scene</em> — and its platform — <em>SID</em>, <em>Amiga</em>, <em>Atari ST</em>, <em>NES</em>, <em>SNES</em>, <em>Game Boy</em>, <em>Mega Drive</em>, <em>PlayStation</em>, <em>ZX Spectrum</em>, <em>AdLib</em>, <em>MIDI</em> and more. They come from the track's game (from any of its game sources), console-rip formats, Demozoo (the demo, cracktro, music disk, diskmag or game released the same year that uses the tune, and the party competition it entered — to add these, use <strong>Download / refresh index</strong> and then <strong>Apply to library</strong> in <strong>gear → Metadata → Scene groups (Demozoo)</strong>), its composer's Demozoo group, HVSC's <em>GAMES</em> and <em>DEMOS</em> folders and folder names such as <em>games</em>, <em>demos</em>, <em>intros</em>, <em>cracktros</em>, <em>musicdisks</em> or <em>parties</em> inside a music folder. In <strong>gear → Metadata → Retro genres</strong>, <em>Game and group names as genres</em> (on by default) also adds the game, the composer's scene groups and the party, so a Subsonic app can browse a game's or a group's tunes by genre; a large library then lists many more genres. A genre in the file's own tags (other than the format words SoniqBoom adds, such as <em>Chiptune</em> or <em>C64</em>), or one you type in Track Info, replaces them. Track Info, the Genres view, genre search (<code>genre:Cracktro</code>) and Subsonic apps list them: an app shows the first one as the song's genre and all of them where it shows several.</p></div>
       <div class="card"><span class="ico">🕹️</span><h4>Covers and CSDb for retro music</h4><p>A chip, tracker or console tune with no embedded picture, no folder art and no game box cover gets a cover drawn by SoniqBoom in its platform's style — a C64 screen with raster bars, Amiga copper bars, an Atari ST desktop window, a PC text-mode box, a cartridge, a disc — with its game or album (or title) and composer, in lists, the player, Track Info, the phone page, Subsonic apps and AirPlay. All tunes of a game share one cover. <em>Draw covers for retro music</em> under <strong>System → Settings</strong> turns it off and the format icon shows again.</p><p>With your own Twitch application saved under <strong>gear → Metadata → IGDB game covers</strong> (client id and secret, <strong>Test</strong> checks them), the box cover of a track's game is looked up on IGDB when you play the track or open its Track Info — never for a list row — by the game name SoniqBoom found for it, and shown only on an exact match on the track's platform; then every track of that game shows it.</p><p>For a C64 SID tune whose CSDb entry is known from the Demozoo index, Track Info's Scene tab shows a <strong>CSDb</strong> section: the releases that use the tune with their groups, year, type, party placing and ratings, a screenshot of the best-rated one, and links to csdb.dk. It is asked from CSDb when Track Info opens, once per tune, and kept two weeks; <em>Show CSDb data for SID tunes</em> under <strong>System → Settings</strong> turns it off.</p></div>
       <div class="card"><span class="ico">🖼️</span><h4>Library display</h4><p>Under <strong>System → Settings</strong> you can hide duplicate copies (in search and/or folder views), turn <em>Use folder art</em> on or off and choose which filenames count as folder art, and toggle ZIP-archive scanning — <em>Scan ZIPs</em> for local folders and <em>Scan ZIPs on remote shares</em> for archives on FTP, SMB and WebDAV shares.</p><p>A scan makes the small list picture of each track that has an embedded cover, and notes which image each folder holds, so a list shows its covers without reading the files again. On a network share a folder's image is fetched in the background — once per folder — and appears a moment after the list does. When a folder's image is added, replaced or removed later, its tracks follow within a few minutes in a local folder and at the next scan on a network share. Covers embedded in Ogg Vorbis and Opus files are read by the scan too.</p><p><em>Look up missing covers online</em> (on by default) finds a cover for a track that has no embedded picture and no folder art. When such a track is shown or played, SoniqBoom sends its tagged artist and album — or artist and title when it has no album — to MusicBrainz and the Cover Art Archive, and to Discogs when a token is saved under <strong>gear → Metadata → Discogs</strong>. A cover is shown only on an exact match. When the tags fit more than one album, the track's year picks the album; without a matching year none is shown. A track without an album tag gets the cover of the earliest album that carries the song; titles such as <em>Intro</em> or <em>Track 01</em> are not looked up. The cover appears in the web app and on the phone page as soon as it is found, and in a Subsonic app the next time the app loads it. Covers are kept in SoniqBoom's image cache — your music files and folders are not changed — and <strong>Clear Art Cache</strong> under <strong>gear → System → Cache Management</strong> removes them. Chip and tracker music and tracks of the online collections are not looked up. Turning the setting off hides these covers again; a Subsonic app may keep a cover it has already loaded.</p><p><em>Tracks on unavailable drives</em> decides what happens to tracks that can't play right now: tracks on a drive or share that isn't connected (on a share, unless their file is in SoniqBoom's cache) and <a href="#modland">Modland catalogue</a> tunes that aren't cached while Modland can't be reached. <strong>Mark them</strong> (the default) lists them dimmed with an “offline” badge (its tooltip says whether the drive, the share or the catalogue is offline); <strong>Hide them</strong> leaves them out of searches, track lists, smart views and their counts, while playlists, the queue, the Duplicates view and any folder you can still open list them, marked; <strong>Show them as usual</strong> lists them unmarked. With Mark or Hide, shuffle, Instant Mix, More like this and the next track skip them; a track you click still tries to play and says why it can't. While <em>Hide duplicates in search</em> is on, Mark and Hide list a duplicate whose best copy can't play by the best copy that can, until that drive or share is back. The lists update by themselves when a drive or share goes away or comes back (a local drive is checked every 30 seconds while the web app is in use; one that stops answering counts as gone at the next check, within about a minute; a drive whose folder is still there but empty counts as not connected while the library has tracks in it). The setting applies to every user of the web app and the phone page; Subsonic apps and the DLNA Media Server <span class="badge beta">Beta</span> list these tracks as usual. On the phone it is under <strong>Settings → Library</strong>, where admins can change it.</p><p><em>Tracks that can't be played</em> decides what happens to tracks marked <b>can't play</b> (refused the same way twice by their player), <b>corrupt</b> (no engine can decode them) or <b>broken</b> (reported by a listener) — see <a href="#playing">Now playing</a>. Tracks marked <b>glitched</b> or <b>partial</b> still play, and this setting never hides them. <strong>Mark them</strong> (the default) lists them with their badge; <strong>Hide them</strong> leaves them out of searches, track lists, smart views and their counts, while playlists, the queue, the Duplicates view and any folder you open list them, marked; from there a track can still be played or its mark cleared. Either way shuffle, Instant Mix, More like this and the next track skip them, and a track you click still tries to play. While <em>Hide duplicates in search</em> is on, Hide lists a duplicate whose best copy can't be played by the best copy that can — or, when no copy can play right now, by a copy that is listed (one on a drive that isn't connected, marked offline). Open pages update by themselves when the setting changes or a track is marked or its mark is cleared. Both settings can hide at once: a track is left out when either one hides it. The setting applies to every user of the web app and the phone page; Subsonic apps and the DLNA Media Server <span class="badge beta">Beta</span> list these tracks as usual. On the phone it is under <strong>Settings → Library</strong>, where admins can change it.</p></div>
       <div class="card" id="ui-style"><span class="ico">📻</span><h4>Style</h4><p>The equalizer, the Stations view, Playlists, the queue, the player bar, Track Info, the lyrics panel, the full-width visualizer, and the large now-playing cover share one look: <b>Modern</b> or <b>Retro hi-fi</b>, which is the look until you choose one. The <b>Style</b> switch in the equalizer, or <b>Style</b> under <strong>gear → System → Settings</strong> (accounts without admin rights: <strong>gear → Preferences</strong>), changes them all at once, and this browser keeps the choice — other open SoniqBoom tabs switch along. Both looks come in the light and the dark theme. The <a href="#apps">phone page</a> is always Retro hi-fi; this switch doesn't change it.</p></div>
-      <div class="card"><span class="ico">🌗</span><h4>Theme</h4><p>Dark is the default. Switch to light under <strong>gear → System → Settings → Theme</strong> and press <strong>Save Settings</strong> (accounts without admin rights: <strong>gear → Preferences → Theme</strong>, then <strong>Save</strong>); the choice is saved in this browser. The phone page follows your device's light or dark mode.</p></div>
-      <div class="card"><span class="ico">📁</span><h4>Retro albums</h4><p>In <strong>gear → Metadata → Retro albums</strong>, the opt-in <em>Album from folder name for retro formats</em> gives retro tracks with no album the name of their folder or archive; generic, artist and format folders are skipped, and a folder or archive named like a part of a game's music, such as “Level 1”, “Ingame” or “Game Over”, gets no album unless it sits in a folder such as “Games”, where it is taken as the game. It applies right away and after each scan, those albums show a “guessed from folder name” note in Track Info, and turning it off removes only the albums it added.</p></div>
+      <div class="card"><span class="ico">🌗</span><h4>Theme</h4><p>Dark is the default. Switch to light under <strong>gear → System → Settings → Theme</strong>, which is saved as you pick it (accounts without admin rights: <strong>gear → Preferences → Theme</strong>, then <strong>Save</strong>); the choice is saved in this browser. The phone page follows your device's light or dark mode.</p></div>
+      <div class="card"><span class="ico">📁</span><h4>Retro albums</h4><p>In <strong>gear → Metadata → Retro albums</strong>, the opt-in <em>Album from folder name for retro formats</em> gives retro tracks with no album the name of their folder or archive; generic, artist and format folders are skipped, and a folder or archive named like a part of a game's music, such as “Level 1”, “Ingame” or “Game Over”, gets no album unless it sits directly in a folder such as “Games” or “Soundtracks” (or in an A–Z letter or platform folder there, such as “Games/Amiga/Game Over”; a platform folder alone, such as “Amiga/Game Over”, is not enough), where it is taken as the game; a game's own “Soundtrack” or “OST” folder and plural names such as “Loaders” or “Jingles” never name a game. It applies right away and after each scan, those albums show a “guessed from folder name” note in Track Info, and turning it off removes only the albums it added.</p></div>
       <div class="card"><span class="ico">⏩</span><h4>Playback preparation</h4><p>In <strong>gear → Renderers → Playback preparation</strong>: <em>Prepare upcoming tracks in advance</em> (on by default) renders the next retro or Amiga track while the current one plays, so it starts at once; it also renders Amiga, HVL, SC68 and PSF tracks in the background to show their length in lists. With it off, tracks are rendered when they start, and Amiga, HVL, SC68 and PSF tracks show their length once they have played; AdLib and console chiptune rows still learn their length in the background. <em>Per-voice VU meters for Amiga modules</em> (on by default) runs an extra background pass per new Amiga track for its channel meters; with it off, new Amiga tracks show the spectrum meter. Both save as soon as you change them.</p></div>
-      <div class="card"><span class="ico">💾</span><h4>Conversion cache</h4><p>Rendered chiptune and transcoded audio are cached for instant replay. Whenever no render is running, kept renders are compressed losslessly in the background (WavPack, bit for bit the same audio) to about half their size, so the cache holds up to about twice as many; the most recently played ones also stay uncompressed while there is room. <strong>gear → Renderers → Transcode &amp; render cache</strong> shows how full it is and how much each kind of format takes. Set <em>Cache size (MB)</em> from 256&nbsp;MB to 100&nbsp;GB and press <strong>Apply</strong> — a lower size removes the least recently used entries at once. <strong>Clear transcoded only</strong> frees converted files (DSD, ALAC, AIFF …) and keeps the retro renders; <strong>Clear all conversion cache</strong> empties it.</p></div>
-      <div class="card"><span class="ico">🩺</span><h4>Renderer status</h4><p>The <strong>Renderers</strong> panel shows every decoder SoniqBoom found, with the version it reports, and flags anything to fix — for example an ffmpeg build without MP3 or DSD support — with a one-click re-download so every format keeps playing. On the server (from inside the SoniqBoom folder), <code>.venv/bin/soniqboom fetch-ffmpeg</code> downloads that ffmpeg too (<code>--force</code> downloads it again even when it is current); restart SoniqBoom afterwards.</p><p>If a renderer is installed somewhere SoniqBoom doesn't look, give its full path under <strong>gear → Renderers → Renderer binaries</strong> (uade123, gme, adplay, psgplay, sc68, zxtune123, kssrender, dsfrender, milkyrender, mlrender, mdxrender, gt2reloc, sunvoxrender, furnace, xmprender, sawteethrender) and press <strong>Save paths</strong>; leave a field empty to find it automatically. The paths of sidplayfp, fluidsynth and openmpt123 go in <code>SoniqBoom.conf</code> under <code>renderers</code> (<code>sidplayfp_path</code>, <code>fluidsynth_path</code>, <code>openmpt123_path</code>).</p></div>
+      <div class="card"><span class="ico">💾</span><h4>Conversion cache</h4><p>Rendered chiptune and transcoded audio are cached for instant replay. Whenever no render is running, kept renders are compressed losslessly in the background (WavPack, bit for bit the same audio) to about half their size, so the cache holds up to about twice as many; the most recently played ones also stay uncompressed while there is room. The stems made for <em>Save audio</em> are kept there too (<em>Stems (Save audio)</em>), so the same stems are quick to save again; they are the first to make room, so they never push out a played render. <strong>gear → Renderers → Transcode &amp; render cache</strong> shows how full it is and how much each kind of format takes. Set <em>Cache size (MB)</em> from 256&nbsp;MB to 100&nbsp;GB and press <strong>Apply</strong> — a lower size removes the least recently used entries at once. <strong>Clear transcoded only</strong> frees converted files (DSD, ALAC, AIFF …) and keeps the retro renders; <strong>Clear all conversion cache</strong> empties it.</p></div>
+      <div class="card" id="settings-daw"><span class="ico">🎛️</span><h4>Logic Pro and MIDI exports</h4><p>Under <strong>gear → System → Settings</strong>: <em>Offer Logic Pro and MIDI exports</em> (on by default) is for the whole server — off, it removes the <a href="#voices-logic">Logic Pro project and MIDI file</a> keys and menu rows for every account, and the server refuses those exports; they take more CPU time and disk space than the other ways to save a tune. <em>Logic Pro export: audio tracks</em> chooses a tracker module's audio tracks — <em>Per channel</em> (the default) or <em>Per channel and instrument</em>, a track for each instrument a channel plays — from the next Logic Pro export; the MIDI tracks are always per channel and instrument. It is saved in this browser; accounts that aren't admins find it under <strong>gear → Preferences</strong>.</p></div>
+      <div class="card"><span class="ico">🩺</span><h4>Renderer status</h4><p>The <strong>Renderers</strong> panel shows every decoder SoniqBoom found, with the version it reports, and flags anything to fix — for example an ffmpeg build without MP3 or DSD support — with a one-click re-download so every format keeps playing. On the server (from inside the SoniqBoom folder), <code>.venv/bin/soniqboom fetch-ffmpeg</code> downloads that ffmpeg too (<code>--force</code> downloads it again even when it is current); restart SoniqBoom afterwards.</p><p>If a renderer is installed somewhere SoniqBoom doesn't look, give its full path under <strong>gear → Renderers → Renderer binaries</strong> (uade123, gme, adplay, psgplay, sc68, zxtune123, kssrender, dsfrender, milkyrender, mlrender, mdxrender, gt2reloc, sunvoxrender, furnace, xmprender, sawteethrender, soundmonrender) and press <strong>Save paths</strong>; leave a field empty to find it automatically. The paths of sidplayfp, fluidsynth and openmpt123 go in <code>SoniqBoom.conf</code> under <code>renderers</code> (<code>sidplayfp_path</code>, <code>fluidsynth_path</code>, <code>openmpt123_path</code>).</p></div>
       <div class="card"><span class="ico">🗃️</span><h4>Backup &amp; restore</h4><p>Download a single compressed <code>.sbz</code> snapshot of your library — tracks, playlists, ratings and play history — from the <strong>gear → Backup</strong> tab, and restore it later with <code>soniqboom import</code>. Back up the data folder too, for user accounts and Subsonic app state, and <code>SoniqBoom.conf</code> for your shares and admin settings (see <a href="#manage">Back up &amp; restore</a>).</p></div>
       <div class="card"><span class="ico">🎚️</span><h4>This browser's preferences</h4><p>Some settings are kept per browser: <em>Crossfade</em>, <em>Streaming quality</em> (below), <em>Preload buffer</em> (wait until this many seconds are buffered before a track starts), <em>“Converting…” notice delay</em> (how long a conversion may take before the notice shows), <em>Let shuffle repeat tracks you've heard</em>, <em>Sync the play queue across devices</em>, the visualization switches and <em>Theme</em>. Admins find them under <strong>gear → System → Settings</strong>; for other accounts the gear opens <strong>Preferences</strong> with the same choices, plus the account's Subsonic app password and API keys.</p></div>
       <div class="card"><span class="ico">✨</span><h4>Visualizations</h4><p>Under <strong>gear → System → Settings → Visualizations</strong>: <em>Enable visualizations</em> switches every animation on or off; <em>Now-playing</em> turns the player's VU meters, the signal chain and the full-width visualizer (its CRT scope included) on or off; <em>Admin diagnostics</em> the animated views in the admin panel; <em>VU meter style</em> picks <em>Bars</em> or <em>Circuit board</em> (the Retro hi-fi style shows LED columns and needle meters instead). <em>Play SID in browser</em> (experimental) also renders C64 tunes in this browser to drive their per-voice meter — playback still streams from the server. These choices apply at once to this device. Accounts without admin rights find them in <strong>gear → Preferences</strong> as <em>Visualizations</em>, <em>Now-playing visualizations</em>, <em>VU meter style</em> and <em>Play SID in browser (experimental)</em>, applied when you press <strong>Save</strong>. When your system asks for reduced motion, animations stay still.</p></div>
@@ -2179,6 +2914,7 @@ bash setup-admin.sh -user bob -disable                                 <span cla
       <div class="card"><span class="ico">🌐</span><h4>Scene groups (Demozoo)</h4><p>In <strong>gear → Metadata → Scene groups (Demozoo)</strong>, <strong>Download / refresh index</strong> (about 200&nbsp;MB) and then <strong>Apply to library</strong> match each retro composer's name and scene handle against Demozoo and add their scene groups, release years and composers (a name that matches more than one scener is left alone). The same index fills the <b>Scene</b> tab of Track Info; an index downloaded by an older version is downloaded again once, by itself, about a minute and a half after SoniqBoom starts (while a full library scan runs, it is tried again every 10 minutes until the scan has ended; not with offline mode on). A download that fails is tried again at the next start, or use the button. <strong>Reset enrichment</strong> removes what it added and keeps your own edits; <em>Re-apply automatically after each library scan</em> keeps new tracks covered.</p></div>
       <div class="card"><span class="ico">📜</span><h4>Logs</h4><p>The <strong>gear → Log</strong> tab shows the end of the server log (pick how many lines, or tick <em>Auto-refresh</em>). How much is logged is set under <strong>System → Logging</strong>: <em>Application log</em> (<em>Errors &amp; warnings</em>, <em>Normal</em> or <em>Verbose</em>) and <em>HTTP access log</em> (<em>Off</em>, <em>Problems only</em> or <em>All requests</em>) — both apply at once. The log itself is <code>log/soniqboom.log</code> in the data folder (<code>/data/log</code> in Docker).</p></div>
       <div class="card"><span class="ico">🧹</span><h4>Disk, caches &amp; restart</h4><p><strong>gear → System</strong> shows how much disk the library data, art cache, SoundFonts and remote cache use, and its <strong>Cache Management</strong> buttons empty the art, waveform, aggregation, remote, ZIP-extract and lyrics caches. The ZIP-extract cache holds up to 2&nbsp;GB; to change that, set <code>"zip_extract_cache_max_mb"</code> (in megabytes) in <code>SoniqBoom.conf</code> and restart the server. <strong>Restart SoniqBoom</strong> restarts the server; everyone using the web app stays signed in. <strong>About</strong> shows the version you run, with a link to its source code.</p></div>
+      <div class="card"><span class="ico">⬆️</span><h4>Updates</h4><p>Once a day the server asks GitHub for the latest SoniqBoom release (nothing else is sent; never in offline mode). When a newer one is out, admins get one notice per release, with its release notes and <strong>Skip this version</strong>, and a badge next to the version in <strong>gear → System → About</strong>. There, <strong>Update by hand</strong> shows the commands for the way this server is installed, with a <strong>Copy</strong> button, and <strong>Check now</strong> asks at once; <em>Check for updates daily</em> turns the check off (<code>"update_check": false</code> in <code>SoniqBoom.conf</code>). A server installed from the release ZIP or with <code>git clone</code> also has <strong>Upgrade to x.y.z</strong>: after you confirm, it downloads the release from GitHub, checks it against the release's SHA-256 checksum (no checksum, or a different one: nothing is installed), keeps your <code>.venv</code>, SoundFonts, plugins and the files and folders you added to the install folder (the files the release ships are replaced), updates the Python packages and restarts. The previous version stays next to it as <code>&lt;folder&gt;.previous</code> (a git clone: the previous commit, and <code>.venv.previous</code>); if the new version doesn't answer within five minutes (twenty when it converts the library database), it is put back and started again. When the new version had converted the library database before it failed, the previous version couldn't read it, so the database from before is put back as well — from the backup the conversion made (<code>backups/db-v&lt;N&gt;-&lt;date-time&gt;</code> in the data folder), checked against its checksums and swapped in file by file, so an interruption never leaves half a database (the next start finishes it). The converted files are kept, never deleted, in <code>backups/db-v&lt;N+1&gt;-failed-&lt;date-time&gt;</code>, and the result names both folders. A version that answered its health check is never rolled back. A clone with local changes, or on neither <code>main</code> / <code>master</code> nor a release tag, and a server that a service manager runs — a systemd service, or a launchd LaunchAgent or LaunchDaemon on a Mac — are updated by hand: the steps are shown instead of the button — for launchd they unload the job, stop a server it left running (<code>bash shutdown.sh</code> in the old folder), install the release and load the job again from its plist (pointed at the new folder). A server started from Terminal, with <code>run.sh</code> too, upgrades as usual. When a release needs new system packages or players, the result says to run <code>bash install.sh</code> afterwards. In Docker with the prebuilt image, the button can ask <a href="https://watchtower.nickfedor.com/" target="_blank" rel="noopener">Watchtower</a> to update the container once its URL and API token are set there (DEPLOY.md shows the lines to add); the Mac app links to the release page. Accounts without admin rights see none of this.</p></div>
     </div>
     <div class="fig-2">
       <figure>
@@ -2188,7 +2924,7 @@ bash setup-admin.sh -user bob -disable                                 <span cla
       </figure>
       <figure>
         <div class="frame"><div class="chrome"><i></i><i></i><i></i></div>
-          <img src="img/01b-library-retro.png" alt="The same view in the Retro hi-fi style: the oscilloscope as a faint amber trace across the track list, and the player bar with metal keys, an amber waveform and an LED column for each channel in the title display"></div>
+          <img src="img/01b-library-retro.png" alt="The same view in the Retro hi-fi style: the oscilloscope as a faint amber trace across the track list, and the player bar with the module on a 3½-inch floppy in its corner, metal keys, an amber waveform and an LED column for each channel in the title display"></div>
         <figcaption><b>Retro hi-fi</b> — the same view in the other style.</figcaption>
       </figure>
     </div>
@@ -2204,7 +2940,8 @@ bash setup-admin.sh -user bob -disable                                 <span cla
        error — <code>sidplayfp</code>, <code>fluidsynth</code>, <code>libopenmpt</code>, <code>uade</code>,
        <code>libgme</code>, <code>adplay</code>, <code>psgplay</code>, <code>sc68</code>, <code>zxtune123</code>,
        <code>kssrender</code>, <code>dsfrender</code>, <code>milkyrender</code>, <code>mlrender</code>, <code>mdxrender</code>,
-       <code>gt2reloc</code>, <code>sunvoxrender</code>, <code>furnace</code>, <code>xmprender</code> or <code>sawteethrender</code>.
+       <code>gt2reloc</code>, <code>sunvoxrender</code>, <code>furnace</code>, <code>xmprender</code>, <code>sawteethrender</code>
+       or <code>soundmonrender</code>.
        The HivelyTracker (<code>.hvl</code>) and StSound (Atari&nbsp;ST <code>.ym</code>) engines are built the first
        time such a tune plays; outside Docker that needs a C compiler (HivelyTracker) and a C++ compiler (StSound). A tune that needs a file beside it — an AdLib instrument bank, a PSF rip's
        library file, an MDX song's PDX sample file — names the missing file; a damaged file, or a tune that renders nothing but silence, says so.

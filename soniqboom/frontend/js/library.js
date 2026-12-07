@@ -7,6 +7,7 @@
  */
 import { Player } from './player.js';
 import { artPlaceholderEmoji, ADLIB_FORMAT_NAMES, CHIP_FORMAT_NAMES, isRenderOnlyDuration, probeAdlibDurations, surroundLabel, parseLRC, compoLabel, compoPlaceLabel } from './utils.js';
+import { esc, fmtDur as _fmtDur } from './utils.js';
 import { createVirtualList } from './vlist.js';
 import { offlineKind, offlineBadge, Offline } from './offline.js';
 import { listTuneCount, tunesBadge } from './tunes.js';
@@ -17,6 +18,10 @@ import { genreRows, genreToggleText, readShowAllGenres, saveShowAllGenres } from
 import { rootLabel, rootKind, rootOf, folderLabel } from './mobile/folders.js';
 import { foldersCrumb, folderParent, folderTrail, rootBlockedText } from './folders_view.js';
 import { askCoverWhenUseful, knownNoCover, noteCoverShown, noteCoverGone } from './cover_status.js';
+import { buildCorrectedNote, buildNoMatchHelp, correctedText } from './search_help.js';
+import { canShare, openShareDialog, shareItems } from './share_link.js';
+import { savableTunes, sourceOffered, exportOptions, logicOffered, midiOffered, midiLabel } from './export_audio.js';
+import { voicesOffered, trackerOffered } from './voices/warm.js';
 
 // A failed request rejects — an error body (``{detail: …}``) must never pass for
 // data (a windowed chunk stored it and its rows stayed on the shimmer for good).
@@ -808,13 +813,7 @@ export function onInfo(cb) { _infoCallback = cb; }
 
 // ── Render helpers ─────────────────────────────────────────────────────────────
 function fmtDur(sec) {
-  if (!sec) return '—';
-  const m = Math.floor(sec / 60), s = Math.floor(sec % 60);
-  return `${m}:${s.toString().padStart(2, '0')}`;
-}
-
-function esc(s) {
-  return String(s ?? '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+  return _fmtDur(sec, { empty: '—' });
 }
 
 /** Map audio format to a CSS class suffix for colour-coded badges. */
@@ -1542,10 +1541,12 @@ const _SEARCH_COL_LABEL = { track_number: 'Track', path: 'Location' };
 
 // [search-set:begin] — tests/js/search_set.test.mjs runs this region as is
 // One page of a search's result set (the store's chunk size by default).
-function _searchPage(q, rs, offset, limit, sort, order) {
+// ``exact``: no near matches for a search that finds nothing.
+function _searchPage(q, rs, offset, limit, sort, order, exact = false) {
   const p = { q, offset, limit, fields: 'list' };
   if (rs) p.rs = rs;
   if (sort) { p.sort = sort; p.order = order || 'asc'; }
+  if (exact) p.exact = 1;
   return API('/search/page', p);
 }
 
@@ -1554,7 +1555,7 @@ function _searchPage(q, rs, offset, limit, sort, order) {
 // stored next to rows of this one — the list re-reads itself in place instead
 // (``_searchRenewed``), and this chunk counts as not loaded.
 async function _searchChunk(ctx, offset, limit) {
-  const j = await _searchPage(ctx.q, ctx.rs, offset, limit, ctx.sort, ctx.order);
+  const j = await _searchPage(ctx.q, ctx.rs, offset, limit, ctx.sort, ctx.order, ctx.exact);
   if (!j || !Array.isArray(j.tracks)) throw new Error('not a track list');
   if (j.rs !== ctx.rs) {
     _searchRenewed(ctx, j);
@@ -1615,9 +1616,11 @@ function _searchHeadText(q, total) {
 function _searchSource(ctx) {
   const params = { q: ctx.q, rs: ctx.rs };
   if (ctx.sort) { params.sort = ctx.sort; params.order = ctx.order || 'asc'; }
+  if (ctx.exact) params.exact = 1;
   return {
     ordered: ctx.client ? null : { url: '/api/search/page', params },
-    shuffle: { url: SHUFFLE_URL, params: { q: ctx.q } },
+    // (near matches shown: the shuffle reads the search they came from)
+    shuffle: { url: SHUFFLE_URL, params: { q: ctx.fixedQ || ctx.q } },
     total: ctx.total,
     label: `Search: ${ctx.q}`,
   };
@@ -1661,6 +1664,7 @@ function _installSearch(ctx, list, { keepScroll = false } = {}) {
   }
   setBrowseHeader(_searchHeadText(ctx.q, ctx.total), () => leaveSearch(), ctx.total > 0);
   renderTracks(list, { keepScroll });
+  _paintSearchFix(ctx);
   _putSearchCtx(ctx);
   _paintBestMatchBtn(ctx);
   _viewQueueSource = ctx.total > 0 ? _searchSource(ctx) : null;
@@ -1743,7 +1747,7 @@ async function leaveSearch() {
 // first await; a newer view (another search, a nav click) wins over a late
 // answer.  Resolves 'ok' / 'superseded'; rejects when the first page failed and
 // this search is still the one asked for (the list on screen stays).
-async function showSearch(q) {
+async function showSearch(q, { exact = false } = {}) {
   // (what the list on screen is — put back if this search's first page fails)
   const prev = { all: _viewIsAllTracks, path: _currentBrowsePath, reload: _viewReload, ctx: _searchCtx };
   // The view the search starts from — not another search — is where its Back
@@ -1758,7 +1762,7 @@ async function showSearch(q) {
   _viewReload = null;
   let head;
   try {
-    head = await _searchPage(q, null, 0, CHUNK_SIZE, null, null);
+    head = await _searchPage(q, null, 0, CHUNK_SIZE, null, null, exact);
   } catch (err) {
     if (_searchPending && _searchPending.mine === mine) _searchPending = null;
     if (gen !== _browseNavGen || mine !== _searchSeq) return 'superseded';
@@ -1771,7 +1775,8 @@ async function showSearch(q) {
   if (_searchPending && _searchPending.mine === mine) _searchPending = null;
   if (gen !== _browseNavGen || mine !== _searchSeq) return 'superseded';
   const ctx = { q, rs: head.rs, total: head.total || 0, sort: null, order: null, client: null,
-                ranked: head.ranked !== false, artistFirst: head.artist_first === true };
+                ranked: head.ranked !== false, artistFirst: head.artist_first === true,
+                exact: !!exact, corrected: head.corrected || null, fixedQ: head.corrected_q || null };
   _installSearch(ctx, ctx.total ? _newSearchStore(ctx, head) : []);
   _paintSearchComposers(q, ctx);
   return 'ok';
@@ -1793,11 +1798,12 @@ async function _searchReread(seed = null) {
   if (ctx.client) {
     // A list sorted in the browser: the whole (small) set read again, sorted
     // again; one that grew past what the browser sorts gets the default order.
-    const head = await _searchPage(ctx.q, ctx.rs, 0, CHUNK_SIZE, null, null).catch(() => null);
+    const head = await _searchPage(ctx.q, ctx.rs, 0, CHUNK_SIZE, null, null, ctx.exact).catch(() => null);
     if (gone()) return 'gone';
     if (!head || !Array.isArray(head.tracks)) return 'failed';
     const nctx = { ...ctx, rs: head.rs, total: head.total || 0, sort: null, order: null,
-                   ranked: head.ranked !== false, artistFirst: head.artist_first === true };
+                   ranked: head.ranked !== false, artistFirst: head.artist_first === true,
+                   corrected: head.corrected || null, fixedQ: head.corrected_q || null };
     if (nctx.total <= CHUNK_SIZE && head.tracks.length === nctx.total) {
       const { key, asc } = ctx.client;
       _installSearch(nctx, _sortRows(head.tracks, key, asc), { keepScroll: true });
@@ -1824,11 +1830,13 @@ async function _searchReread(seed = null) {
   let head = seed && seed.offset === c0 * CHUNK_SIZE && Array.isArray(seed.tracks)
     && seed.tracks.length >= Math.min(span, Math.max(0, seed.total - seed.offset)) ? seed : null;
   if (!head) {
-    head = await _searchPage(ctx.q, ctx.rs, c0 * CHUNK_SIZE, span, ctx.sort, ctx.order).catch(() => null);
+    head = await _searchPage(ctx.q, ctx.rs, c0 * CHUNK_SIZE, span, ctx.sort, ctx.order, ctx.exact).catch(() => null);
   }
   if (gone()) return 'gone';
   if (!head || typeof head.total !== 'number' || !Array.isArray(head.tracks)) return 'failed';
   const nctx = { ...ctx, rs: head.rs, total: head.total };
+  // (the library changed: the search may find exact matches now, or near ones)
+  if ('corrected' in head) { nctx.corrected = head.corrected || null; nctx.fixedQ = head.corrected_q || null; }
   if (typeof head.ranked === 'boolean') nctx.ranked = head.ranked;
   // (whether the default order lists album-artist matches first: read from an
   // answer in that order)
@@ -1847,7 +1855,7 @@ async function _searchReread(seed = null) {
     const [d0, d1] = cover(_vsStart + plan.shift, _vsEnd + plan.shift, nctx.total);
     if (!store._chunks.has(d0) || !store._chunks.has(d1)) {
       const j = await _searchPage(ctx.q, nctx.rs, d0 * CHUNK_SIZE, (d1 - d0 + 1) * CHUNK_SIZE,
-                                  nctx.sort, nctx.order).catch(() => null);
+                                  nctx.sort, nctx.order, ctx.exact).catch(() => null);
       if (gone()) return 'gone';
       if (j && j.rs === nctx.rs && Array.isArray(j.tracks)) {
         for (let k = 0; k * CHUNK_SIZE < j.tracks.length; k++) {
@@ -1872,6 +1880,7 @@ function _sortSearchInBrowser(key, asc) {
   const nctx = { ...ctx, client: { key, asc } };
   _scenePanelKeepNext = !!(scenePanel && !scenePanel.hidden);   // (the composers it names)
   renderTracks(_sortRows(rows, key, asc));
+  _paintSearchFix(nctx);
   _putSearchCtx(nctx);
   _paintBestMatchBtn(nctx);
   _viewQueueSource = _searchSource(nctx);
@@ -1933,6 +1942,35 @@ function _paintBestMatchBtn(ctx) {
 function _hideBestMatchBtn() {
   if (_bestMatchBtn) _bestMatchBtn.remove();
 }
+
+// A search that found nothing exactly: the line under the header saying which
+// near matches it shows, with "Only exact matches" (search_help.js); one that
+// found nothing at all: what to try, with the field chips, in the empty state.
+let _searchFixEl = null;
+function _paintSearchFix(ctx) {
+  _hideSearchFix();
+  const shown = ctx && ctx.total ? correctedText({ corrected: ctx.corrected, corrected_q: ctx.fixedQ }) : null;
+  if (shown) {
+    _searchFixEl = buildCorrectedNote(document, shown, () => {
+      showSearch(ctx.q, { exact: true }).catch(() => window.Toast?.error?.('Search failed — check the server log.'));
+    }, 'search-fix');
+    _searchFixEl.id = 'search-fix';
+    browseHdr.after(_searchFixEl);
+  }
+  if (ctx && !ctx.total) {
+    emptyEl.innerHTML = '';
+    const icon = document.createElement('span');
+    icon.className = 'empty-icon'; icon.setAttribute('aria-hidden', 'true'); icon.textContent = '♫';
+    const help = buildNoMatchHelp(document, ctx.q, (op) => {
+      document.dispatchEvent(new CustomEvent('sb:search-insert-op', { detail: { op } }));
+    }, 'search-nomatch', 'sp-hint-op');
+    help.dataset.viewEmpty = '';                 // (the next view puts the default back)
+    emptyEl.append(icon, help);
+  }
+}
+function _hideSearchFix() {
+  if (_searchFixEl) { _searchFixEl.remove(); _searchFixEl = null; }
+}
 async function _onBestMatchClick() {
   const ctx = _searchCtx;
   if (!ctx || !ctx.total || _viewLoading()) return;
@@ -1941,7 +1979,7 @@ async function _onBestMatchClick() {
   // rows are read first and replace it in one go (no loading rows meanwhile).
   let head = null;
   if (ctx.client) {
-    head = await _searchPage(ctx.q, ctx.rs, 0, CHUNK_SIZE, null, null).catch(() => null);
+    head = await _searchPage(ctx.q, ctx.rs, 0, CHUNK_SIZE, null, null, ctx.exact).catch(() => null);
     if (_searchCtx !== ctx || ctx.gen !== _browseNavGen) return;      // (another view, a re-read, a sort)
   }
   sortKey = null;
@@ -1974,6 +2012,7 @@ function _resortSearch(key, asc, head = null) {
   if (wrap) wrap.scrollTop = 0;
   const old = currentTracks;
   renderTracks(_newSearchStore(nctx, head));
+  _paintSearchFix(nctx);
   _putSearchCtx(nctx);
   _paintBestMatchBtn(nctx);
   _viewQueueSource = _searchSource(nctx);
@@ -2094,6 +2133,7 @@ async function renderTracks(tracks, { keepScroll = false } = {}) {
   _viewQueueSource = null;   // views re-assert their queue source after rendering
   _viewReload = null;        // …and their reload (see reloadCurrentView)
   _searchCtx = null;         // …and the search result set (the search view, after rendering)
+  _hideSearchFix();          // …and its near-match line (_paintSearchFix)
   _selected.clear();
   _lastClickIdx = -1;
   _focusedIdx   = -1;
@@ -2113,12 +2153,21 @@ async function renderTracks(tracks, { keepScroll = false } = {}) {
     // the whole library is empty (showAll set _showAddFolderCta); a merely
     // filtered/searched-empty view gets neutral copy and no misdirected CTA.
     const _emptyHeading = emptyEl.querySelector('h4');
+    const _emptyText    = emptyEl.querySelector(':scope > p');
     const _addFolder    = emptyEl.querySelector('#empty-add-folder');
+    // Only an admin can add a folder; any other account sees what an admin
+    // gave it (Settings › Users › Library), so it gets no "add a folder" CTA.
+    const _admin = (window.__sbAuth?.user?.role || 'admin') === 'admin';
     if (_showAddFolderCta) {
-      if (_emptyHeading) _emptyHeading.textContent = 'Your library is empty';
-      if (_addFolder) _addFolder.hidden = false;
+      if (_emptyHeading) _emptyHeading.textContent = _admin ? 'Your library is empty' : 'No music for your account yet';
+      if (_emptyText) {
+        _emptyText.textContent = _admin ? 'Try adjusting your filter or search.'
+          : 'An admin adds the music folders and chooses which ones your account sees.';
+      }
+      if (_addFolder) _addFolder.hidden = !_admin;
     } else {
       if (_emptyHeading) _emptyHeading.textContent = 'No tracks found';
+      if (_emptyText) _emptyText.textContent = 'Try adjusting your filter or search.';
       if (_addFolder) _addFolder.hidden = true;
     }
   }
@@ -2667,6 +2716,54 @@ function _showTrackContextMenu(x, y, i, { touch = false } = {}) {
     // the parent menu now — the playlist picker takes its place (no lingering).
     _closeCtxMenu();
   });
+  // A public link to the tracks (Settings › Services › Public share links;
+  // admin / edit accounts) — share_link.js / share_dialog.js.
+  if (canShare()) {
+    addItem('Share…', () => {
+      _closeCtxMenu();
+      openShareDialog(targets.map(shareItems).filter(Boolean), { title: multi ? '' : (t.title || '') })
+        .catch(() => {});
+    });
+  }
+  // The tune as heard, as a FLAC file (a tune the server renders — export_audio.js).
+  if (!multi && Player.isRenderedTrack?.(t)) {
+    const save = addItem('Save audio', () => {
+      _closeCtxMenu();
+      import('./export_audio.js').then((m) => m.saveAudio(t)).catch(() => {});
+    });
+    // …with its source files, in one ZIP (the accounts and tunes the server's
+    // options allow: under Save audio once they are read); then, with the
+    // server's switch on, a Logic Pro project and a tracker module's MIDI file
+    exportOptions().then((o) => {
+      if (!save.isConnected) return;
+      let at = save;
+      const under = (label, fn) => {
+        const el = addItem(label, () => {
+          _closeCtxMenu();
+          import('./export_audio.js').then((m) => m[fn](t)).catch(() => {});
+        });
+        at.after(el);
+        at = el;
+      };
+      if (sourceOffered(t, o, voicesOffered)) under('Save audio and source (ZIP)', 'saveAudioWithSource');
+      if (logicOffered(t, o)) under('Save Logic Pro project (ZIP)', 'saveLogicProject');
+      if (midiOffered(t, o, trackerOffered)) under(`Save ${midiLabel(t, o)}`, 'saveMidi');
+      // (placed before these came: kept inside the window)
+      const r = at !== save ? menu.getBoundingClientRect() : null;
+      if (r && r.bottom > window.innerHeight - 6) menu.style.top = `${Math.max(6, window.innerHeight - 6 - r.height)}px`;
+    }).catch(() => {});
+  }
+  // Several tunes: their FLACs in one ZIP (one savable among them: Save audio).
+  if (multi) {
+    const s = savableTunes(targets).length;
+    if (s) {
+      addItem(s === 1 ? 'Save audio' : `Save audio of ${s} tunes (ZIP)`, () => {
+        _closeCtxMenu();
+        import('./export_audio.js').then((m) => m.saveTunes(targets, { onAccepted: _clearIfStill(targets) }))
+          .catch(() => {});
+      });
+    }
+  }
   addSep();
   // Rating row (single track only — a bulk rate is ambiguous).
   if (!multi) {
@@ -2924,12 +3021,39 @@ if (document.getElementById('sel-clear')) {
     _selected.clear(); _refreshSelectionClasses(); _updateSelectionBar();
   });
 }
+// The selected tunes' FLACs in one ZIP (export_audio.saveTunes; one savable
+// tune: Save audio) — the selection is cleared once the server took it.
+const selSave = document.getElementById('sel-save-audio');
+selSave?.addEventListener('click', () => {
+  const sel = getSelectedTracks();
+  import('./export_audio.js').then((m) => m.saveTunes(sel, { onAccepted: _clearIfStill(sel) }))
+    .catch(() => {});
+});
+// The selection is cleared when the server takes the tunes it held — unless
+// it changed meanwhile (a Try again a while later: the new one stays).
+function _clearIfStill(sent) {
+  const ids = sent.map((t) => t.id).join('\n');
+  return () => {
+    if (getSelectedTracks().map((t) => t.id).join('\n') === ids) clearSelection();
+  };
+}
 
 function _updateSelectionBar() {
   if (!selBar) return;
   const n = _selected.size;
+  // (the bar going with focus in it — or nowhere: on to the list, where J / K
+  // and the next Tab go on from, never <body>)
+  const ae = document.activeElement;
+  const refocus = !selBar.hidden && n < 2 && (!ae || ae === document.body || selBar.contains(ae));
   selBar.hidden = n < 2;
+  if (refocus) _listWrap?.focus({ preventScroll: true });
   if (n >= 2 && selCount) selCount.textContent = `${n} tracks selected`;
+  if (n >= 2 && selSave) {
+    const s = savableTunes(getSelectedTracks()).length;
+    selSave.hidden = s < 1;
+    selSave.textContent = s === 1 ? 'Save audio' : 'Save audio (ZIP)';
+    selSave.title = s === 1 ? 'The selected tune as FLAC' : 'Save the selected tunes as FLAC files in one ZIP';
+  }
   // "More like this" (◆) targets a SINGLE active selection.  Hide it + clear its
   // stamped id whenever the selection isn't exactly one row (deselect, new
   // search, multi-select) so a stale target can't leak into a later search.
@@ -3704,8 +3828,8 @@ async function showAll({ quiet = false } = {}) {
   // no chunking overhead, no skeleton rows for unloaded slots.
   // (A quiet refresh that fails keeps the rows on screen.)
   const tracks = quiet
-    ? await API('/tracks', { limit }).catch(() => null)
-    : await _viewData(_gen, API('/tracks', { limit }), () => showAll());
+    ? await API('/tracks', { limit, fields: 'list' }).catch(() => null)
+    : await _viewData(_gen, API('/tracks', { limit, fields: 'list' }), () => showAll());
   if (_gen !== _browseNavGen) return 'superseded';   // a newer view was requested while fetching the page
   if (!tracks) return 'failed';         // failed: said so — or, quietly, the old rows stay
   _showAddFolderCta = (total === 0);   // genuinely-empty library → offer the add-folder CTA
@@ -3738,7 +3862,7 @@ function _newAllTracksStore(total, sortBy, sortOrder) {
   const store = createWindowedStore(
     total,
     (offset, lim) => {
-      const params = { limit: lim, offset };
+      const params = { limit: lim, offset, fields: 'list' };   // (rows without what no list reads)
       if (sortBy)    params.sort  = sortBy;
       if (sortOrder) params.order = sortOrder;
       if (_windowedFilter) Object.assign(params, _windowedFilter);  // e.g. {format}
@@ -4877,7 +5001,7 @@ async function showFormatTracks(format, count = 0) {
   // the persisted sort in memory + paint the arrow, mirroring showAll's small
   // path AND the windowed format branch above — so the same "Format:" view sorts
   // consistently regardless of size.
-  const tracks = await _viewData(_gen, API('/tracks', { format, limit: WINDOW_THRESHOLD }), () => showFormatTracks(format, count));
+  const tracks = await _viewData(_gen, API('/tracks', { format, limit: WINDOW_THRESHOLD, fields: 'list' }), () => showFormatTracks(format, count));
   if (!tracks || _gen !== _browseNavGen) return;   // failed (said so), or superseded by a newer view while fetching
   const rows = sortKey ? _sortRows(tracks, sortKey, sortAsc) : tracks;
   renderTracks(rows);
@@ -5565,6 +5689,7 @@ function setBrowseHeader(label, backFn, playable = true) {
   browseBack.hidden = !hasBack;
   _hideExportBtn();
   _hideBestMatchBtn();          // (the search view puts it back: _paintBestMatchBtn)
+  _hideSearchFix();             // (…and its near-match line: _paintSearchFix)
   _ensurePlayAllBtns();
   // Only track-list views are "playable"; group/grid drill-in crumbs are not.
   _playAllBtn.hidden = !playable;
@@ -5603,7 +5728,8 @@ window.addEventListener('popstate', () => {
 });
 // Is a dialog actually ON SCREEN?  Class / attribute tests are not enough: the
 // Stations info panel is a permanent role="dialog" that is hidden by its PARENT's
-// CSS, and the shortcuts sheet has no role at all.  (Runs on a keypress only.)
+// CSS, and the shortcuts sheet (a role="dialog" too) is hidden by a class.
+// (Runs on a keypress only.)
 function _modalOpen() {
   for (const el of document.querySelectorAll('.pl-modal-backdrop, [role="dialog"], #admin-overlay, #shortcuts-overlay')) {
     if (el.getClientRects().length) return true;
@@ -5611,7 +5737,7 @@ function _modalOpen() {
   return false;
 }
 
-function hideBrowseHeader() { browseHdr.hidden = true; _dupViewActive = false; _hideExportBtn(); _currentBrowsePath = null; _hideScenePanel(); }
+function hideBrowseHeader() { browseHdr.hidden = true; _dupViewActive = false; _hideExportBtn(); _currentBrowsePath = null; _hideScenePanel(); _hideSearchFix(); }
 
 // Keyboard: P = Play all, Shift+P = Shuffle all — whenever a playable track list
 // is showing and focus isn't in a text field.
@@ -6325,7 +6451,11 @@ async function showFolders(path = null, root = null) {
       if (r && r.unavailable && !r.catalogue) { window.Toast?.error?.(rootBlockedText(r)); return; }
       showFolders(item.path, item.path);
     });
-    if (!items.length) _setViewEmpty('No music folders yet', 'Open Settings → Library to add one.');
+    if (!items.length) {
+      _setViewEmpty('No music folders yet', (window.__sbAuth?.user?.role || 'admin') === 'admin'
+        ? 'Open Settings → Library to add one.'
+        : 'An admin adds the music folders and chooses which ones your account sees.');
+    }
     _setViewReload('folders', () => showFolders());
     return;
   }
@@ -6482,7 +6612,7 @@ async function showFolder(path, recursive = false, opts = {}) {
     try {
       first = await fetch(
         `/api/fstree/tracks-with-meta?path=${enc}&recursive=false` +
-        `&offset=0&limit=${CHUNK_SIZE}`,       // no filter_duplicates → the server applies the setting
+        `&offset=0&limit=${CHUNK_SIZE}&fields=list`,   // no filter_duplicates → the server applies the setting
       ).then((r) => { if (!r.ok) throw new Error(`HTTP ${r.status}`); return r.json(); });
     } catch (err) {
       // (A quiet refresh keeps what is on screen.)
@@ -6581,7 +6711,7 @@ async function _showFolderRecursiveWindowed(path, opts = {}, recursive = true, p
   const enc = encodeURIComponent(path);
   const urlFor = (off, lim) =>
     `/api/fstree/tracks-with-meta?path=${enc}&recursive=${recursive}` +
-    `&offset=${off}&limit=${lim}`;
+    `&offset=${off}&limit=${lim}&fields=list`;
   let firstRes = prefetched;
   if (!firstRes) {
     try {
@@ -6739,7 +6869,7 @@ async function showSmart(view, label) {
   _showSkeletonRows();
 
   try {
-    const url = `/api/smart/${view}`;
+    const url = view === 'history' ? '/api/smart/history' : `/api/smart/${view}?fields=list`;
     const res = await fetch(url);
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const data = await res.json();
@@ -6765,7 +6895,7 @@ async function showSmart(view, label) {
       const r = await fetch('/api/tracks/meta/batch', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ ids: unique }),
+        body: JSON.stringify({ ids: unique, fields: 'list' }),
       });
       if (!r.ok) throw new Error(`HTTP ${r.status}`);
       const allTracks = await r.json();

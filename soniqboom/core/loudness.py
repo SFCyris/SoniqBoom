@@ -558,6 +558,10 @@ def _pop() -> "dict | None":
     return None
 
 
+from soniqboom.core.access import library_wide as _library_wide  # noqa: E402 — (core/access.py: runs unrestricted)
+
+
+@_library_wide
 async def _worker() -> None:
     from soniqboom.api import stream
     while True:

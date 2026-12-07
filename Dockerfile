@@ -166,9 +166,10 @@ RUN set -eux; \
       || echo "NOTE: kssrender build failed — KSS plays through libgme, MGSDRV songs don't play." ; \
     strip --strip-unneeded /out/bin/kssrender 2>/dev/null || true
 
-# dsfrender — Sega Dreamcast / Naomi DSF (soniqboom/native/dsfrender): Highly
-# Theoretical's Dreamcast sound core (GPL-3.0; none of its 68000 cores) and
-# psflib (MIT) at pinned commits.
+# dsfrender — Sega Dreamcast / Naomi DSF and (since 1.4) Saturn SSF
+# (soniqboom/native/dsfrender): Highly Theoretical's sound cores (GPL-3.0) with
+# its C68K 68000 core (GPL-2.0-or-later; not Musashi, not Starscream) and
+# psflib (MIT) at pinned commits.  C68K's one big file takes a few minutes.
 ARG HT_COMMIT=2998a4bf550949cd2daee249e725a64462cf15e0
 ARG PSFLIB_COMMIT=95509e0c6f13d769593bbf51a1b0e0efdc355ba1
 RUN set -eux; \
@@ -178,7 +179,7 @@ RUN set -eux; \
         sh /src/native/dsfrender/build.sh /out/bin && break; \
     done; \
     [ -x /out/bin/dsfrender ] \
-      || echo "NOTE: dsfrender build failed — Dreamcast DSF plays through zxtune123." ; \
+      || echo "NOTE: dsfrender build failed — Dreamcast DSF plays through zxtune123, Saturn SSF has no Logic instruments." ; \
     strip --strip-unneeded /out/bin/dsfrender 2>/dev/null || true
 
 # milkyrender — early Digital Sound Interface Kit modules ("DSM\x10" .dsm;
@@ -210,8 +211,10 @@ RUN set -eux; \
 
 # mdxrender — Sharp X68000 MDX songs and their PDX samples
 # (soniqboom/native/mdxrender): portable_mdx (MXDRV + X68Sound) at a pinned
-# commit, built unmodified; its readme (with its licence terms) is kept, with
-# the Apache-2.0 text its own files are under (portable_mdx ships none).
+# commit, X68Sound with the channel-mask patch in
+# soniqboom/native/mdxrender/patches (needs patch), the rest unmodified; its
+# readme (with its licence terms) is kept, with the Apache-2.0 text its own
+# files are under (portable_mdx ships none).
 ARG PORTABLE_MDX_COMMIT=dc50b060405a9e82c3b64573b4e524cd8ba83ff3
 RUN set -eux; \
     for try in 1 2 3; do \
@@ -294,6 +297,15 @@ RUN set -eux; \
       || echo "NOTE: sawteethrender build failed — Sawteeth songs don't play." ; \
     strip --strip-unneeded /out/bin/sawteethrender 2>/dev/null || true
 
+# soundmonrender — SoundMon 1.0 modules, which uade refuses
+# (soniqboom/native/soundmonrender): NostalgicPlayer's SoundMon player (MIT)
+# ported to C, compiled from the source in this repository.
+RUN set -eux; \
+    LICENSE_DIR=/out/share/doc/third-party/soundmonrender \
+      sh /src/native/soundmonrender/build.sh /out/bin \
+      || echo "NOTE: soundmonrender build failed — SoundMon 1.0 modules don't play." ; \
+    strip --strip-unneeded /out/bin/soundmonrender 2>/dev/null || true
+
 # oplvoices — the per-channel meters and the voice mixer of AdLib / OPL tunes
 # (soniqboom/native/oplvoices, AGPL-3.0-or-later): AdPlug's player through its
 # Nuked OPL3 core, built against Debian's libadplug (LGPL-2.1-or-later — the
@@ -311,7 +323,8 @@ RUN set -eux; \
 # soniqboom/native/midirender): libADLMIDI and libOPNMIDI (LGPL / GPL-3.0-or-
 # later parts; libADLMIDI without its "grey zone" banks) and libmt32emu
 # (munt, LGPL-2.1-or-later) from their pinned release archives (SHA-256
-# checked), built unmodified as static libraries with CMake.  No MT-32 ROMs
+# checked), built as static libraries with CMake — libADLMIDI with the patch
+# in soniqboom/native/midirender/patches, the others unmodified.  No MT-32 ROMs
 # are included: a user points Settings → Renderers → MIDI synths at their own.
 ARG ADLMIDI_VERSION=1.6.2.1
 ARG ADLMIDI_SHA256=e01aec7b2bc284476eedab77a8b6e177c5beda2bc2f4545166339badfc0464c5
@@ -385,6 +398,9 @@ RUN set -eux; \
 # on an Apple-Silicon host (buildx + qemu) faults on a random translation unit;
 # make resumes from cached objects, so a retry re-compiles only the crashed file,
 # and the -j1 last resort removes emulation concurrency pressure.  No-op natively.
+# sc68render (soniqboom/native/sc68render, the Logic export's voices and YM
+# register log) is built from the same checked archive with the same three
+# fixes, its static libraries linked into one binary in /out/bin.
 ARG SC68_URL=https://downloads.sourceforge.net/project/sc68/sc68/2.2.1/sc68-2.2.1.tar.gz
 ARG SC68_SHA256=d7371f0f406dc925debf50f64df1f0700e1d29a8502bb170883fc41cc733265f
 RUN set -eux; \
@@ -406,6 +422,13 @@ RUN set -eux; \
       && make install DESTDIR=/out/sc68 \
       && mkdir -p /out/share/doc/third-party/sc68 && cp COPYING AUTHORS /out/share/doc/third-party/sc68/ ) \
       || echo "NOTE: sc68 build failed — Atari ST .sc68 disabled (SNDH/YM unaffected)." ; \
+    if [ -x /out/sc68/usr/local/bin/sc68 ]; then \
+      ( sh /src/native/sc68render/build.sh /out/bin /tmp/sc68.tar.gz \
+        || sh /src/native/sc68render/build.sh /out/bin /tmp/sc68.tar.gz \
+        || JOBS=1 sh /src/native/sc68render/build.sh /out/bin /tmp/sc68.tar.gz ) \
+        || echo "NOTE: sc68render build failed — .sc68 Logic exports hold the full mix only." ; \
+      strip --strip-unneeded /out/bin/sc68render 2>/dev/null || true; \
+    fi; \
     rm -rf /tmp/sc68.tar.gz /tmp/sc68-2.2.1
 
 # uade123 — Amiga "exotica" family (TFMX, Future Composer, David Whittaker, …).
@@ -546,6 +569,7 @@ RUN set -eu; \
          /out/bin/furnace-headless /out/share/doc/third-party/furnace/LICENSE \
          /out/bin/xmprender /out/share/doc/third-party/libxmp/libxmp-LICENSE \
          /out/bin/sawteethrender /out/share/doc/third-party/sawteethrender/NostalgicPlayer-LICENSE \
+         /out/bin/soundmonrender /out/share/doc/third-party/soundmonrender/NostalgicPlayer-LICENSE \
          /out/bin/midirender /out/share/doc/third-party/libadlmidi/LICENSE \
          /out/share/doc/third-party/libadlmidi/NOTICE /out/share/doc/third-party/libopnmidi/LICENSE \
          /out/share/doc/third-party/libopnmidi/NOTICE /out/share/doc/third-party/munt/COPYING.LESSER.txt \
@@ -568,7 +592,7 @@ RUN set -eu; \
     if [ "$SLIM" != "1" ]; then \
       req="$req /out/bin/uade123 /out/lib/uade/uadecore /out/lib/libzakalwe.so \
            /out/lib/libbencodetools.so /out/share/uade/eagleplayer.conf \
-           /out/sc68/usr/local/bin/sc68 /out/sc68/usr/local/share/sc68/Replay/mcoder.bin \
+           /out/sc68/usr/local/bin/sc68 /out/sc68/usr/local/share/sc68/Replay/mcoder.bin /out/bin/sc68render \
            /out/share/doc/third-party/sc68/COPYING /out/share/doc/third-party/uade/COPYING /out/share/doc/third-party/uade/COPYING.GPL \
            /out/share/doc/third-party/bencodetools/LICENSE /out/share/doc/third-party/libzakalwe/COPYING"; \
     fi; \
@@ -645,7 +669,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 # Renderers built in the builder stage: psgplay/zxtune123/ym2wav/hvl2wav/uade123/
 # sidplayfp/openmpt123/kssrender/dsfrender/milkyrender/mlrender/mdxrender/gt2reloc/
-# sunvoxrender/furnace-headless/xmprender/sawteethrender/midirender onto PATH (the app finds ym2wav/hvl2wav via shutil.which —
+# sunvoxrender/furnace-headless/xmprender/sawteethrender/soundmonrender/midirender/sc68render onto PATH (the app finds ym2wav/hvl2wav via shutil.which —
 # no runtime compiler); libsidplayfp / libresidfp / libstilview into /usr/local/lib,
 # libopenmpt into /usr/local/lib/<multiarch>;
 # uade's libzakalwe/bencodetools .so + its eagleplayer/score data into /usr/local;
@@ -676,14 +700,15 @@ RUN --mount=type=bind,source=scripts/openmpt_selftest.py,target=/tmp/openmpt_sel
     || { [ "$ALLOW_MISSING_RENDERERS" = "1" ] \
          && echo "    (ALLOW_MISSING_RENDERERS=1 — shipping anyway)" >&2; }
 
-# ── Gate: AdLib, KSS, DSF, DSIK, Musicline, MDX, GoatTracker, FamiTracker, libxmp, Sawteeth, MIDI
+# ── Gate: AdLib, KSS, DSF, DSIK, Musicline, MDX, GoatTracker, FamiTracker, libxmp, Sawteeth, SoundMon, MIDI
 # A synthesized IMF through adplay, a synthesized KSS through kssrender, a
 # synthesized Dreamcast DSF through dsfrender, a synthesized DSIK v1 module
 # through milkyrender, a synthesized Musicline Editor module through
 # mlrender, a synthesized MDX song through mdxrender, a synthesized
 # GoatTracker song through gt2reloc → sidplayfp, a synthesized FamiTracker
 # module through furnace, a synthesized ProTracker module through
-# xmprender, a synthesized Sawteeth song through sawteethrender and a
+# xmprender, a synthesized Sawteeth song through sawteethrender, a
+# synthesized SoundMon 1.0 module through soundmonrender and a
 # synthesized MIDI file and DMX MUS song through midirender (OPL3 and OPN2;
 # MT-32 must be compiled in — no ROMs, so not rendered) must each
 # come out audible — a renderer that starts but can't
@@ -761,6 +786,12 @@ EXPOSE 8080
 # reachable from outside the container with no extra flags.
 HEALTHCHECK --interval=30s --timeout=5s --start-period=45s --retries=3 \
     CMD curl -fsS http://127.0.0.1:8080/api/health || exit 1
+
+# How the image was made, for the update notice (core/update_check): the
+# release workflow builds with --build-arg SONIQBOOM_INSTALL_TYPE=docker-prebuilt;
+# a local build says docker-source.
+ARG SONIQBOOM_INSTALL_TYPE=docker-source
+ENV SONIQBOOM_INSTALL_TYPE=${SONIQBOOM_INSTALL_TYPE}
 
 # tini as PID 1 reaps the renderer subprocesses (ffmpeg, sidplayfp, …) cleanly.
 ENTRYPOINT ["tini", "--"]

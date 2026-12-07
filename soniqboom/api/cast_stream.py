@@ -120,6 +120,12 @@ async def _authorize_cast(token: str, request: Request, *, bind: bool = True):
         # Indistinguishable response for "bad signature" / "expired" /
         # "tampered" — same 404 every time so a probe can't enumerate.
         raise HTTPException(404, "Stream link no longer valid.")
+    if _from_dlna_server(claims):
+        # A DLNA Media Server link plays on the local network only, like the
+        # /dlna routes that hand it out (same 404 as an invalid link).
+        from soniqboom.api.users import is_lan_request
+        if not is_lan_request(request):
+            raise HTTPException(404, "Stream link no longer valid.")
 
     remote_ip = request.client.host if request.client else None
     if not cast_tokens.replay_ok(claims, remote_ip, bind=bind):
@@ -161,13 +167,22 @@ async def _authorize_cast(token: str, request: Request, *, bind: bool = True):
                     except Exception: u = None
                 if u is None or not getattr(u, "enabled", True):
                     raise HTTPException(404, "Stream link no longer valid.")
+                # The link plays what its minting account sees NOW (library
+                # access, core/access.py): a track taken away answers 410
+                # below, as one gone from the library.
+                from soniqboom.core import access as _access
+                _access.bind_user(u)
         except HTTPException:
             raise
         except Exception:
             # If the user store is down, we'd rather degrade to "trust
             # the token" than fail open every cast request — the token
-            # was already signature-validated.
+            # was already signature-validated.  What the account sees can't
+            # be known then: the link plays nothing (library access fails
+            # closed — the track answers 410 below).
             log.exception("cast: user-store re-auth check failed; trusting token")
+            from soniqboom.core import access as _access
+            _access.bind(_access.nothing())
 
     # Track existence: 410 Gone is the right code — the resource WAS
     # valid (token minted against it) but the underlying track is no

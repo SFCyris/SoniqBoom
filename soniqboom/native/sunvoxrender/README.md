@@ -8,6 +8,7 @@ no audio device is opened — for SoniqBoom's SunVox playback
 ```
 sunvoxrender [-r rate] [-m max_seconds] [-f fade_ms] FILE OUT.wav
 sunvoxrender -i FILE
+sunvoxrender [-M module,module…] [-g NOTES.txt] [-r rate] [-m max_seconds] [-f fade_ms] FILE [OUT.wav]
 sunvoxrender --version
 ```
 
@@ -17,6 +18,28 @@ last `-f` milliseconds (default 8000) faded out.  `-i` prints `seconds=` and
 `title=` (the project's name) and renders nothing.  Exit status 0 with audio
 written, 1 on a file that isn't a SunVox project or that the library can't
 load, an empty project or a failed write, 2 on usage.
+
+Since 1.3, for the Logic Pro export (`soniqboom/api/deep_sunvox.py`):
+
+- `-M LIST` (module numbers, comma-separated) renders the project with those
+  modules muted — SunVox's own Mute: the module flag the editor's Mute sets
+  (bit 7 of a module's `SFFF` block) is set in a copy of the file in memory,
+  which the library loads with `sv_load_from_memory`.  A muted module plays
+  its notes on, its output is silence; every other module plays as in the
+  full render.  A listed module that is not muted after the load (no such
+  module) is exit status 1.  The library itself is not changed.
+- `-g NOTES.txt` writes what the project plays, read with the library's
+  public API, as tab-separated lines: `rate`, `frames` (the render's
+  length), `lines`; `line I FRAME BPM TPL` for every line of the song (the
+  library's time map: where each line starts); `module N FLAGS INPUTS OUTPUTS
+  RELNOTE FINETUNE TYPE NAME` for every module; `pattern P X Y TRACKS LINES
+  MUTED NAME`, then `ev P TRACK LINE NN VV MM CCEE XXYY` for each of its
+  events that isn't empty; `end`.  Without OUT.wav nothing is rendered.
+  Parsed by `soniqboom/core/daw/svnotes.py`.
+
+Without `-M` and `-g` the output is byte-for-byte that of 1.2.  (SunVox
+seeds its random generator from the clock: a project with random effects
+or noise renders differently from one run to the next — 1.2 as well.)
 
 The library runs in a temp folder of its own (under `TMPDIR`, else `/tmp`),
 removed at the end with what the library left there.  The library looks for

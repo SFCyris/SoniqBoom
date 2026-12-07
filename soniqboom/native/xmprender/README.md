@@ -10,6 +10,7 @@ converts other packed modules to (`soniqboom/api/stream.py`, `_render_xmp`).
 ```
 xmprender [-s sequence] [-r rate] [-m max_seconds] [-f fade_ms] [-l loops] FILE OUT.wav
 xmprender -i [same options] FILE
+xmprender [-k channel] [-g ROWS.txt] [same options] FILE [OUT.wav]
 xmprender --version
 ```
 
@@ -24,6 +25,27 @@ The WAV is written as it renders, its header's sizes patched at the end.
 `channels=`, `format=` (libxmp's name for the format) and `title=`.  Exit
 status 0 with audio written, 1 on a file libxmp can't load, an empty module,
 a sequence that plays nothing or a failed write, 2 on usage.
+
+Since 1.1, for the Logic Pro export (`soniqboom/api/deep_xmp.py`):
+
+- `-k CHANNEL` (from 1) plays the module with every other channel muted
+  (libxmp's `xmp_channel_mute`; a channel the module itself mutes stays
+  muted) — otherwise the same render, the same length and fade, so the
+  channels add up to the full render (libxmp's mixer is linear; where the
+  full render clips, the channels are not cut off).  A channel the module
+  doesn't have is exit status 1.
+- `-g ROWS.txt` writes a log of the rows the play passes, one line per row
+  as the player enters it — `row FRAME ORDER PATTERN ROW SPEED BPM`, FRAME
+  the output frame the row starts at — then `ev CHANNEL NOTE INS VOL FXT FXP
+  F2T F2P` for each channel whose pattern event isn't empty (libxmp's
+  `xmp_event`: NOTE 0 none, 1… a key, 49 being ProTracker's C-1, 0x81 / 0x82
+  / 0x83 key off / cut / fade; INS from 1, 0 none; VOL the volume column + 1,
+  0 none), after a head of `rate`, `channels`, `vol_base` and `ins I NAME`
+  lines and before a last `end FRAMES`.  Without OUT.wav (and without `-i`)
+  the module is played for the log alone.  Parsed by
+  `soniqboom/core/daw/xmprows.py`.
+
+Without `-k` and `-g` the output is byte-for-byte that of 1.0.
 
 ## Building
 

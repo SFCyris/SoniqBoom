@@ -475,8 +475,9 @@ def test_subsonic_password_custom_flag(users, tmp_path):
     assert users.subsonic_password_custom(bob) is False            # seeded at creation
     users.update(bob.id, subsonic_password="AppPw12345678", subsonic_password_custom=True)
     assert users.public(bob)["subsonic_password_custom"] is True
-    users.set_password(bob.id, "bobNewPass9")                       # app password survives
-    assert bob.subsonic_password == "AppPw12345678"
+    users.set_password(bob.id, "bobNewPass9")                       # a password change revokes it
+    assert bob.subsonic_password == "" and users.subsonic_password_custom(bob) is False
+    users.update(bob.id, subsonic_password="AppPw12345678", subsonic_password_custom=True)
     admin = users.get_by_username("admin")
     users.set_password(admin.id, "adminNew123")                     # a seeded copy follows
     assert admin.subsonic_password == "adminNew123"
@@ -508,7 +509,8 @@ def test_me_subsonic_password_sets_the_flag(users, monkeypatch):
     app.dependency_overrides[users_api.require_user] = lambda: bob
     monkeypatch.setattr(users_api, "get_user_store", lambda: users)
     c = TestClient(app)
-    u = c.put("/api/me/subsonic-password", json={"password": "GenPw1234567"}).json()["user"]
+    u = c.put("/api/me/subsonic-password", json={"password": "GenPw1234567",
+                                                  "current_password": "bobpass12"}).json()["user"]
     assert u["subsonic_password"] is True and u["subsonic_password_custom"] is True
     u = c.put("/api/me/subsonic-password", json={"password": ""}).json()["user"]
     assert u["subsonic_password"] is False and u["subsonic_password_custom"] is False

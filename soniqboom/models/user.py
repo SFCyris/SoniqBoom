@@ -35,6 +35,12 @@ class User:
     enabled: bool = True
     display_name: str | None = None
     last_login_at: float | None = None
+    # Which music folders, shares and online collections the account sees
+    # (core/access.py): None = everything (the default, also for an account a
+    # proxy / OIDC sign-in makes); ``{"roots": [path hash…], "collections":
+    # [key…]}`` = only those.  Admins always see everything.  Absent in older
+    # records: None.
+    library_access: dict | None = None
     # Per-user scrobble tokens (filled when the user enables scrobbling
     # under Settings → My Account in the UI).  Kept here so they migrate
     # with the user record on backup/restore.
@@ -56,6 +62,17 @@ class User:
     # attaches to such an account (``user_data.claim_pending``) — anyone may
     # register any free name.  Absent in older records: False.
     self_registered: bool = False
+    # Single sign-on (core/sso.py) — optional, absent in older records (None).
+    # ``auth_source``: None for a password account (made by an administrator,
+    # the CLI or self-registration); "oidc" / "proxy" for one created at its
+    # first sign-in through that method (its password is a random one nobody
+    # knows until an administrator sets one).  ``email``: what an OIDC
+    # sign-in with a verified email may link by (Settings → Users → Sign-in).
+    # ``oidc_iss`` + ``oidc_sub``: the OIDC identity the account is linked to.
+    auth_source: str | None = None
+    email: str | None = None
+    oidc_iss: str | None = None
+    oidc_sub: str | None = None
 
     def to_public(self) -> dict:
         """Fields safe to return over the API (no password hash)."""
@@ -86,8 +103,22 @@ class User:
             enabled=bool(d.get("enabled", True)),
             display_name=d.get("display_name"),
             last_login_at=d.get("last_login_at"),
+            library_access=_library_access(d.get("library_access")),
             listenbrainz_token=d.get("listenbrainz_token"),
             lastfm_session_key=d.get("lastfm_session_key"),
             subsonic_password=d.get("subsonic_password"),
             self_registered=d.get("self_registered") is True,
+            auth_source=_opt_str(d.get("auth_source")),
+            email=_opt_str(d.get("email")),
+            oidc_iss=_opt_str(d.get("oidc_iss")),
+            oidc_sub=_opt_str(d.get("oidc_sub")),
         )
+
+
+def _opt_str(v) -> str | None:
+    return v if isinstance(v, str) and v else None
+
+
+def _library_access(raw) -> dict | None:
+    from soniqboom.core.access import from_storage
+    return from_storage(raw)

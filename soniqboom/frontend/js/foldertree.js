@@ -25,9 +25,6 @@ let _onSelect = () => {};
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
-function esc(s) {
-  return String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
-}
 
 function basename(p) {
   return p.replace(/\\/g, '/').split('/').filter(Boolean).pop() || p;

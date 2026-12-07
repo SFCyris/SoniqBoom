@@ -393,12 +393,7 @@ class CastSession:
             user_pref      = self.state.user_pref,
         )
 
-        # DSD source — pin target sample rate to 88.2 kHz so the renderer
-        # actually accepts the PCM stream (ffmpeg's default for 11.2 MHz
-        # DSD256 is 352.8 kHz, which no consumer renderer decodes).
-        forced_sr: int | None = None
-        if src_codec in ("dsf", "dff", "wsd"):
-            forced_sr = 88200
+        forced_sr = _dsd_forced_sr(src_codec)
 
         url = cast_tokens.build_stream_url(
             base_url     = base_url or await _server_base_url(self.target.host),
@@ -409,6 +404,7 @@ class CastSession:
             subsong      = int(subsong or 0),
             user_id      = user_id,
             target_id    = self.target.id,
+            ttl_seconds  = cast_tokens.ttl_for_playback(getattr(track, "duration", 0)),
         )
         spec = cast_codecs.CODECS.get(target_codec)
         content_type = spec.content_type if spec else "audio/mpeg"
@@ -601,7 +597,7 @@ class CastSession:
                 if _render_ident(track.path, track)[0] in (
                         _stream_routes._DMXMUS_ROUTE, _stream_routes._ADLIB_ROUTE,
                         _stream_routes._ZX_ROUTE):
-                    # A DMX MUS / AdLib / ZX file under a suffix another engine
+                    # A DMX MUS / GMF / AdLib / ZX file under a suffix another engine
                     # owns (its record's format names it): the web prewarm,
                     # which routes it as a play does — never that engine.
                     _stream_routes._schedule_prewarm(
@@ -668,19 +664,24 @@ class CastSession:
                     )
                 elif src_ext in _MIDI_EXTS:
                     # (the synth it plays on now: ``stream.midi_variant``)
-                    from soniqboom.api.stream import midi_variant_async
-                    ck = _ck(
-                        track_id=item.track_id, format_type="midi",
-                        soundfont_path=await midi_variant_async(src_ext),
+                    # (tune by tune for an XMIDI file holding several songs:
+                    # ``stream.midi_cache_key``)
+                    from soniqboom.api.stream import (
+                        midi_cache_key, midi_tune_plan, midi_variant_async,
                     )
+                    _msf = await midi_variant_async(src_ext)
+                    ck = midi_cache_key(item.track_id, track, _idx, _msf)
                     if await is_cache_ready(ck):
                         continue
                     path = await _local_src()
                     if path is None:
                         continue
+                    _mtrack, _mt, _, _msong = await midi_tune_plan(
+                        item.track_id, track, path, src_ext, _idx)
+                    ck = midi_cache_key(item.track_id, _mtrack, _mt, _msf)
                     await _start_gated_render(
                         prio, ck, "midi",
-                        lambda p=path: _render_midi(p),
+                        lambda p=path, s=_msong: _render_midi(p, song_args=s),
                     )
                 elif src_ext in _HVL_EXTS:
                     # HivelyTracker — bundled hvl2wav (uade/openmpt can't
@@ -881,6 +882,7 @@ class CastSession:
             urls_meta: list[dict] = []
             kept: list[QueueItem] = []
             from soniqboom.core import skip_rules
+            starts_in = 0.0          # seconds until the entry plays (the ones before it)
             for it in items:
                 track = await get_track(it.track_id)
                 if not track:
@@ -900,15 +902,21 @@ class CastSession:
                     protocol      = self.target.protocol,
                     user_pref     = self.state.user_pref,
                 )
+                dur = it.duration_s or float(getattr(track, "duration", 0) or 0)
+                # Each link lives until its entry has played: QUEUE_LOAD
+                # hands the device every URL now, and none is minted again.
                 url = cast_tokens.build_stream_url(
                     base_url    = base,
                     track_id    = it.track_id,
                     track_meta  = _track_meta(track),
                     codec       = target_codec if needs_transcode else None,
+                    sample_rate = _dsd_forced_sr(src_codec),
                     subsong     = int(it.subsong or 0),
                     user_id     = user_id,
                     target_id   = self.target.id,
+                    ttl_seconds = cast_tokens.ttl_for_playback(dur, starts_in),
                 )
+                starts_in += dur if dur and dur > 0 else cast_tokens._UNKNOWN_DURATION_S
                 spec = cast_codecs.CODECS.get(target_codec)
                 urls_meta.append({
                     "stream_url":     url,
@@ -917,7 +925,7 @@ class CastSession:
                     "artist":         it.artist or getattr(track, "artist", "") or "",
                     "album":          it.album or getattr(track, "album", "") or "",
                     "album_art_url":  it.album_art_url,
-                    "duration_s":     it.duration_s or float(getattr(track, "duration", 0) or 0),
+                    "duration_s":     dur,
                 })
 
             items = kept
@@ -1099,6 +1107,18 @@ async def close_session(target_id: str) -> None:
         await s.close()
 
 
+def _streams_itself(s: "CastSession") -> bool:
+    """Does this session's controller feed the receiver itself and is it
+    doing so now (AirPlay: the stream is a task in this process — closing the
+    session ends the track)?  Renderers that fetch the stream on their own
+    (Chromecast, DLNA) don't say so and are reaped as before."""
+    fn = getattr(s._controller, "streaming", None)
+    try:
+        return bool(fn()) if callable(fn) else False
+    except Exception:                                   # noqa: BLE001
+        return False
+
+
 async def reap_idle_sessions() -> int:
     """Close sessions whose last_activity is older than _IDLE_TIMEOUT_S.
     Returns the number reaped.  Cheap to call frequently; intended for
@@ -1108,6 +1128,8 @@ async def reap_idle_sessions() -> int:
     async with _sessions_lock:
         for tid, s in list(_sessions.items()):
             if now - s.state.last_activity > _IDLE_TIMEOUT_S:
+                if _streams_itself(s):
+                    continue        # (an AirPlay track still playing)
                 dead.append(_sessions.pop(tid))
     for s in dead:
         try:
@@ -1132,6 +1154,13 @@ _NORMALISE_SRC = {
     "dff":  "dff",
     "wsd":  "wsd",
 }
+
+
+def _dsd_forced_sr(src_codec: str) -> int | None:
+    """DSD source: the cast link pins 88.2 kHz so the renderer accepts the
+    PCM stream (ffmpeg's default for DSD256 is 352.8 kHz, which no consumer
+    renderer decodes) — the rate ``_prewarm_lookahead`` warms (``ar88200``)."""
+    return 88200 if src_codec in ("dsf", "dff", "wsd") else None
 
 
 def _track_meta(track) -> dict:

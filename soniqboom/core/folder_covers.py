@@ -255,7 +255,13 @@ def _fetch(source, job: _Job) -> "tuple[str, bytes | None, str | None]":
     raise last or OSError("no folder image could be read")
 
 
+from soniqboom.core.access import library_wide as _library_wide  # noqa: E402 — (core/access.py: runs unrestricted)
+
+
+@_library_wide
 async def _run(job: _Job, source) -> None:
+    # (library-wide: whichever request's ``_pump`` starts a job — or the end
+    # of another job — its waiters are every account's tracks)
     from soniqboom.core import folder_art_index as fai
     try:
         if source is None:

@@ -83,7 +83,8 @@ _ONE_TUNE_SUFFIXES = {".mdx", ".sunvox", ".mgs", ".sng", ".ftm", ".dmf", ".mus",
 
 
 def _is_dmx_mus(track_id: str, track_path: str, ext: str) -> bool:
-    """Is this ``.mus`` a DMX MUS song (the MIDI route — its record's format:
+    """Is this ``.mus`` a song of the MIDI route — a DMX MUS song, or a GMF
+    song under its game's own name (its record's format:
     ``stream._render_ident``)?"""
     if ext != ".mus":
         return False
@@ -195,9 +196,12 @@ def rendered_cache_key(track_id: str, source_ext: str, subsong: int = 0) -> str 
         return _cache_key(track_id, "sid", subsong=subsong, duration=dur,
                           variant="st" if sid_stereo_by_id(track_id) else None)
     if e in _MIDI_EXTS:
-        # (the synth it plays on now: ``stream.midi_variant``)
-        from soniqboom.api.stream import midi_variant
-        return _cache_key(track_id, "midi", soundfont_path=midi_variant(e))
+        # (the synth it plays on now: ``stream.midi_variant``; the tune of an
+        # XMIDI file holding several)
+        from soniqboom.api.stream import midi_cache_key, midi_variant
+        from soniqboom.core.store import get_store
+        return midi_cache_key(track_id, get_store().get_track(track_id), subsong,
+                              midi_variant(e))
     if e in _HVL_EXTS:
         return _cache_key(track_id, "hvl", subsong=subsong)
     if e in _UADE_EXTS:
@@ -221,8 +225,8 @@ def rendered_cache_key(track_id: str, source_ext: str, subsong: int = 0) -> str 
     track = get_store().get_track(track_id)
     ident, uade_named = _render_ident((track or {}).get("path") or e, track)
     if ident in _MIDI_EXTS:
-        from soniqboom.api.stream import midi_variant
-        return _cache_key(track_id, "midi", soundfont_path=midi_variant(ident))
+        from soniqboom.api.stream import midi_cache_key, midi_variant
+        return midi_cache_key(track_id, track, subsong, midi_variant(ident))
     if ident == ".okt" and not uade_named:
         # (an Oktalyzer module cut short under its uade name: libopenmpt's —
         # ``prepare_source_for_stream``)
@@ -444,11 +448,15 @@ async def prepare_live_source(
         return await _st.sid_wav_feed(path_obj, subsong, target_dur, key, stereo=stereo)
     if src_ext in _MIDI_EXTS or dmx:
         sfp = await _st.midi_variant_async(path_obj)
-        key = _cache_key(track_id, "midi", soundfont_path=sfp)
+        # (tune ``subsong`` of an XMIDI file holding several songs)
+        from soniqboom.core.store import get_store
+        rec, tune, tuned, song = await _st.midi_tune_plan(
+            track_id, get_store().get_track(track_id), path_obj, src_ext, subsong)
+        key = _st.midi_cache_key(track_id, rec, tune, sfp)
         return await _st.live_wav_feed(
-            track_id, format_type="midi", subsong=0, key=key,
-            render_fn=lambda: _st._render_midi(path_obj, live_key=key),
-            cache_kw={"soundfont_path": sfp})
+            track_id, format_type="midi", subsong=tune, key=key,
+            render_fn=lambda: _st._render_midi(path_obj, live_key=key, song_args=song),
+            cache_kw={"soundfont_path": sfp, "tuned": tuned})
     if src_ext in _TRACKER_EXTS and src_ext != ".imf":
         # A module libopenmpt plays (not one a uade name routes to uade): its
         # render as it grows — the Amiga resampler (2.3.0) made a whole
@@ -548,12 +556,16 @@ async def prepare_source_for_stream(
 
     if src_ext in _MIDI_EXTS or (src_ext == ".mus" and await asyncio.to_thread(
             _is_dmx_mus, track_id, track_path, src_ext)):
-        from soniqboom.api.stream import _render_midi, midi_variant_async
+        from soniqboom.api.stream import _render_midi, midi_tune_plan, midi_variant_async
+        from soniqboom.core.store import get_store
         sfp = await midi_variant_async(path_obj)
+        # (tune ``subsong`` of an XMIDI file holding several songs)
+        _rec, tune, tuned, song = await midi_tune_plan(
+            track_id, get_store().get_track(track_id), path_obj, src_ext, subsong)
         cached_path, _hit = await get_or_render(
-            track_id=track_id, format_type="midi", subsong=0,
-            render_fn=lambda: _render_midi(path_obj),
-            soundfont_path=sfp,
+            track_id=track_id, format_type="midi", subsong=tune,
+            render_fn=lambda: _render_midi(path_obj, song_args=song),
+            soundfont_path=sfp, tuned=tuned,
         )
         return cached_path, "wav"
 

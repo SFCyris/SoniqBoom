@@ -39,6 +39,7 @@ import { artPlaceholderEmoji, staticArtUrl } from '../../utils.js';
 import { createVirtualList } from '../../vlist.js';
 import { offlineKind, offlineBadge } from '../../offline.js';
 import { healthBadge } from '../../health.js';
+import { buildCorrectedNote, buildNoMatchHelp, correctedText } from '../../search_help.js';
 
 const DEBOUNCE_MS = 250;
 const PAGE = 200;              // rows a page brings
@@ -92,6 +93,7 @@ function createSearchPager(q, fetchPage, onChange) {
     if (!j) return;
     st.rs = j.rs; st.total = j.total; st.rows = j.tracks; st.ranked = j.ranked !== false;
     st.artistFirst = j.artist_first === true;
+    st.fix = j.corrected ? j : null;      // (near matches: ``corrected`` / ``corrected_q``)
     st.ended = st.rows.length >= st.total || j.tracks.length < PAGE;
     onChange('first');
   }
@@ -103,6 +105,7 @@ function createSearchPager(q, fetchPage, onChange) {
     st.rs = k.rs; st.total = k.total; st.rows = k.tracks;
     if (typeof k.ranked === 'boolean') st.ranked = k.ranked;
     if (typeof k.artist_first === 'boolean') st.artistFirst = k.artist_first;
+    if ('corrected' in k) st.fix = k.corrected ? k : null;
     st.ended = st.rows.length >= st.total || k.tracks.length < n;
     onChange('reread');
   }
@@ -127,11 +130,13 @@ function _nowPlayingId() {
   return ('nowPlayingId' in Player) ? Player.nowPlayingId : Player.currentTrackId;
 }
 
-// ``rank``: the scope's operator the set is ranked by (``rankBy``), or null.
-async function _fetchPage(q, rs, offset, limit, rank = null) {
+// ``rank``: the scope's operator the set is ranked by (``rankBy``), or null;
+// ``exact``: no near matches for a search that finds nothing.
+async function _fetchPage(q, rs, offset, limit, rank = null, exact = false) {
   const p = new URLSearchParams({ q, offset: String(offset), limit: String(limit), fields: 'list' });
   if (rs) p.set('rs', rs);
   if (rank) p.set('rank_by', rank);
+  if (exact) p.set('exact', '1');
   const res = await fetch(`/api/search/page?${p}`);
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   return res.json();
@@ -169,6 +174,7 @@ export function mountSearch(root, ctx) {
       <div class="m-search-applied" id="m-search-applied" role="group" aria-label="Filters applied" hidden></div>
     </div>
     <div class="m-search-count hidden" id="m-search-count" aria-live="polite"></div>
+    <div id="m-search-fix" hidden></div>
     <ul class="m-list" id="m-search-list"></ul>
     <div class="m-search-intro" id="m-search-intro">
       <div class="m-search-intro-title" id="m-search-intro-title"></div>
@@ -200,6 +206,7 @@ export function mountSearch(root, ctx) {
   const countEl = root.querySelector('#m-search-count');
   const introEl = root.querySelector('#m-search-intro');
   const empty   = root.querySelector('#m-search-empty');
+  const fixEl   = root.querySelector('#m-search-fix');
   const loadEl  = root.querySelector('#m-search-loading');
   const bar     = root.querySelector('.m-search-bar');
   const sheet   = root.querySelector('#m-fsheet');
@@ -288,9 +295,11 @@ export function mountSearch(root, ctx) {
     // set, in the order shown)
     const params = { q: st.q, rs: st.rs };
     if (pager.rankBy) params.rank_by = pager.rankBy;
+    if (pager.exact) params.exact = 1;
     const source = {
       ordered: { url: '/api/search/page', params },
-      shuffle: { url: '/api/tracks/shuffled', params: { q: st.q } },
+      // (near matches shown: the shuffle reads the search they came from)
+      shuffle: { url: '/api/tracks/shuffled', params: { q: (st.fix && st.fix.corrected_q) || st.q } },
       total: st.total,
       offset: idx,
       label: `Search: ${st.q}`,
@@ -324,15 +333,25 @@ export function mountSearch(root, ctx) {
     countEl.textContent = `${countNoun(st.total, 'match', 'matches')}${sc}`
       + (st.total > 1 ? ` · ${_order(st)}` : '');
     countEl.classList.toggle('hidden', !st.total);
+    // Near matches shown (search_help.js): the line saying so, "Only exact matches".
+    const fixed = st.total ? correctedText(st.fix) : null;
+    fixEl.replaceChildren();
+    if (fixed) fixEl.append(buildCorrectedNote(document, fixed, () => runQuery({ exact: true }), 'm-search-fix'));
+    fixEl.hidden = !fixed;
     if (!st.total) {
       vl.reset();
       listEl.innerHTML = '';
       const text = shown ? shown.text : st.q;
       const nf = shown ? Object.keys(shown.filters).length : 0;
-      empty.textContent = text
-        ? `No matches for "${text}"${scoped ? ` in ${scopeLabel(shown.scope)}` : ''}`
-          + `${nf ? (nf === 1 ? ' with this filter' : ' with these filters') : ''}.`
-        : `No matches for ${nf === 1 ? 'this filter' : 'these filters'}.`;
+      empty.replaceChildren();
+      if (text) {
+        // (the desktop's words: what to try, then a field's chips)
+        const title = `No matches for "${text}"${scoped ? ` in ${scopeLabel(shown.scope)}` : ''}`
+          + `${nf ? (nf === 1 ? ' with this filter' : ' with these filters') : ''}.`;
+        empty.append(buildNoMatchHelp(document, text, insertOp, 'm-nomatch', 'm-key m-hint-op', title));
+      } else {
+        empty.textContent = `No matches for ${nf === 1 ? 'this filter' : 'these filters'}.`;
+      }
       empty.classList.remove('hidden');
       return;
     }
@@ -732,7 +751,21 @@ export function mountSearch(root, ctx) {
   Player.on('trackchange', markPlaying);
   Player.on('statechange', markPlaying);
 
-  async function runQuery() {
+  // A "search a field" chip: its operator added at the caret, the field focused.
+  function insertOp(op) {
+    const v = input.value;
+    const at = input.selectionStart ?? v.length;
+    const before = v.slice(0, at);
+    const sep = before && !/\s$/.test(before) ? ' ' : '';
+    input.value = before + sep + op + v.slice(input.selectionEnd ?? at);
+    const caret = at + sep.length + op.length;
+    input.focus();
+    try { input.setSelectionRange(caret, caret); } catch (_) { /* not a text field */ }
+    paintIdle();
+  }
+
+  // ``exact``: "Only exact matches" — no near matches for this search.
+  async function runQuery({ exact = false } = {}) {
     const text = input.value.trim();
     const q = buildQuery({ text, scope, filters });
     if (pager) pager.close();
@@ -744,16 +777,18 @@ export function mountSearch(root, ctx) {
     empty.classList.add('hidden');
     delete empty.dataset.kind;
     countEl.classList.add('hidden');
+    fixEl.hidden = true;
     paintIdle();
     if (!q) { ++_seq; loadEl.classList.add('hidden'); return; }
 
     loadEl.classList.remove('hidden');
     const mySeq = ++_seq;
     const rank = rankBy({ text, scope });
-    const p = createSearchPager(q, (qq, rs, off, lim) => _fetchPage(qq, rs, off, lim, rank), (reason) => {
+    const p = createSearchPager(q, (qq, rs, off, lim) => _fetchPage(qq, rs, off, lim, rank, exact), (reason) => {
       if (mySeq === _seq && p === pager) paint(reason);
     });
     p.rankBy = rank;
+    p.exact = exact;
     pager = p;
     shown = { text, scope, filters };
     try {

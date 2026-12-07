@@ -506,22 +506,55 @@ def _part_name(name: str) -> bool:
     return bool(_TUNE_PART_RE.match(clean_folder_name(name).lower()))
 
 
+# A plural part name ("Loaders", "Jingles", "Bosses") is a category folder of
+# such parts, never a game — not even in a release index.
+_PLURAL_PART_RE = re.compile(
+    r"^(?:levels|stages|menus|loaders|bosses|jingles|credits|hi(?:gh)?[\s-]?scores)$")
+# The release indexes whose children may be games named like a part
+# ("Games/Game Over"): plural names only — a game's own "Soundtrack", "OST"
+# or "Game" folder holds its parts ("Zorblax/Soundtrack/Ingame").
+_PART_INDEX_NAMES = frozenset({
+    "games", "game rips", "gamerips", "soundtracks", "osts", "demos", "intros",
+    "cracktros", "musicdisks", "music disks", "disks", "compos", "competitions",
+    "releases", "albums", "productions",
+})
+
+
+# How many containers above a part-named folder ``_part_album_refused`` may
+# see ("Games/C64/G/Ingame": the index sits past a platform and a bucket).
+_PART_CHAIN_DEPTH = 6
+
+
 def _part_album_refused(name: str, ancestors: list[str]) -> bool:
     """Is container ``name`` named like a part of a game's music
     (``_TUNE_PART_RE``: "Level 1", "Ingame", "Game Over") and so no album —
-    unless the first of its ``ancestors`` (nearest first) that is no generic
-    folder is a release index ("Games/Game Over", "Games/G/Game Over"): a
-    game there.  Such a folder never gives way to the one above it (a
-    category's or a composer's name would be a wrong album)."""
+    unless its nearest ancestor (nearest first), looking past A–Z buckets
+    ("G", "A-F", "0-9") and platform folders (``_PLATFORM_KEYS``: "Amiga",
+    "C64", "Mega Drive") only, is a plural release index
+    (``_PART_INDEX_NAMES``: "Games/Game Over", "Games/G/Game Over",
+    "Games/C64/G/Ingame"): a game there.  Any other folder in between
+    ("Games/Unknown/Ingame", "Zorblax/Soundtrack/Ingame") keeps the refusal,
+    as does a platform folder with no index above it ("Amiga/Game Over"), and
+    a plural part name ("Games/Loaders") is always refused.  Such a folder
+    never gives way to the one above it (a category's or a composer's name
+    would be a wrong album)."""
     if not _part_name(name):
         return False
+    if _PLURAL_PART_RE.match(clean_folder_name(name).lower()):
+        return True
     for anc in ancestors:
-        g = clean_folder_name(anc)
-        if g.lower() in _RELEASE_INDEX_NAMES:
+        g = clean_folder_name(anc).lower()
+        if g in _PART_INDEX_NAMES:
             return False
-        if not _generic(g):
+        if not _looked_past(g):
             return True
     return True
+
+
+def _looked_past(low: str) -> bool:
+    """Is a cleaned, lower-cased folder name one the part rule looks past —
+    an A–Z bucket ("g", "a-f", "0-9") or a platform folder ("amiga")?"""
+    return sum(c.isalnum() for c in low) < 3 or low in _PLATFORM_KEYS
 
 
 def _root_name(path: str, roots: frozenset[str]) -> str:
@@ -1069,8 +1102,10 @@ def collect_folder_updates(
     or a release word ("Big Demo") — ``AHXSONGS.LHA::Mr Tickle`` is Xeron
     under an alias.  An archive whose top-level folders are mostly not albums
     (at least 2 composer or container folders, at least half) and whose other
-    folders are composers too or categories holding several artists each —
-    or whose folders are mostly one-entry folders named after their tune (at
+    folders are composers too or categories holding several artists each
+    (at least two such folders when it has any album folder: a lone one may
+    be a game crediting two composers) — or whose folders are mostly
+    one-entry folders named after their tune (at
     least 3, a compo pack) — is itself the release: every track in those
     folders takes the archive's name (``bcompo5.zip::weird`` → "bcompo5").
     An archive of single-composer folders (games) keeps them.
@@ -1156,6 +1191,14 @@ def collect_folder_updates(
                 # the names above it — the scan root's too when the chain got there
                 above = [c[0] for c in chain[1:]] + (
                     [_root_name(path, roots)] if len(chain) < 3 else [])
+                # The part rule looks past buckets and platform folders: when
+                # every name it sees here is one, it needs the names above.
+                past = [_looked_past(clean_folder_name(a).lower()) for a in above]
+                if len(chain) == 3 and all(past[1:]) and (
+                        (past[0] and _part_name(name)) or _part_name(chain[1][0])):
+                    deep = _container_chain(path, roots, _PART_CHAIN_DEPTH, multi)
+                    above = [c[0] for c in deep[1:]] + (
+                        [_root_name(path, roots)] if len(deep) < _PART_CHAIN_DEPTH else [])
                 cand = (_PART_REFUSED if _part_album_refused(name, above) else
                         _judge(name, grand, from_archive, **judge_kw))
                 p_key = p_arch = fb = None
@@ -1243,6 +1286,12 @@ def finalize_folder_updates(state: dict, accepted: set | frozenset = frozenset()
                 entries += 1
             elif v == _V_ACCEPT and not c[_T_MULTI]:
                 categories = False
+        # A lone several-artist album child is no list of categories: it may
+        # be a game crediting two composers ("Arcade Hits.zip::Rainbow Isles"
+        # beside composer folders — a part folder there, "Game Over", casts
+        # no vote that would keep the games' names).
+        if n[_V_ACCEPT] == 1:
+            categories = False
         judged = n[0] + n[1] + n[2]
         if n[_V_PERSON] >= 3 and 2 * n[_V_PERSON] >= judged:
             person_index.add(p_key)

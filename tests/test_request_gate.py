@@ -380,10 +380,11 @@ def test_the_watchdog_entry_ends_when_the_handler_raises(monkeypatch):
 def test_the_real_app_stack_keeps_its_order():
     """The gate sits where the three middlewares sat: inside the Subsonic
     CORS layer, outside CORS and GZip — and nothing BaseHTTPMiddleware is
-    left on the request path."""
+    left on the request path.  Outermost: ``_PeerMiddleware`` (keeps the TCP
+    peer for the proxy-header sign-in before any X-Forwarded-For rewrite)."""
     from starlette.middleware.base import BaseHTTPMiddleware
     names = [m.cls.__name__ for m in main.app.user_middleware]
-    assert names == ["_SubsonicCORSMiddleware", "_ApiCORSMiddleware",
+    assert names == ["_PeerMiddleware", "_SubsonicCORSMiddleware", "_ApiCORSMiddleware",
                      "_RequestGateMiddleware", "_SelectiveGZipMiddleware"]
     assert not any(m.cls is BaseHTTPMiddleware for m in main.app.user_middleware)
 

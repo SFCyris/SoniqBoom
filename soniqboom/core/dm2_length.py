@@ -165,15 +165,17 @@ def song_seconds_of(data: bytes) -> "float | None":
 def song_seconds(path: "Path | str", tune: int = 0) -> "float | None":
     """``song_seconds_of`` for the module at ``path`` — a file named for
     uade's Delta Music 2.0 player (``uade_formats.classify``: ``.dm2``,
-    ``dm2.``, ``dlm2.``) — and its tune ``tune`` in uade's numbering; a Delta
-    Music 2.0 module holds one, tune 0, so any other tune is None.
-    Remembered for the file's size and time.  An XPK-SQSH or PowerPacker
-    packed module is read unpacked (``xpk.unpack_file``).  None for anything
-    else (any other name is never looked at on disk) and for a file that
-    can't be read."""
-    from soniqboom.core import uade_formats, xpk
+    ``dm2.``, ``dlm2.``), or a Delta Packer module named for uade's Tronic
+    player (``.dp``, ``dp.`` …: ``core.deltapacker``, the Delta Music 2.0
+    module it was packed from) — and its tune ``tune`` in uade's numbering;
+    either holds one, tune 0, so any other tune is None.  Remembered for the
+    file's size and time.  An XPK-SQSH or PowerPacker packed module is read
+    unpacked (``xpk.unpack_file``).  None for anything else (any other name
+    is never looked at on disk) and for a file that can't be read."""
+    from soniqboom.core import deltapacker, uade_formats, xpk
     p = Path(path)
-    if tune or (uade_formats.classify(p.name) or ("",))[0] != "DeltaMusic2.0":
+    player = (uade_formats.classify(p.name) or ("",))[0]
+    if tune or player not in ("DeltaMusic2.0", "Tronic"):
         return None
     try:
         st = p.stat()
@@ -184,14 +186,18 @@ def song_seconds(path: "Path | str", tune: int = 0) -> "float | None":
         return _CACHE[key]
     secs = None
     if st.st_size <= _MAX_READ:
+        def _of(data: bytes) -> "float | None":
+            if player == "Tronic":          # (a Tronic module that isn't one: None)
+                return song_seconds_of(deltapacker.to_dm2(data)) if deltapacker.identify(data) else None
+            return song_seconds_of(data)
         try:
             with open(p, "rb") as fh:
                 head = fh.read(_TRACKS_AT)
-                if is_dm2(head):
-                    secs = song_seconds_of(head + fh.read(_MAX_READ))
+                if is_dm2(head) or player == "Tronic":
+                    secs = _of(head + fh.read(_MAX_READ))
             if secs is None and xpk.xpk_method(head) is not None:
                 try:
-                    secs = song_seconds_of(xpk.unpack_file(p))  # a packed module
+                    secs = _of(xpk.unpack_file(p))              # a packed module
                 except xpk.XpkError:
                     secs = None
         except OSError:

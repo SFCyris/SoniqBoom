@@ -34,6 +34,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import collections
 import contextvars
 import functools
 import hashlib
@@ -57,8 +58,10 @@ from fastapi.responses import RedirectResponse, Response
 from fastapi.routing import APIRoute
 
 from soniqboom import __version__
+from soniqboom.core import access as _access
 from soniqboom.core import folder_album as _fa
 from soniqboom.core import loudness as _loudness
+from soniqboom.core import sso as _sso
 from soniqboom.core import subsonic_index as _sx
 from soniqboom.core import store as _store_mod
 from soniqboom.core.search_values import QUERY_MAX_LEN as _QUERY_MAX_LEN
@@ -113,6 +116,9 @@ class _SubsonicRoute(APIRoute):
                         scope["query_string"] = (qs + b"&" + bytes(body)) if qs else bytes(body)
                         req = Request(scope, request.receive)
                     req._body = bytes(body)          # later .body() reads the cache
+            # (Songs carry their XML-fragment link only for an XML request.)
+            xml_tok = _SONG_XML_REQ.set(
+                (req.query_params.get("f") or "xml").lower() not in ("json", "jsonp"))
             try:
                 resp = await original(req)
             except RequestValidationError as exc:
@@ -125,6 +131,8 @@ class _SubsonicRoute(APIRoute):
                 except Exception:        # noqa: BLE001
                     msg = "A required parameter is missing or invalid."
                 resp = _err(10, msg, fmt=req.query_params.get("f", "xml"))
+            finally:
+                _SONG_XML_REQ.reset(xml_tok)
             return await _gzip_offloop(req, _maybe_jsonp(req, resp))
 
         return handler
@@ -316,6 +324,9 @@ def _xml_dict(out: list[str], tag: str, value: dict) -> None:
     content (needed by <lyrics>…text…</lyrics> and any element whose body is
     character data, not an attribute) — never an attribute; a dict / list
     under it still becomes ``<_text>`` children, as it always did."""
+    if type(value) is _MemoSong and value._meta is not None:
+        if _xml_memo_song(out, tag, value):
+            return
     head = ["<", tag]
     kids = None
     for k, v in value.items():
@@ -691,7 +702,42 @@ def _folder_albums_on(store) -> bool:
 
 def _catalog_seq(store) -> int:
     seq = getattr(store, "_catalog_seq", None)
-    return store._mutation_seq if seq is None else seq
+    seq = store._mutation_seq if seq is None else seq
+    # (an account's view — library access: what it sees moves with the
+    # allowlist's version too)
+    return seq if _acc_view(store) is None else (seq, store._vtok)
+
+
+def _acc_view(store):
+    """The library access of an account's ``SubsonicStoreView`` (None: the
+    whole library's store or view)."""
+    d = getattr(store, "__dict__", None)
+    return d.get("_acc") if isinstance(d, dict) else None
+
+
+# The catalogues of accounts that don't see the whole library (their
+# ``SubsonicStoreView``s): one slot like ``_ALBUM_LIST_CACHE`` per view, the
+# few used last — an account's catalogue never replaces the whole library's.
+_ACC_CATALOGUES: "collections.OrderedDict[int, dict]" = collections.OrderedDict()
+_ACC_CATALOGUES_MAX = 8
+
+
+def _cat_cache(store) -> dict:
+    """The catalogue slot of ``store`` (``_ALBUM_LIST_CACHE`` unless it is an
+    account's view)."""
+    if _acc_view(store) is None:
+        return _ALBUM_LIST_CACHE
+    k = id(store)
+    c = _ACC_CATALOGUES.get(k)
+    if c is None or c.get("view") is not store:
+        c = {"store": None, "seq": None, "built_at": 0.0, "folder_on": None, "cat": None,
+             "gen": 0, "build_sec": 0.0, "task": None, "view": store}
+        _ACC_CATALOGUES[k] = c
+        while len(_ACC_CATALOGUES) > _ACC_CATALOGUES_MAX:
+            _ACC_CATALOGUES.popitem(last=False)
+    else:
+        _ACC_CATALOGUES.move_to_end(k)
+    return c
 
 
 # A lookup that MISSES in a debounced (stale) snapshot may be an id a fresh
@@ -702,11 +748,11 @@ def _catalog_seq(store) -> int:
 _MISS_REBUILD_MIN_SEC = 1.0
 
 
-def _miss_rebuild_interval() -> float:
+def _miss_rebuild_interval(c: "dict | None" = None) -> float:
     """Minimum snapshot age before an id miss may trigger a rebuild: at least
     ``_MISS_REBUILD_MIN_SEC`` and 4x the last build's cost (so miss-driven
     rebuilds use at most ~20 % of the loop), never beyond the debounce."""
-    b = float(_ALBUM_LIST_CACHE.get("build_sec") or 0.0)
+    b = float(((c if c is not None else _ALBUM_LIST_CACHE).get("build_sec")) or 0.0)
     return min(max(_MISS_REBUILD_MIN_SEC, 4.0 * b),
                max(_CACHE_DEBOUNCE_SEC, _MISS_REBUILD_MIN_SEC))
 
@@ -722,7 +768,7 @@ def _short_secs(store) -> tuple:
 
 def _install_catalogue(store, seq, folder_on: bool, cat: _sx.Catalogue,
                        short: "int | None" = None) -> _sx.Catalogue:
-    c = _ALBUM_LIST_CACHE
+    c = _cat_cache(store)
     c.update(store=store, seq=seq, folder_on=folder_on, built_at=time.monotonic(),
              cat=cat, gen=int(c.get("gen") or 0) + 1, build_sec=cat.build_sec,
              short=_short_secs(store) if short is None else short)
@@ -745,7 +791,7 @@ def _live_task(c: dict) -> asyncio.Task | None:
 def _schedule_rebuild(store, folder_on: bool) -> asyncio.Task | None:
     """Start (or join) the single background rebuild.  None when no event
     loop is running (the caller then builds inline)."""
-    c = _ALBUM_LIST_CACHE
+    c = _cat_cache(store)
     task = _live_task(c)
     if task is not None:
         return task
@@ -812,7 +858,7 @@ def prewarm_catalogue(store) -> asyncio.Task | None:
 
 
 def _catalogue(store, *, refresh_stale: bool = False) -> _sx.Catalogue:
-    c = _ALBUM_LIST_CACHE
+    c = _cat_cache(store)
     seq = _catalog_seq(store)
     folder_on = _folder_albums_on(store)
     cat = c.get("cat")
@@ -826,7 +872,7 @@ def _catalogue(store, *, refresh_stale: bool = False) -> _sx.Catalogue:
         return cat
     age = time.monotonic() - (c.get("built_at") or 0.0)   # can't step backwards
     if refresh_stale:
-        if age < _miss_rebuild_interval():
+        if age < _miss_rebuild_interval(c):
             return cat
     elif age < _CACHE_DEBOUNCE_SEC:
         return cat
@@ -856,12 +902,12 @@ def _lookup(store, fn):
     hit = fn(cat)
     if hit is not None:
         return hit
-    c = _ALBUM_LIST_CACHE
+    c = _cat_cache(store)
     if c.get("seq") == _catalog_seq(store):
         return None                                   # fresh snapshot: a real miss
     if ((c.get("build_sec") or 0.0) >= _SWR_MIN_BUILD_SEC and _STALE_RETRY_OK.get()
             and (_live_task(c) is not None
-                 or time.monotonic() - (c.get("built_at") or 0.0) >= _miss_rebuild_interval())):
+                 or time.monotonic() - (c.get("built_at") or 0.0) >= _miss_rebuild_interval(c))):
         raise _StaleMiss()
     fresh = _catalogue(store, refresh_stale=True)
     return fn(fresh) if fresh is not cat else None
@@ -871,7 +917,7 @@ async def _refresh_for_miss(store) -> None:
     """Bring the catalogue up to date for a ``_StaleMiss`` retry: join the
     in-flight background rebuild, or start one (chunked — the loop stays
     responsive while this request waits)."""
-    c = _ALBUM_LIST_CACHE
+    c = _cat_cache(store)
     folder_on = _folder_albums_on(store)
     if (c.get("cat") is not None and c.get("store") is store
             and c.get("folder_on") == folder_on and c.get("seq") == _catalog_seq(store)
@@ -959,7 +1005,7 @@ class _SongCtx:
 
     __slots__ = ("folder_on", "ratings", "starred", "store", "folder_names",
                  "plays", "marks", "fixed_album", "cat", "roots", "artist_ids",
-                 "revs", "memo_gen")
+                 "revs", "memo_gen", "xml")
 
     def __init__(self, store=None, user=None, *,
                  album: tuple[str, str] | None = None) -> None:
@@ -991,6 +1037,7 @@ class _SongCtx:
         self.revs: dict[str, int] | None = revs if isinstance(revs, dict) else None
         self.memo_gen = (_song_memo_gen(store, self.folder_on, self.roots)
                          if self.revs is not None else 0)
+        self.xml = _SONG_XML_REQ.get()      # songs as ``_MemoSong`` (XML fragments)
 
     def folder_entry(self, t: dict) -> _sx.AlbumEntry | None:
         """The folder album an album-less track belongs to — the whole
@@ -1178,8 +1225,129 @@ def _song_memo_cap(store) -> int:
 
 
 def _song_memo_clear() -> None:
-    for m in (_SONG_META, _SONG_HEAD, _SONG_TAIL, _SONG_SRC):
+    for m in (_SONG_META, _SONG_HEAD, _SONG_TAIL, _SONG_SRC, _SONG_XML):
         m.clear()
+
+
+# ── Song XML fragments ───────────────────────────────────────────────────────
+# Next to the memo: a memo-backed song's serialised XML, in three pieces —
+# its head attributes, its tail attributes and its children (artists,
+# genres, replayGain …) — so an XML listing writes each warm song as a few
+# string joins plus the caller's own attributes (userRating, starred,
+# playCount, played, bookmarkPosition) instead of walking ~35 keys.  Same
+# invalidation as the memo, by construction: an entry holds the very
+# ``_SONG_META`` tuple it was built under, and a song uses it only when that
+# is the tuple the song itself was built from (any rebuild — a write, a new
+# memo gen, a changed folder album — makes a new tuple).  The song carries
+# that tuple as a ``_MemoSong``; ANY mutation of it through a dict method
+# drops it (getNowPlaying adds keys; ``_tune_child`` copies to a plain dict),
+# so an edited song is serialised generically.  (Its nested lists / dicts
+# are fresh per response, ``_song_expand``, and no caller edits them in
+# place; a caller that ever does must copy the song first.)  Built lazily by the first
+# XML response that lists the song — possibly in ``_ok_async``'s worker
+# thread: a single dict get / set each, GIL-atomic, and a stale entry is
+# only ever ignored.  JSON never builds one (the dict path, orjson).  Pieces
+# are plain strings in a tuple with the meta tuple, so — like the memo —
+# untracked by the cyclic GC.
+_SONG_XML: dict[str, tuple] = {}      # id → (meta tuple, head attrs, tail attrs, children)
+# Whether the current Subsonic request answers in XML (set per request by
+# ``_SubsonicRoute``; True outside one) — a JSON request's songs stay plain
+# dicts, so the JSON path pays nothing for the fragments (``_SongCtx.xml``).
+_SONG_XML_REQ: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "subsonic_song_xml", default=True)
+
+
+class _MemoSong(dict):
+    """A song dict built from the memo: ``_meta`` is the ``_SONG_META`` entry
+    it came from (``None`` once anything mutated it), ``_nh`` / ``_nu`` the
+    number of head / caller keys before the tail ones."""
+
+    __slots__ = ("_tid", "_meta", "_nh", "_nu")
+
+    def __setitem__(self, k, v):
+        self._meta = None
+        dict.__setitem__(self, k, v)
+
+    def __delitem__(self, k):
+        self._meta = None
+        dict.__delitem__(self, k)
+
+    def __ior__(self, other):
+        self._meta = None
+        return dict.__ior__(self, other)
+
+    def pop(self, *a):
+        self._meta = None
+        return dict.pop(self, *a)
+
+    def popitem(self):
+        self._meta = None
+        return dict.popitem(self)
+
+    def setdefault(self, *a):
+        self._meta = None
+        return dict.setdefault(self, *a)
+
+    def update(self, *a, **kw):
+        self._meta = None
+        dict.update(self, *a, **kw)
+
+    def clear(self):
+        self._meta = None
+        dict.clear(self)
+
+
+# The keys ``_song_user`` writes — never part of a cached (shared) fragment.
+_SONG_USER_KEYS = frozenset(("userRating", "starred", "playCount", "played",
+                             "bookmarkPosition"))
+
+
+def _xml_frag(tag: str, part: dict) -> tuple[str, str] | None:
+    """``part``'s attribute string and children string, exactly as
+    ``_xml_dict`` writes them inside one element (``None`` for a part with
+    character data, which a song never has)."""
+    if "_text" in part:
+        return None
+    buf: list[str] = []
+    _xml_dict(buf, tag, part)
+    attrs = buf[0][len(tag) + 1:]
+    kids = "".join(buf[2:-1]) if buf[1] == ">" else ""
+    return attrs, kids
+
+
+def _xml_memo_song(out: list[str], tag: str, song: _MemoSong) -> bool:
+    """Write memo-backed ``song`` as element ``tag`` from its cached XML
+    fragments (built on first use); ``False`` → serialise it generically."""
+    meta = song._meta
+    tid = song._tid
+    nh, nu = song._nh, song._nu
+    frag = _SONG_XML.get(tid)
+    if frag is None or frag[0] is not meta:
+        items = list(dict.items(song))
+        head = dict(items[:nh])
+        if not _SONG_USER_KEYS.isdisjoint(head):
+            return False                # (a caller field in the shared head: never cache)
+        h = _xml_frag(tag, head)
+        tl = _xml_frag(tag, dict(items[nh + nu:]))
+        if h is None or tl is None:
+            return False
+        frag = (meta, h[0], tl[0], h[1] + tl[1])
+        if _SONG_META.get(tid) is meta:      # still current: keep it
+            _SONG_XML[tid] = frag
+    if nu:
+        it = iter(dict.items(song))
+        for _ in range(nh):
+            next(it)
+        u = _xml_frag(tag, dict(next(it) for _ in range(nu)))
+        if u is None or u[1]:
+            return False
+        uattrs = u[0]
+    else:
+        uattrs = ""
+    kids = frag[3]
+    out.append(f"<{tag}{frag[1]}{uattrs}{frag[2]}")
+    out.append(f">{kids}</{tag}>" if kids else " />")
+    return True
 
 
 # (id(store), folder-albums flag, scan roots) → (gen, the store): the store
@@ -1481,6 +1649,7 @@ def _track_to_song(t: dict, ctx: _SongCtx | None = None) -> dict:
         return _song_expand(out)
     tid = t["id"]
     revs = ctx.revs
+    meta = None                         # the memo entry this song comes from
     if revs is None or ctx.fixed_album is not None:
         out, tail, _ = _song_static(t, ctx)             # fresh: no copy needed
     else:
@@ -1491,13 +1660,14 @@ def _track_to_song(t: dict, ctx: _SongCtx | None = None) -> dict:
                 or (meta[2] is not None
                     and meta[2] != _song_folder_album(t, ctx, t.get("dir_hash")))):
             out, tail, folder_album = _song_static(t, ctx)
+            meta = None
             # Only the store's own dict is kept — a copy (a smart playlist's
             # search results) would just displace it.
             if ctx.store.get_track(tid) is t:
                 if (len(_SONG_META) >= _SONG_MEMO_MAX
                         and len(_SONG_META) >= _song_memo_cap(ctx.store)):
                     _song_memo_clear()
-                _SONG_META[tid] = (rev, ctx.memo_gen, folder_album)
+                meta = _SONG_META[tid] = (rev, ctx.memo_gen, folder_album)
                 _SONG_HEAD[tid] = out
                 _SONG_TAIL[tid] = tail
                 _SONG_SRC[tid] = t
@@ -1505,6 +1675,17 @@ def _track_to_song(t: dict, ctx: _SongCtx | None = None) -> dict:
         else:
             out = _SONG_HEAD[tid].copy()
             tail = _SONG_TAIL[tid]
+        if meta is not None and ctx.xml:
+            nh = len(out)
+            _song_user(out, tid, ctx)
+            nu = len(out) - nh
+            out.update(tail)
+            # (XML fragments: valid only when the keys landed head, caller, tail)
+            if len(out) == nh + nu + len(tail):
+                song = _MemoSong(_song_expand(out))
+                song._tid, song._meta, song._nh, song._nu = tid, meta, nh, nu
+                return song
+            return _song_expand(out)
     _song_user(out, tid, ctx)
     out.update(tail)
     return _song_expand(out)
@@ -1948,6 +2129,20 @@ class _NeedScrypt(Exception):
         self.client = client              # (the lockout's client key)
 
 
+class _RefusedAccountPassword(_NeedScrypt):
+    """A non-admin's ``p=`` refused under "Password sign-in for
+    administrators only" (``sso.account_password_refused``): ``_wrap`` spends
+    one dummy scrypt check's time off the loop (as for a wrong password —
+    no timing tells which names exist), then answers error 40."""
+
+
+async def _scrypt_burn(client: str | None, plain: str) -> None:
+    """One dummy scrypt check's time behind ``p=``'s gate (``_scrypt_turn``)."""
+    async with _scrypt_turn(client) as ok:
+        if ok:
+            await asyncio.to_thread(_sso.burn_password_check, plain)
+
+
 # True while the current handler run may raise ``_NeedScrypt`` (``_wrap``'s
 # attempts); anywhere else the scrypt check runs inline, as before.
 _SCRYPT_OFFLOAD: contextvars.ContextVar[bool] = contextvars.ContextVar(
@@ -2125,10 +2320,27 @@ def _resolve_credentials(store, u: str, p: str | None, s: str | None, t: str | N
     # 3. Subsonic password mode (?p=password or ?p=enc:hex).
     if u and p is not None:
         plain = _decode_password(p)
+        cand = store.get_by_username(u) if hasattr(store, "get_by_username") else None
+        if _sso.account_password_refused(cand):
+            # "Password sign-in for administrators only": only a generated app
+            # password — the account password is never checked (no answer
+            # that tells a right password from a wrong one), and the refusal
+            # takes a scrypt check's time like any wrong password.
+            locked = bool(is_locked and (is_locked(u) or is_locked(u, "p")))
+            if (not locked and _sso.is_app_password(store, cand)
+                    and _pw_equal(plain, cand.subsonic_password)):
+                _note_signed_in(store, u)
+                return cand
+            note = getattr(store, "note_failed_attempt", None)
+            if note and not locked:     # (a locked client's tries count no further)
+                note(u, "p")
+            if _SCRYPT_OFFLOAD.get():
+                raise _RefusedAccountPassword(u, plain, client)
+            _sso.burn_password_check(plain)
+            return None
         pre = _PREAUTH.get()
         if pre is not None and pre[0] == u.lower() and _pw_equal(pre[1], plain):
             return pre[2]                       # verified off-loop by _wrap
-        cand = store.get_by_username(u) if hasattr(store, "get_by_username") else None
         if cand is not None and not (is_locked and (is_locked(u) or is_locked(u, "p"))):
             if cand.subsonic_password and _pw_equal(plain, cand.subsonic_password):
                 _note_signed_in(store, u)
@@ -2146,7 +2358,10 @@ def _resolve_credentials(store, u: str, p: str | None, s: str | None, t: str | N
         if not _token_check_allowed(store, u):
             return None
         cand = store.get_by_username(u) if hasattr(store, "get_by_username") else None
-        if cand and cand.subsonic_password:
+        # (a secret that is the login password's copy is the account
+        # password: refused under "Password sign-in for administrators only")
+        if cand and cand.subsonic_password and not (
+                _sso.account_password_refused(cand) and not _sso.is_app_password(store, cand)):
             expected = hashlib.md5(
                 (cand.subsonic_password + s).encode("utf-8")
             ).hexdigest()
@@ -2158,6 +2373,15 @@ def _resolve_credentials(store, u: str, p: str | None, s: str | None, t: str | N
             note(u, "token")
         return None
     return None
+
+
+def _wrong_credentials(message: str) -> str:
+    """A "wrong username or password" message, plus how non-admins sign in
+    while "Password sign-in for administrators only" is in force (the same
+    text for every account, so it tells nothing about one)."""
+    if _sso.password_hidden():
+        return f"{message} {_sso.APP_PASSWORD_HINT}"
+    return message
 
 
 def _bind_auth_client(request) -> None:
@@ -2250,6 +2474,9 @@ def _require_user(
         sb_session = None
     user = _api_key_user(request, u, p, s, t)
     if user is not None:
+        # (what the account sees — core/access.py: every store read of this
+        # request, ``get_store()``'s view included, follows it)
+        _access.bind_user(user)
         return user                          # enabled-checked by the lookup
     _refuse_password_and_token(u, p, s, t)
     user = _resolve_user(request, sb_session, u, p, s, t)
@@ -2257,6 +2484,8 @@ def _require_user(
         if u and s is not None and t is not None:
             # Token mode failed: say which secret it checks and where it is
             # set, instead of a bare "wrong password".
+            if _sso.password_hidden():
+                raise _SubsonicError(40, _wrong_credentials("Wrong username or password."))
             raise _SubsonicError(40, "Wrong username or password. Apps that sign in with "
                                      "a token use your SoniqBoom password, or your Subsonic "
                                      "app password if you generated one (My Account; "
@@ -2264,9 +2493,10 @@ def _require_user(
         if not _has_basic_auth(request) and (not u or (p is None and (s is None or t is None))):
             raise _SubsonicError(10, "Required parameter 'u' and 'p' (or 't' and 's') "
                                      "is missing.")
-        raise _SubsonicError(40, "Wrong username or password.")
+        raise _SubsonicError(40, _wrong_credentials("Wrong username or password."))
     if not user.enabled:
         raise _SubsonicError(40, "Account disabled.")
+    _access.bind_user(user)
     return user
 
 
@@ -2366,10 +2596,15 @@ def _wrap(handler):
             while True:
                 try:
                     return await handler(*args, **kwargs)
+                except _RefusedAccountPassword as need:
+                    await _scrypt_burn(need.client, need.plain)
+                    return _err(40, _wrong_credentials("Wrong username or password."),
+                                fmt=fmt)
                 except _NeedScrypt as need:
                     user = await _scrypt_authenticate(need.username, need.plain, need.client)
                     if user is None:
-                        return _err(40, "Wrong username or password.", fmt=fmt)
+                        return _err(40, _wrong_credentials("Wrong username or password."),
+                                    fmt=fmt)
                     tokens.append((_PREAUTH, _PREAUTH.set(
                         (need.username.lower(), need.plain, user))))
                     tokens.append((_SCRYPT_OFFLOAD, _SCRYPT_OFFLOAD.set(False)))
@@ -3475,7 +3710,11 @@ async def search3(
                       if root else store.filter_tracks(query=q, limit=songCount, offset=songOffset))
         else:
             tracks = []
-    songs = [_track_to_song(t_, ctx) for t_ in tracks]
+    # The store's own dicts (``filter_tracks`` pages are copies minus the
+    # embedding, which no song field reads): only those hit the song memo
+    # and its XML fragments — a 2,000-song page was mapped cold every time.
+    get = store.get_track
+    songs = [_track_to_song(get(t_["id"]) or t_, ctx) for t_ in tracks]
     # Artists / albums: accent-insensitive substring match ("oorni" finds
     # "Lasse Öörni") over name-sorted lists memoised per catalogue snapshot
     # with their folded names, stopping once the requested page is full.
@@ -4011,7 +4250,7 @@ def _next_tune(store, user, raw_id: str, tid: str, sub: int) -> tuple[str, int] 
     t = store.get_track(tid)
     # The current snapshot as is (possibly stale — fine for an album's
     # order): the prewarm never triggers or waits for a catalogue build.
-    c = _ALBUM_LIST_CACHE
+    c = _cat_cache(store)
     cat = c.get("cat") if c.get("store") is store else None
     if cat is None:
         return None
@@ -4273,25 +4512,32 @@ async def download(
 _TOKEN_TTL_SECONDS = 24 * 60 * 60
 
 
-@functools.cache
+_SECRET_CACHE: "bytes | None" = None
+
+
 def _server_secret() -> bytes:
-    """Server-local secret for signing transcode / radio tokens (memoised:
-    the derivation is a 100k-iteration PBKDF2 — ~11 ms on the event loop per
-    call, which a per-station token listing multiplied).  Reuses the same
-    machine-identity-derived key the credential store uses for Fernet —
-    deterministic across restarts on the same host, distinct per host,
-    no separate key file needed."""
+    """Server-local secret for signing transcode / radio / cover tokens: a
+    subkey of the random credential key file (``credentials.subkey``), cached.
+    Without a usable key file, a subkey of the cast links' per-process random
+    secret (``cast_tokens._PROCESS_SECRET``, not cached) — never a fixed value
+    or one derived from the host name."""
+    global _SECRET_CACHE
+    if _SECRET_CACHE is not None:
+        return _SECRET_CACHE
+    from soniqboom.core import cast_tokens
     try:
-        from soniqboom.core.credentials import _derive_key
-        # ``_derive_key`` returns urlsafe-base64-encoded raw bytes; HMAC
-        # works fine with either form, but decoding gives us the raw
-        # 32-byte secret which is the standard Fernet key material.
-        import base64
-        return base64.urlsafe_b64decode(_derive_key())
-    except Exception:
-        # Fallback for test/dev environments — deliberately fixed so
-        # tokens issued in one test run verify in the next.
-        return b"sb-fallback-secret-do-not-use-in-production-32b"
+        from soniqboom.core.credentials import subkey
+        key = subkey(b"subsonic-token-v1")
+    except Exception:                                   # noqa: BLE001
+        log.exception("subsonic: credential key file unusable")
+        key = None
+    if key is None:
+        # (its own subkey of it, so a Subsonic token never verifies as a cast
+        # link or the other way round)
+        return hmac.new(cast_tokens._PROCESS_SECRET, b"subsonic-token-v1",
+                        hashlib.sha256).digest()
+    _SECRET_CACHE = key
+    return key
 
 
 def _sign_token(claims: dict[str, Any]) -> str:
@@ -4860,7 +5106,11 @@ def _cover_token_ok(tok: str, cover_id: str) -> bool:
     claims = _verify_token(tok)
     if not claims or claims.get("typ") != "cover" or claims.get("cid") != cover_id:
         return False
-    return _link_owner_ok(claims) is not None
+    owner = _link_owner_ok(claims)
+    if owner is None:
+        return False
+    _access.bind_user(owner)            # (the link shows what its owner sees)
+    return True
 
 
 def _art_response(data: bytes, media_type: str, etag: str | None) -> Response:
@@ -5640,8 +5890,11 @@ async def get_playlist(
         entry_tracks = [r.model_dump() if hasattr(r, "model_dump") else r for r in _results]
         from soniqboom.core.catalogue_view import hidden_ids
         _hid = hidden_ids(store)
+        # The store's own dicts (the results are TrackMeta copies): only those
+        # hit the song memo — as search3.
+        get = store.get_track
         entries = await _sliced_map(
-            entry_tracks, lambda t_: _track_to_song(t_, ctx)
+            entry_tracks, lambda t_: _track_to_song(get(t_["id"]) or t_, ctx)
             if t_ and t_.get("id") not in _hid else None)
     else:
         # Entries pinned to one tune ({id, subsong}) come back as tune ids —
@@ -6014,11 +6267,11 @@ async def _lyrics_for_track_id(track_id: str) -> dict | None:
         return None
     # Chip / tracker / Amiga formats carry no lyrics a tag reader can find,
     # and an online lookup by "artist + title" for them only ever misses —
-    # ~1 s per call spent sending tune titles to third parties.  MIDI keeps
-    # the full path (karaoke files can carry lyrics).
-    from soniqboom.core.retro import chip_family, is_retro_format
+    # ~1 s per call spent sending tune titles to third parties.  Standard MIDI
+    # keeps the full path (karaoke files can carry lyrics); game MIDI doesn't.
+    from soniqboom.core.retro import lyrics_lookup_ok
     fmt = t.get("format")
-    if is_retro_format(fmt) and chip_family(fmt) != "midi":
+    if not lyrics_lookup_ok(fmt, t.get("genre")):
         return None
     try:
         # Never a tag write from a Subsonic lookup (whatever the
@@ -7722,6 +7975,17 @@ async def get_internet_radio_stations(
         if _logo_url_of(st):
             row["coverArt"] = _station_cover_id(sid)      # OpenSubsonic: the logo
         out.append(row)
+    # The account's own channels (core/channels.py) that answer now: their
+    # stream URL is the capability URL a device plays.
+    from soniqboom.core import channels as _ch
+    if _ch.channels_enabled():
+        from soniqboom.api.channels import _base, stream_url
+        base = None
+        for rec in _ch.get_channel_store().list_for(user.id):
+            if _ch.live(rec, user):
+                base = base or _base(request)
+                out.append({"id": f"channel-{rec['id']}", "name": rec["name"],
+                            "streamUrl": stream_url(base, rec)})
     return _ok({"internetRadioStations": {"internetRadioStation": out}}, fmt=f)
 
 
@@ -8228,6 +8492,8 @@ async def get_now_playing(
     out = []
     for (uid, player), e in sorted(_NOW_PLAYING.items(), key=lambda kv: -kv[1]["at"]):
         tr = store.get_track(e["track"])
+        if tr is None and _library_store().get_track(e["track"]) is not None:
+            continue        # (there, but not for this caller: skipped, kept for the others)
         sub = int(e.get("sub") or 0)
         dur = float(_tune_duration(tr, sub)) if tr else 0.0
         # A tune of unknown length expires like its file would.
@@ -8273,6 +8539,15 @@ async def forget_user(uid: str) -> None:
     await _get_state().delete_user(uid)
     for key in [k for k in _NOW_PLAYING if k[0] == uid]:
         _NOW_PLAYING.pop(key, None)
+    if uid:
+        # Their public share links (core/shares.py) — already dead (the owner
+        # is gone), now removed from the file too.
+        try:
+            from soniqboom.core import shares as _shc
+            await asyncio.to_thread(_shc.get_share_store().delete_owner, uid)
+        except Exception:                  # noqa: BLE001
+            log.warning("The share links of a deleted user could not be removed",
+                        exc_info=True)
 
 
 # ── User management ──────────────────────────────────────────────────────────
@@ -8325,6 +8600,11 @@ async def _account_auth_with_hash(request, sb_session, u, p, s, t) -> tuple[User
     store = get_user_store()
     from soniqboom.core.users import bind_request_client
     client = bind_request_client(request)
+    if _sso.account_password_refused(store.get_by_username(u)):
+        # (the account password signs in nowhere for a non-admin — refused
+        # unchecked, in a wrong password's time; the web UI changes the account)
+        await _scrypt_burn(client, _decode_password(p))
+        raise _SubsonicError(40, _wrong_credentials("Wrong username or password."))
     # scrypt off the event loop, as the web UI's change-password does — behind
     # the same per-client gate as ``p=``.
     hit = None
@@ -8343,8 +8623,14 @@ def _can_download(user) -> bool:
     return getattr(user, "role", None) in ("admin", "edit")
 
 
+def _share_role(user) -> bool:
+    from soniqboom.core import shares as _shc
+    return _shc.owner_may_share(user) and _shc.sharing_enabled()
+
+
 def _user_payload(target: User) -> dict:
-    folders = [x["id"] for x in _music_folders(get_store())] or [_FOLDER_ID]
+    with _access.bound(_access.for_user(target)):   # (the folders THAT account sees)
+        folders = [x["id"] for x in _music_folders(get_store())] or [_FOLDER_ID]
     return {
         "username":          target.username,
         "email":             "",
@@ -8363,7 +8649,8 @@ def _user_payload(target: User) -> dict:
         "podcastRole":       False,
         "streamRole":        True,
         "jukeboxRole":       target.role in ("admin", "edit"),
-        "shareRole":         False,
+        # Public share links (api/shares.py): admin / edit, while sharing is on.
+        "shareRole":         _share_role(target),
         "videoConversionRole": False,
         "folder":            folders,
     }
@@ -8587,8 +8874,9 @@ async def change_password(
     if not own and me.role != "admin":
         raise _SubsonicError(50, "You can only change your own password.")
     try:
-        # Rotates the login password AND the Subsonic API password (the store
-        # keeps them in sync), and ends that user's web sessions.  A change of
+        # Rotates the login password (a Subsonic secret that is a copy of it
+        # follows; a generated app password and the API keys are revoked),
+        # and ends that user's web sessions.  A change of
         # the caller's OWN password applies only over the password this
         # request verified: an administrator's reset landing meanwhile stands.
         await asyncio.to_thread(ustore.set_password, target.id, _decode_password(password),
@@ -8668,12 +8956,12 @@ def any_word(q: str) -> bool:
 
 
 # ── Features SoniqBoom doesn't have: spec-valid empties / clear errors ───────
-# Shares, podcasts, videos and chat have no backing feature.  List endpoints
+# Podcasts, videos and chat have no backing feature (shares do: below).  List endpoints
 # answer with the spec's (empty) collection so clients render "nothing here";
 # mutating / fetching endpoints answer a Subsonic error naming what's missing
 # (code 70 for "that item doesn't exist", 0 for "not supported") — never the
-# SPA's HTML and never a 500.  getUser advertises shareRole / podcastRole =
-# false, so well-behaved clients hide these sections anyway.
+# SPA's HTML and never a 500.  getUser advertises podcastRole = false, so
+# well-behaved clients hide these sections anyway.
 
 def _empty_endpoint(paths: tuple[str, ...], payload: dict):
     async def handler(
@@ -8715,13 +9003,10 @@ def _views(name: str) -> tuple[str, str]:
     return (f"/{name}", f"/{name}.view")
 
 
-_empty_endpoint(_views("getShares"), {"shares": {"share": []}})
 _empty_endpoint(_views("getPodcasts"), {"podcasts": {"channel": []}})
 _empty_endpoint(_views("getNewestPodcasts"), {"newestPodcasts": {"episode": []}})
 _empty_endpoint(_views("getVideos"), {"videos": {"video": []}})
 _empty_endpoint(_views("getChatMessages"), {"chatMessages": {"chatMessage": []}})
-for _name in ("createShare", "updateShare", "deleteShare"):
-    _unsupported_endpoint(_views(_name), 0, "Sharing is not supported by this server.")
 for _name in ("refreshPodcasts", "createPodcastChannel", "deletePodcastChannel",
               "deletePodcastEpisode", "downloadPodcastEpisode"):
     _unsupported_endpoint(_views(_name), 0, "Podcasts are not supported by this server.")
@@ -8731,6 +9016,306 @@ _unsupported_endpoint(_views("getCaptions"), 70, "Video not found.")
 _unsupported_endpoint(("/hls.m3u8", "/hls.m3u8.view", "/hls", "/hls.view"), 0,
                       "HLS streaming is not supported by this server — use stream.")
 _unsupported_endpoint(_views("addChatMessage"), 0, "Chat is not supported by this server.")
+
+
+# ── Shares (public share links — api/shares.py, core/shares.py) ──────────────
+# Subsonic 1.16.1 getShares / createShare / updateShare / deleteShare over the
+# same records as the web UI's share links.  Only while Settings → Services →
+# Public share links is on, and only for accounts with ``shareRole`` (admin /
+# edit — ``core.shares.SHARE_ROLES``); any normal Subsonic sign-in works (an
+# API key or a token too), the mutating ones without the cookie (CSRF), as
+# createPlaylist.  ``url`` is ``<base>/s/<token>``: ``share_base_url`` in
+# SoniqBoom.conf, else the address the request came to (``shares.public_base``).
+# ``createShare`` takes song ids (a tune: ``<id>~<n>``), album ids and playlist
+# ids (their tracks, as they are now — a snapshot); ``expires`` is
+# milliseconds since 1970 (absent: 30 days; 0: never — as ``updateShare``'s 0
+# removes the expiry).  Each user sees and changes their own shares.
+
+def _shares_on() -> None:
+    from soniqboom.core import shares as _shc
+    if not _shc.sharing_enabled():
+        raise _SubsonicError(0, "Sharing is not turned on on this server (Settings \u2192 Services \u2192 "
+                                 "Public share links).")
+
+
+def _share_sharer(user) -> None:
+    if not _share_role(user):
+        raise _SubsonicError(50, "User is not authorized to share.")
+
+
+def _share_items(store, user, ids: list[str]) -> "tuple[list[dict], str, str]":
+    """``(items, kind, name)`` for createShare's ids."""
+    from soniqboom.api.shares import snapshot_wire
+    from soniqboom.core import shares as _shc
+    items: list[dict] = []
+    name = ""
+    kinds = set()
+    # Each tune of a multi-tune file is its own song here (``<id>~<n>``; the
+    # bare id is the default tune): a song shares that tune alone, never the
+    # file's other tunes — as an album's or a playlist's entries.
+    for raw in ids:
+        if not raw:
+            continue
+        tid, n = _split_id(store, raw)
+        t = store.get_track(tid)
+        if t:
+            # (``<id>~<n>`` names a tune; a bare id: the default tune of a
+            # file that can hold several — snapshot_wire)
+            items.append({"id": tid, "subsong": snapshot_wire(t, n if tid != raw else None)})
+            kinds.add("song")
+        else:
+            pl = store._playlists.get(raw)
+            if pl and not pl.get("smart") and store.playlist_readable(pl, user.id):
+                for e in pl.get("track_ids") or ():
+                    etid = e.get("id") if isinstance(e, dict) else e
+                    et = store.get_track(etid) if isinstance(etid, str) else None
+                    if et:
+                        items.append({"id": etid, "subsong": snapshot_wire(
+                            et, e.get("subsong") if isinstance(e, dict) else None)})
+                name = name or str(pl.get("name") or "")
+                kinds.add("playlist")
+            else:
+                album, tracks = _album_and_tracks(store, raw)
+                if album is None:
+                    raise _SubsonicError(70, "Song, album or playlist not found.")
+                items.extend({"id": at["id"], "subsong": snapshot_wire(at, None)}
+                             for at in tracks)
+                name = name or str(album.get("name") or "")
+                kinds.add("album")
+        if len(items) > _shc.MAX_ITEMS:
+            raise _SubsonicError(0, f"A share holds at most {_shc.MAX_ITEMS} songs.")
+    if kinds == {"playlist"} or kinds == {"album"}:
+        kind = "playlist"
+    else:
+        kind = "track" if len(items) == 1 else "tracks"
+        name = ""
+    return items, kind, name
+
+
+def _share_entries(store, user, rec: dict) -> list[dict]:
+    ctx = _song_ctx(store, user)
+    out = []
+    for it in rec.get("items") or ():
+        t = store.get_track(it["id"])
+        if not t:
+            continue
+        song = _track_to_song(t, ctx)
+        n = it.get("subsong")
+        out.append(_tune_child(song, t, n, ctx) if n else song)
+    return out
+
+
+def _share_payload(request: Request, store, user, rec: dict,
+                   entries: "list[dict] | None" = None) -> dict:
+    from soniqboom.api.shares import share_url
+    row = {
+        "id": rec["id"],
+        "url": share_url(request, rec),
+        "description": rec.get("description") or "",
+        "username": user.username,
+        "created": _iso_req(rec.get("created")),
+        "visitCount": int(rec.get("visits") or 0),
+        "entry": entries if entries is not None else _share_entries(store, user, rec),
+    }
+    if rec.get("expires"):
+        row["expires"] = _iso(rec["expires"])
+    if rec.get("last_visited"):
+        row["lastVisited"] = _iso(rec["last_visited"])
+    return row
+
+
+# The latest ``expires`` a client may send: 9999-12-31 in milliseconds.
+_SHARE_EXPIRES_MAX_MS = 253402300799999
+
+
+def _share_expiry(raw: "str | None", *, default_ttl: bool) -> "tuple[bool, float | None]":
+    """``(given, epoch seconds | None)`` from ``expires`` (ms since 1970; 0 or
+    less: no expiry).  A link made or changed here is then capped
+    (``core.shares.capped_expiry``: at most 30 days, never "never") — the
+    response carries the expiry the link got.  Not a number, or past the
+    year 9999: error 10."""
+    if raw is None or str(raw).strip() == "":
+        if default_ttl:
+            from soniqboom.core import shares as _shc
+            return True, time.time() + _shc.DEFAULT_TTL_S
+        return False, None
+    txt = str(raw).strip()
+    if not re.fullmatch(r"-?\d{1,16}", txt):
+        raise _SubsonicError(10, "Invalid 'expires' — milliseconds since 1970, or 0.")
+    ms = int(txt)
+    if ms > _SHARE_EXPIRES_MAX_MS:
+        raise _SubsonicError(10, "Invalid 'expires' — later than the year 9999.")
+    if ms <= 0:
+        return True, None
+    from soniqboom.core import shares as _shc
+    now = time.time()
+    return True, max(now + 60, min(ms / 1000.0, now + _shc.MAX_TTL_S))
+
+
+def _share_made(request: Request, user, sb_session, u, p, s, t) -> dict:
+    """How this request signed in, for the link it makes (``made`` — links
+    follow the credential and the password: core/shares.py): an API key (its
+    id), the generated app password, token or password mode, or the web
+    session's cookie on a same-origin call (``rest_session`` — through /rest
+    still an app channel: capped).  ``pw``, the password binding, is the
+    CREDENTIAL's own — the session's record, the key's or app password's
+    (``api_key_pw`` / ``app_password_pw``) — read at once after sign-in, so
+    a request signed in before a password change never mints a link bound to
+    the new one (``shares.refusal`` checks it again on insert)."""
+    from soniqboom.core.users import _pw_binding, _token_hash
+    store = get_user_store()
+    qp = request.query_params
+    if qp.get("apiKey") is not None:
+        kid = getattr(request.state, "sb_api_key_id", None)
+        return {"via": "apikey", "ref": kid,
+                "pw": store.api_key_pw(user.id, kid) if kid else None}
+    custom = getattr(store, "_ss_custom", {}).get(user.id) is True
+    pw = _pw_binding(user.password_hash)
+    if s is not None and t is not None:
+        if custom:
+            return {"via": "app_password", "ref": None, "pw": store.app_password_pw(user.id)}
+        return {"via": "token", "ref": None, "pw": pw}
+    if u or p is not None or _has_basic_auth(request):
+        plain = _decode_password(p) if p is not None else None
+        if custom and plain is not None and plain == (user.subsonic_password or None):
+            return {"via": "app_password", "ref": None, "pw": store.app_password_pw(user.id)}
+        return {"via": "password", "ref": None, "pw": pw}
+    if sb_session:
+        ref = _token_hash(sb_session)
+        return {"via": "rest_session", "ref": ref, "pw": store.session_pw(ref, user.id)}
+    return {"via": "password", "ref": None, "pw": pw}
+
+
+@_route("/getShares")
+@_route("/getShares.view")
+@_wrap
+async def get_shares(
+    request: Request,
+    sb_session: str | None = Cookie(default=None),
+    u: str | None = Query(default=None),
+    p: str | None = Query(default=None),
+    s: str | None = Query(default=None),
+    t: str | None = Query(default=None),
+    f: str = Query(default="xml"),
+):
+    user = _require_user(request, sb_session, u, p, s, t)
+    from soniqboom.core import shares as _shc
+    # (listed while sharing is off too: a leaked link can be deleted first)
+    store = get_store()
+    rows = [_share_payload(request, store, user, r)
+            for r in _shc.get_share_store().list_for(user.id)]
+    return _ok({"shares": {"share": rows}}, fmt=f)
+
+
+@_route("/createShare")
+@_route("/createShare.view")
+@_wrap
+async def create_share(
+    request: Request,
+    id: list[str] = Query(default_factory=list),
+    description: str | None = Query(default=None),
+    expires: str | None = Query(default=None),
+    sb_session: str | None = Cookie(default=None),
+    u: str | None = Query(default=None),
+    p: str | None = Query(default=None),
+    s: str | None = Query(default=None),
+    t: str | None = Query(default=None),
+    f: str = Query(default="xml"),
+):
+    user = _require_user_no_cookie(request, sb_session, u, p, s, t)
+    _shares_on()
+    _share_sharer(user)
+    made = _share_made(request, user, sb_session, u, p, s, t)     # (before any await: see there)
+    if not id:
+        raise _SubsonicError(10, "Required parameter 'id' is missing.")
+    store = get_store()
+    items, kind, name = _share_items(store, user, id)
+    if not items:
+        raise _SubsonicError(70, "Nothing to share.")
+    _given, exp = _share_expiry(expires, default_ttl=True)
+    # (everything that may make ``_wrap`` run the handler again — a stale
+    # catalogue snapshot — happens before the share is made: never two)
+    entries = _share_entries(store, user, {"items": items})
+    from soniqboom.core import shares as _shc
+    try:
+        rec = await asyncio.to_thread(
+            _shc.get_share_store().create, user.id, items, kind=kind, name=name,
+            description=description or "", expires=exp, made=made)
+    except _shc.ShareLimit as e:
+        raise _SubsonicError(0, str(e))
+    except _shc.ShareRefused as e:
+        raise _SubsonicError(50, str(e))
+    return _ok({"shares": {"share": [_share_payload(request, store, user, rec, entries)]}},
+               fmt=f)
+
+
+def _own_share(user, share_id: str) -> dict:
+    from soniqboom.core import shares as _shc
+    rec = _shc.get_share_store().get(share_id)
+    if rec is None or rec["owner"] != user.id:
+        raise _SubsonicError(70, "Share not found.")
+    return rec
+
+
+@_route("/updateShare")
+@_route("/updateShare.view")
+@_wrap
+async def update_share(
+    request: Request,
+    id: str = Query(...),
+    description: str | None = Query(default=None),
+    expires: str | None = Query(default=None),
+    sb_session: str | None = Cookie(default=None),
+    u: str | None = Query(default=None),
+    p: str | None = Query(default=None),
+    s: str | None = Query(default=None),
+    t: str | None = Query(default=None),
+    f: str = Query(default="xml"),
+):
+    user = _require_user_no_cookie(request, sb_session, u, p, s, t)
+    _shares_on()
+    _share_sharer(user)
+    rec = _own_share(user, id)
+    from soniqboom.core import shares as _shc
+    if _shc.is_web(rec.get("made")):
+        # (an app changes only the links apps made; a link made in the web
+        # player is changed there — a leaked app credential can't keep the
+        # owner's web links alive)
+        raise _SubsonicError(50, "This link was made in the web player — change it there.")
+    fields: dict = {}
+    if description is not None:
+        fields["description"] = description
+    given, exp = _share_expiry(expires, default_ttl=False)
+    if given:
+        fields["expires"] = exp
+    from soniqboom.core import shares as _shc
+    await asyncio.to_thread(_shc.get_share_store().update, id,
+                            via=_share_made(request, user, sb_session, u, p, s, t), **fields)
+    return _ok(fmt=f)
+
+
+@_route("/deleteShare")
+@_route("/deleteShare.view")
+@_wrap
+async def delete_share(
+    request: Request,
+    id: str = Query(...),
+    sb_session: str | None = Cookie(default=None),
+    u: str | None = Query(default=None),
+    p: str | None = Query(default=None),
+    s: str | None = Query(default=None),
+    t: str | None = Query(default=None),
+    f: str = Query(default="xml"),
+):
+    user = _require_user_no_cookie(request, sb_session, u, p, s, t)
+    # (allowed while sharing is off: a leaked link can be ended at once)
+    _own_share(user, id)
+    from soniqboom.core import shares as _shc
+    try:
+        await asyncio.to_thread(_shc.get_share_store().delete, id)
+    except _shc.ShareWriteError as e:
+        raise _SubsonicError(0, str(e))
+    return _ok(fmt=f)
 
 
 # ── Unknown-method catch-all — MUST stay the LAST route on this router ───────

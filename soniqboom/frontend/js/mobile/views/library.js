@@ -576,7 +576,7 @@ export function mountLibrary(root, ctx) {
     for (let i = 0; i < ids.length; i += 5000) {          // (the server's cap per request)
       const r = await fetch('/api/tracks/meta/batch', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ ids: ids.slice(i, i + 5000) }), credentials: 'same-origin',
+        body: JSON.stringify({ ids: ids.slice(i, i + 5000), fields: 'list' }), credentials: 'same-origin',
       });
       if (!r.ok) throw new Error(`HTTP ${r.status}`);
       for (const row of (await r.json()) || []) if (row && row.id) fresh.set(row.id, row);
@@ -983,7 +983,7 @@ export function mountLibrary(root, ctx) {
       if (crumb.extraField) params.set(crumb.extraField, crumb.extraValue);
       url = `${crumb.url || '/api/search/filter'}?${params}`;
     } else {
-      url = `/api/tracks?limit=${PAGE_SIZE}&offset=${offset}`;
+      url = `/api/tracks?limit=${PAGE_SIZE}&offset=${offset}&fields=list`;
     }
 
     let again = false;
@@ -1636,7 +1636,7 @@ export function mountLibrary(root, ctx) {
       const q = (o) => new URLSearchParams(o).toString();
       const [cRes, tRes] = await Promise.all([
         fetch(`/api/fstree/children?${q({ path: lv.path, root: lv.root })}`),
-        fetch(`/api/fstree/tracks-with-meta?${q({ path: lv.path, recursive: 'false', offset: '0', limit: String(PAGE_SIZE) })}`),
+        fetch(`/api/fstree/tracks-with-meta?${q({ path: lv.path, recursive: 'false', offset: '0', limit: String(PAGE_SIZE), fields: 'list' })}`),
       ]);
       if (gen !== viewGen) return;
       if (cRes.status === 404 || tRes.status === 404) {
@@ -1684,7 +1684,7 @@ export function mountLibrary(root, ctx) {
     const gen = viewGen;
     let again = false;
     try {
-      const q = new URLSearchParams({ path: lv.path, recursive: 'false', offset: String(lv.offset), limit: String(PAGE_SIZE) });
+      const q = new URLSearchParams({ path: lv.path, recursive: 'false', offset: String(lv.offset), limit: String(PAGE_SIZE), fields: 'list' });
       const r = await fetch(`/api/fstree/tracks-with-meta?${q}`);
       const j = r.ok ? await r.json() : null;
       if (gen !== viewGen || curLevel() !== lv) return;

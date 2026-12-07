@@ -8,6 +8,7 @@
 // version bump needed in index.html for player.js (queue/race/EQ chain fixes)
 import { TRACKER_FORMAT_NAMES, CHIP_FORMAT_NAMES, XMP_FORMAT_NAMES, ZX_FORMAT_NAMES, MIDI_FORMAT_NAMES, Toast, subsongWireToTune, subsongStartOf, staticArtUrl,
          levelingGain, loudnessTuneKey, measuredLoudness } from './utils.js';
+import { fmtDur } from './utils.js';
 // Experimental, flag-gated in-browser SID playback (see sid-wasm-player.js).
 // Remove the feature by deleting this import + the one branch it guards below.
 import { sidWasmPlaybackEnabled, isC64SidTrack, renderSidForPlayback,
@@ -828,6 +829,8 @@ export const Player = (() => {
     clearInterval(x.timer);
     x.timer = setInterval(_xfStep, XF_STEP_MS);
   }
+  // The element's playback rate (1 unless slowed): media seconds → wall clock.
+  function _xfRate() { const r = Number(audio.playbackRate); return r > 0 ? r : 1; }
   // The tail couldn't take over: fade the track out where it plays.
   function _xfFallBack(x) {
     if (_xf !== x || x.mode !== 'arming') return;
@@ -837,7 +840,9 @@ export const Player = (() => {
     x.mode = 'fadeout';
     _crossfading = false;                          // ('ended' moves on to the next track)
     const left = (_duration() || 0) - (audio.currentTime || 0);
-    x.durMs = Math.max(200, left * 1000);
+    // (the fade runs on the wall clock, ``left`` is media time: a slowed
+    // element — the Track Info Piano tab's slow play — takes 1 / rate longer)
+    x.durMs = Math.max(200, left * 1000 / _xfRate());
     _xfRun(x);
   }
   // Near the end (``remaining`` s left, ``xfade`` s set): begin the crossfade.
@@ -854,7 +859,7 @@ export const Player = (() => {
     _xfRouteTail(tail);
     const on = (ev, fn) => { tail.addEventListener(ev, fn); x.listeners.push([ev, fn]); };
     // Leave a little time for the switch, else fade where it plays.
-    x.armTimer = setTimeout(() => _xfFallBack(x), Math.max(150, Math.min(2000, (remaining - 0.4) * 1000)));
+    x.armTimer = setTimeout(() => _xfFallBack(x), Math.max(150, Math.min(2000, (remaining - 0.4) * 1000 / _xfRate())));
     on('loadedmetadata', () => {
       if (_xf !== x) return;
       try { tail.currentTime = Math.min((audio.currentTime || 0) + XF_LEAD_S, (tail.duration || Infinity) - 0.05); } catch (_) { _xfFallBack(x); }
@@ -1727,10 +1732,7 @@ export const Player = (() => {
 
   // ── Helpers ───────────────────────────────────────────────────────────────
   function fmt(sec) {
-    if (!isFinite(sec) || sec < 0) return '0:00';
-    const m = Math.floor(sec / 60);
-    const s = Math.floor(sec % 60).toString().padStart(2, '0');
-    return `${m}:${s}`;
+    return fmtDur(sec, { empty: '0:00' });
   }
 
   /** Best-effort duration.
@@ -3742,7 +3744,48 @@ export const Player = (() => {
   // Roon all keep the queue across a refresh.  The previous behaviour
   // dumped a carefully-built listening session on every F5.  Save the
   // queue + index to localStorage on change; restore on construction.
+  //
+  // Stored compactly (``v: 2``): only the current entry and a few around it
+  // (``Q_NEAR_*``) as rows, so the bar shows the track at once and offline;
+  // every other library entry as its id — a string, or ``{r: id, …pins}`` for
+  // one tune of a multi-tune file (``Q_PIN_KEYS``).  The ids are hydrated on
+  // restore via /api/tracks/meta/batch (``_hydrateQueueStubs``); entries the
+  // server can't hand back by id (stations, streams, unscanned files) are
+  // stored whole.  A save from before (rows only) restores as it always did.
   let _saveQueueTimer = null;
+  const Q_NEAR_BEFORE = 5, Q_NEAR_AFTER = 20;
+  const Q_PIN_KEYS = ['subsong', 'subsongTotal', 'subsongStart', 'subsongLabel', 'tune_lengths', 'duration'];
+  // Fields no queue / player / list code reads from a row (the server's
+  // ``search_sets.LIST_DROP`` — a test keeps this a subset of it): left out of
+  // the stored rows.
+  const Q_ROW_DROP = ['embedding', 'stil', 'instruments', 'patterns', 'songdb_fields', 'scene_use'];
+  const _qStubs = new WeakSet();          // restored entries still waiting for their row
+  function _qByIdOk(t) {
+    return !!t && typeof t === 'object' && typeof t.id === 'string' && !!t.id
+      && !t.station && !t.stream && t._scanned !== false;
+  }
+  function _qEncode(from, to) {
+    const out = new Array(Math.max(0, to - from));
+    for (let i = from; i < to; i++) {
+      const t = queue[i];
+      const near = i >= queueIdx - Q_NEAR_BEFORE && i <= queueIdx + Q_NEAR_AFTER;
+      if (!_qByIdOk(t) || (near && !_qStubs.has(t))) {
+        if (t && typeof t === 'object' && Q_ROW_DROP.some(k => k in t)) {
+          const row = { ...t };
+          for (const k of Q_ROW_DROP) delete row[k];
+          out[i - from] = row;
+        } else out[i - from] = t;
+        continue;
+      }
+      let ref = null;
+      if (Number.isInteger(t.subsong)) {
+        ref = { r: t.id };
+        for (const k of Q_PIN_KEYS) if (t[k] !== undefined) ref[k] = t[k];
+      }
+      out[i - from] = ref || t.id;
+    }
+    return out;
+  }
   function _saveQueueSoon() {
     if (_saveQueueTimer) clearTimeout(_saveQueueTimer);
     _saveQueueTimer = setTimeout(_saveQueueNow, 250);
@@ -3761,7 +3804,7 @@ export const Player = (() => {
         to   = Math.min(queue.length, queueIdx + 100);
       }
       const tracks = (from === 0 && to === queue.length) ? queue : queue.slice(from, to);
-      const data = { tracks, idx: queueIdx - from, shuffle, savedAt: Date.now() };
+      const data = { v: 2, tracks: _qEncode(from, to), idx: queueIdx - from, shuffle, savedAt: Date.now() };
       if (_src) {
         // Tail rows that were loaded but NOT stored must be fetched again after
         // a reload.  Back the resume offset up by that many rows plus one page
@@ -3801,14 +3844,15 @@ export const Player = (() => {
         // survives the reload) — or nothing.
         try {
           const a = Math.max(0, queueIdx - 20), b = Math.min(queue.length, queueIdx + 300);
-          const small = { tracks: queue.slice(a, b), idx: queueIdx - a, shuffle, savedAt: data.savedAt };
+          const part = queue.slice(a, b);
+          const small = { v: 2, tracks: _qEncode(a, b), idx: queueIdx - a, shuffle, savedAt: data.savedAt };
           if (data.src) {
             small.src = { ...data.src, extras: data.src.extras.slice(-2000),
-                          pos: small.tracks.map(t => { const v = _ordPos.get(t); return v == null ? null : v; }) };
+                          pos: part.map(t => { const v = _ordPos.get(t); return v == null ? null : v; }) };
           }
           if (data.orig) small.orig = data.orig;
-          small.played = small.tracks.map(t => (t && typeof t === 'object' && _played.has(t) ? 1 : 0));
-          const sman = small.tracks.map(t => (t && _manual.has(t) ? 1 : 0));
+          small.played = part.map(t => (t && typeof t === 'object' && _played.has(t) ? 1 : 0));
+          const sman = part.map(t => (t && _manual.has(t) ? 1 : 0));
           if (sman.includes(1)) small.man = sman;
           localStorage.setItem('sb_queue', JSON.stringify(small));
         } catch (_) {
@@ -3823,7 +3867,18 @@ export const Player = (() => {
       if (!raw) return;
       const data = JSON.parse(raw);
       if (Array.isArray(data?.tracks) && data.tracks.length) {
-        queue = data.tracks;
+        // (an id → a stub of the entry, filled in by _hydrateQueueStubs)
+        let stubs = 0;
+        queue = data.tracks.map((e) => {
+          if (typeof e === 'string') e = { id: e };
+          else if (e && typeof e === 'object' && typeof e.r === 'string' && !('id' in e)) {
+            const { r, ...pins } = e;
+            e = { id: r, ...pins };
+          } else return e;
+          _qStubs.add(e);
+          stubs++;
+          return e;
+        });
         queueIdx = Math.max(0, Math.min(data.tracks.length - 1, data.idx ?? 0));
         // Which rows played before the reload (the current one always did).  A
         // save from before this was recorded falls back to "everything behind it".
@@ -3872,8 +3927,71 @@ export const Player = (() => {
         // Play themselves (browsers block autoplay without interaction
         // anyway).  The player bar shows what Play will start.
         _emitCue();
+        if (stubs) _hydrateQueueStubs();
       }
     } catch { /* malformed — ignore */ }
+  }
+  // The restored entries saved as ids get their rows (/api/tracks/meta/batch),
+  // in place: each object keeps its identity in _played / _manual / _ordPos,
+  // and a pinned tune keeps its own fields.  An id the library no longer holds
+  // leaves the queue (not the current entry: it may be playing).  With the
+  // server out of reach or failing, the entries stay — a downloaded track takes
+  // its title from the offline index — and are asked for again: once the
+  // browser is back online, and after 5, 10, 20, 40 and 80 s.
+  let _qHydrateTries = 0, _qOnlineWait = false;
+  async function _hydrateQueueStubs() {
+    const stubs = queue.filter(t => t && _qStubs.has(t));
+    if (!stubs.length) return;
+    const ids = [...new Set(stubs.map(t => t.id))];
+    const byId = new Map();
+    try {
+      for (let i = 0; i < ids.length; i += 5000) {        // (the server's cap per request)
+        const r = await fetch('/api/tracks/meta/batch', {
+          method: 'POST', credentials: 'same-origin',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ ids: ids.slice(i, i + 5000), fields: 'list' }),
+        });
+        if (!r.ok) throw new Error('HTTP ' + r.status);
+        for (const row of (await r.json()) || []) if (row && row.id) byId.set(row.id, row);
+      }
+    } catch (_) {
+      let ix = null;
+      try { ix = JSON.parse(localStorage.getItem('sb_offline_index') || 'null'); } catch (_) {}
+      for (const t of stubs) {
+        const d = ix && ix[t.id];
+        if (d && !t.title) Object.assign(t, { title: d.title || '', artist: d.artist || '', format: d.format || '' });
+      }
+      if (!_qOnlineWait && typeof window !== 'undefined' && window.addEventListener) {
+        _qOnlineWait = true;
+        window.addEventListener('online', () => { _qOnlineWait = false; _hydrateQueueStubs(); }, { once: true });
+      }
+      if (_qHydrateTries < 5) setTimeout(_hydrateQueueStubs, 5000 * 2 ** _qHydrateTries++);
+      emit('queuechange', { queue, queueIdx });
+      _emitCue();
+      return;
+    }
+    _qHydrateTries = 0;
+    const gone = new Set();
+    for (const t of stubs) {
+      if (!_qStubs.has(t)) continue;                      // (another pass filled it meanwhile)
+      const row = byId.get(t.id);
+      if (!row) { gone.add(t); continue; }
+      const pins = {};
+      for (const k of Q_PIN_KEYS) if (t[k] !== undefined) pins[k] = t[k];
+      if (!('offline' in row)) delete t.offline;          // (a re-check's flag from before: the row says now)
+      Object.assign(t, row, pins);
+      _qStubs.delete(t);
+    }
+    gone.delete(queue[queueIdx]);
+    if (gone.size) {
+      const cur = queue[queueIdx];
+      queue = queue.filter(t => !gone.has(t));
+      const at = queue.indexOf(cur);
+      queueIdx = at >= 0 ? at : Math.max(0, Math.min(queueIdx, queue.length - 1));
+    }
+    emit('queuechange', { queue, queueIdx });
+    _emitCue();
+    _saveQueueSoon();
   }
   // Restore on next microtask so callers binding to ``queuechange``
   // during their own init have time to attach listeners.
@@ -4663,10 +4781,14 @@ export const Player = (() => {
     return add.length;
   }
 
+  // Returns what reinsertInQueue() needs to put the entry back (undefined when
+  // there was no entry ``idx``).
   function removeFromQueue(idx) {
     if (idx < 0 || idx >= queue.length) return;
     const wasCurrent = (idx === queueIdx);
     const gone = queue[idx];
+    const rec = { track: gone, current: wasCurrent, extra: !!(gone && gone.id && _shufExtras.has(gone.id)),
+                  successor: null };
     queue = queue.filter((_, i) => i !== idx);
     // Taken out before it played: it is an ordinary member of the shuffle pass
     // again (queuing it by hand had marked it "plays outside the order").
@@ -4690,15 +4812,38 @@ export const Player = (() => {
         emit('statechange', { playing: false });
         emit('queuechange', { queue, queueIdx });
         _saveQueueSoon();
-        return;
+        return rec;
       }
       queueIdx = Math.min(queueIdx, queue.length - 1);
       // Property: after this call, the current track is in the queue
       // (we just loaded queue[queueIdx]) — satisfies the invariant.
       _startTrack(queue[queueIdx]);
+      rec.successor = queue[queueIdx];
     }
     emit('queuechange', { queue, queueIdx });
     _saveQueueSoon();
+    return rec;
+  }
+
+  // Undo of removeFromQueue(): ``rec`` (its result) goes back in at ``at``.
+  // The entry that was playing plays again (from its start) — while what its
+  // removal started is still the current one; otherwise what plays now keeps
+  // playing and its marker follows it.
+  function reinsertInQueue(at, rec) {
+    if (!rec || !rec.track) return false;
+    const replay = rec.current && (rec.successor ? queue[queueIdx] === rec.successor : queueIdx < 0);
+    at = Math.max(0, Math.min(queue.length, at | 0));
+    queue = [...queue.slice(0, at), rec.track, ...queue.slice(at)];
+    if (rec.extra && rec.track.id) _shufExtras.add(rec.track.id);
+    if (replay) {
+      queueIdx = at;
+      _playCurrent();                 // (emits queuechange, saves)
+      return true;
+    }
+    if (queueIdx >= at) queueIdx++;
+    emit('queuechange', { queue, queueIdx });
+    _saveQueueSoon();
+    return true;
   }
 
   function moveInQueue(fromIdx, toIdx) {
@@ -5802,7 +5947,7 @@ export const Player = (() => {
                       ordNext: _ordNext, shufNext: _shufNext, ended: _srcEnded,
                       hasMore: _srcHasMore() } : null;
     },
-    addToQueue, addAllToQueue, playNext, insertAfterTrack, removeFromQueue, moveInQueue,
+    addToQueue, addAllToQueue, playNext, insertAfterTrack, removeFromQueue, reinsertInQueue, moveInQueue,
     playStation, stopStation, updateStationArt, setStationNowPlaying,
     get stationMode() { return _stationMode; },
     get station()     { return _station; },
@@ -5853,6 +5998,8 @@ export const Player = (() => {
     // Why auto-play passes ``t`` by ('offline' | 'unplayable' | 'broken' | 'corrupt' |
     // 'short' | '') — the queue panel's reasons, the multi-room master's skip.
     skipReason(t)            { return _skipReason(t); },
+    // Does the server render ``t`` (SID, trackers, Amiga, chip formats, MIDI…)?
+    isRenderedTrack(t)       { return _isRenderedTrack(t); },
     // The own length of the tune entry ``t`` plays (seconds, 0 = unknown).
     tuneLength(t)            { return t && typeof t === 'object' ? _tuneLen(t) : 0; },
     reanchorOrdered()        { _ordReanchor = true; if (_srcMode === 'ordered') _srcEnded = false; },

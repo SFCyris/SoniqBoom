@@ -1,5 +1,6 @@
 # On every version tag (e.g. `git tag v1.5.1 && git push origin v1.5.1`) this:
-#   1. publishes a source zip as a GitHub release asset, together with the
+#   1. publishes a source zip as a GitHub release asset (with its .sha256 and
+#      the .install-inputs digest the in-app upgrade reads), together with the
 #      upstream source code of the third-party programs in the Docker image
 #      (scripts/collect_third_party_sources.sh),
 #   2. builds + pushes a multi-arch Docker image to GHCR:
@@ -49,12 +50,22 @@ jobs:
           #   https://github.com/SFCyris/SoniqBoom/releases/latest/download/soniqboom-latest.zip
           cp "$ZIP" soniqboom-latest.zip
           echo "Built $ZIP ($(du -h "$ZIP" | cut -f1))"
+          # The checksums the in-app upgrade (core/updater) verifies the ZIP
+          # with — it refuses a release without one — in sha256sum's format.
+          sha256sum "$ZIP" > "$ZIP.sha256"
+          sha256sum soniqboom-latest.zip > soniqboom-latest.zip.sha256
+          # What install.sh installs outside Python (system packages, native
+          # renderers): when it differs from what an install last ran
+          # install.sh with, the upgrade ends with "run bash install.sh".
+          INPUTS="soniqboom-${VERSION}.install-inputs"
+          python3 soniqboom/core/install_inputs.py . > "$INPUTS"
+          ASSETS=("$ZIP" "$ZIP.sha256" soniqboom-latest.zip soniqboom-latest.zip.sha256 "$INPUTS")
           # Create the release (with auto-generated notes); if it already
           # exists (e.g. a re-run), just (re)upload the assets instead.
-          gh release create "${GITHUB_REF_NAME}" "$ZIP" soniqboom-latest.zip \
+          gh release create "${GITHUB_REF_NAME}" "${ASSETS[@]}" \
               --title "SoniqBoom ${GITHUB_REF_NAME}" \
               --generate-notes \
-            || gh release upload "${GITHUB_REF_NAME}" "$ZIP" soniqboom-latest.zip --clobber
+            || gh release upload "${GITHUB_REF_NAME}" "${ASSETS[@]}" --clobber
 
       - name: Attach third-party source code
         env:
@@ -113,6 +124,9 @@ jobs:
           cache-from: type=gha,scope=${{ env.PSLUG }}
           cache-to: type=gha,mode=max,scope=${{ env.PSLUG }}
           outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=true
+          # (the update notice tells the release image from a local build)
+          build-args: |
+            SONIQBOOM_INSTALL_TYPE=docker-prebuilt
 
       - name: Export digest
         run: |

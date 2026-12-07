@@ -291,7 +291,10 @@ async def test_playlists_folders_and_the_duplicates_view_still_list_them_marked(
     entries = [ulib.ids_a[0], ulib.ids_a[5], ulib.ids_a[2]]
     s.create_playlist("pl1", "Mixed", track_ids=entries)
     s.create_playlist("pl2", "Smart", query="zork")
-    # a duplicate group whose primary is broken
+    # a duplicate group whose primary is broken (set by hand: the library's
+    # own writes are taken as re-grouped, or the Duplicates view would
+    # re-group them by their tags first)
+    s.take_dup_dirty()
     s.update_track_fields_batch([(ulib.ids_a[0], {"duplicate_group_id": "gx",
                                                   "is_duplicate_primary": True}),
                                  (ulib.ids_a[6], {"duplicate_group_id": "gx",

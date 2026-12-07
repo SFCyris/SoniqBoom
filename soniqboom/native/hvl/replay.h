@@ -1,4 +1,6 @@
 
+#include <stdio.h>
+
 // Woohoo!
 #define MAX_CHANNELS 16
 
@@ -209,5 +211,12 @@ struct hvl_tune *hvl_LoadTune( TEXT *name, uint32 freq, uint32 defstereo );
 void hvl_FreeTune( struct hvl_tune *ht );
 struct hvl_tune *hvl_reset( uint8 *buf, uint32 buflen, uint32 defstereo, uint32 freq, BOOL freeit );
 int32 hvl_FindLoudest( struct hvl_tune *ht, int32 maxframes, BOOL usesongend );
+
+/* SoniqBoom (2026-12-05): voices left out of the mix (bit i: voice i; they
+** play on, silent) and a log of the steps played, with the output frame
+** each is played at (hvl2wav -m / -n; replay.c). */
+extern uint32 hvl_MuteMask;
+extern FILE  *hvl_StepLog;
+extern uint32 hvl_LogFrame;
 
 

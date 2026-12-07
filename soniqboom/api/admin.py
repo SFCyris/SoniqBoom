@@ -983,6 +983,29 @@ async def admin_scan_resume(_tok: str = Depends(_require_token)):
     return {"paused": False, "flipped": flipped}
 
 
+@router.post("/scan/stop")
+async def admin_scan_stop(_tok: str = Depends(_require_token)):
+    """Stop the running scans (local and shares) and drop the queued ones.
+
+    What was already read is kept (committed); a stopped scan removes
+    nothing — no stale or ghost cleanup on a partial walk — and the pause is
+    cleared.  The next automatic or manual scan runs normally.  Waits up to
+    10 s for the scans to end (``ended``); a scan still ending then sends its
+    own ``running: false, stopped: true`` frame.  409 when nothing runs.
+    """
+    from soniqboom.core.scanner import get_progress, scans_stopping, stop_scan
+    res = stop_scan()
+    if not res["stopping"] and not res["dropped"] and not scans_stopping():
+        raise HTTPException(409, "No scan is running.")
+    from soniqboom.api.library import _broadcast
+    await _broadcast({"event": "scan_progress", **get_progress().to_dict()})
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + 10.0
+    while scans_stopping() and loop.time() < deadline:
+        await asyncio.sleep(0.05)
+    return {"stopped": True, "ended": not scans_stopping(), **res}
+
+
 # ── Remote freshness ─────────────────────────────────────────────────────────
 #
 # Adaptive background polling for FTP/SMB/WebDAV shares that don't
@@ -1691,7 +1714,7 @@ async def admin_restart(_tok: str = Depends(_require_token)):
 async def admin_services_list(_tok: str = Depends(_require_token)):
     """Return the current enable-state of every optional access service."""
     from soniqboom.config import (
-        SERVICE_NAMES, SERVICE_LABELS, is_service_enabled,
+        SERVICE_LIVE, SERVICE_NAMES, SERVICE_LABELS, is_service_enabled,
     )
     return {
         "services": [
@@ -1699,6 +1722,7 @@ async def admin_services_list(_tok: str = Depends(_require_token)):
                 "name":    n,
                 "label":   SERVICE_LABELS.get(n, n),
                 "enabled": is_service_enabled(n),
+                "live":    n in SERVICE_LIVE,
             }
             for n in SERVICE_NAMES
         ],
@@ -1712,12 +1736,12 @@ async def admin_services_set(
     _tok: str = Depends(_require_token),
 ):
     """Set ``services.<name>`` to ``payload["enabled"]`` (boolean)."""
-    from soniqboom.config import SERVICE_NAMES, set_service_enabled
+    from soniqboom.config import SERVICE_LIVE, SERVICE_NAMES, set_service_enabled
     if name not in SERVICE_NAMES:
         raise HTTPException(404, f"Unknown service: {name}")
     enabled = _flag(payload.get("enabled"))
     set_service_enabled(name, enabled)
-    return {"name": name, "enabled": enabled, "needs_restart": True}
+    return {"name": name, "enabled": enabled, "needs_restart": name not in SERVICE_LIVE}
 
 
 # ── Network shares ──────────────────────────────────────────────────────────
@@ -2548,7 +2572,7 @@ _PROBE_RENDERER_SPECS = (
     ("mdxrender", "mdxrender_path"), ("gt2reloc", "gt2reloc_path"),
     ("sunvoxrender", "sunvoxrender_path"), ("furnace", "furnace_path"),
     ("xmprender", "xmprender_path"), ("sawteethrender", "sawteethrender_path"),
-    ("midirender", "midirender_path"),
+    ("soundmonrender", "soundmonrender_path"), ("midirender", "midirender_path"),
 )
 
 
@@ -2664,6 +2688,7 @@ _VERSION_PATTERNS = {
     "furnace": r"Furnace version\s+v?(\d+(?:\.\d+)*)",
     "xmprender": r"xmprender\s+v?(\d[\w.\-]*)",
     "sawteethrender": r"sawteethrender\s+v?(\d[\w.\-]*)",
+    "soundmonrender": r"soundmonrender\s+v?(\d[\w.\-]*)",
 }
 _VERSION_ANY = r"(?<![\w.])v?(\d+(?:\.\d+)+[\w.\-+]*|r\d+\w*)"
 
@@ -3001,6 +3026,7 @@ async def check_renderers(_tok: str = Depends(_require_token)):
                      "path": which_renderer("furnace") or ""}),
         "xmprender": _check(settings.xmprender_path, "xmprender"),
         "sawteethrender": _check(settings.sawteethrender_path, "sawteethrender"),
+        "soundmonrender": _check(settings.soundmonrender_path, "soundmonrender"),
         "midirender": _check(settings.midirender_path, "midirender"),
         # Clean keys — they double as the frontend's element-id suffixes
         # (renderer-icon-<key>); the "bundled" note lives in the label.
@@ -3020,7 +3046,7 @@ async def check_renderers(_tok: str = Depends(_require_token)):
                     "adplay", "psgplay", "sc68", "zxtune123", "kssrender",
                     "dsfrender", "milkyrender", "mlrender", "mdxrender",
                     "gt2reloc", "sunvoxrender", "furnace", "xmprender", "sawteethrender",
-                    "midirender")
+                    "soundmonrender", "midirender")
         if _status[k].get("installed") and _status[k].get("path")
     ]
     if _probe_keys:
@@ -3955,6 +3981,7 @@ async def get_settings(_tok: str = Depends(_require_token)):
             "furnace_path": settings.furnace_path,
             "xmprender_path": settings.xmprender_path,
             "sawteethrender_path": settings.sawteethrender_path,
+            "soundmonrender_path": settings.soundmonrender_path,
             "midirender_path": settings.midirender_path,
             "midi_synth": settings.midi_synth,
             "game_midi_synth": settings.game_midi_synth,
@@ -4009,6 +4036,10 @@ async def get_settings(_tok: str = Depends(_require_token)):
         # Track Info of a SID asks CSDb for the releases that use the tune
         # (core/csdb.py) — on by default.
         "csdb_lookup": await _csdb_setting(),
+        # Offer the Logic Pro project and MIDI file exports (Voices tab, Track
+        # Info, the library's right-click menu) — api/export_audio.py; on by
+        # default.
+        "daw_exports": await get_config("daw_exports", True),
         # Sidebar folder-tree filter.  When True, ``/api/fstree/children``
         # drops subdirectories whose subtree contains zero indexed audio
         # tracks (e.g. photo dumps, build dirs, video-only folders
@@ -4059,6 +4090,8 @@ async def get_settings(_tok: str = Depends(_require_token)):
         # on disk between plays.  Default 2 GB matches the rough size of a
         # typical chiptune/tracker ZIP collection's hot working set.
         "zip_extract_cache_max_mb": int(conf.get("zip_extract_cache_max_mb", 2048)),
+        # The longest a cast sender link lives (hours; core/cast_tokens).
+        "cast_link_max_hours": settings.cast_link_max_hours,
     }
 
 
@@ -4264,6 +4297,21 @@ async def update_settings(body: dict, _tok: str = Depends(_require_token)):
     from soniqboom.config import load_local_conf, save_local_conf
 
     conf = load_local_conf()
+    # (refused before anything is changed: a cap outside its range)
+    cast_cap: int | None = None
+    if "cast_link_max_hours" in body:
+        from soniqboom.config import CAST_LINK_MAX_HOURS_RANGE
+        lo, hi = CAST_LINK_MAX_HOURS_RANGE
+        v = body["cast_link_max_hours"]
+        if isinstance(v, bool) or not isinstance(v, (int, float, str)):
+            v = None
+        try:
+            f = float(v) if v is not None else float("nan")
+        except ValueError:
+            f = float("nan")
+        if not (f.is_integer() and lo <= f <= hi):
+            raise HTTPException(422, f"cast_link_max_hours must be a whole number of hours, {lo}–{hi}.")
+        cast_cap = int(f)
     # Merge allowed fields
     if "renderers" in body:
         if "renderers" not in conf:
@@ -4286,7 +4334,7 @@ async def update_settings(body: dict, _tok: str = Depends(_require_token)):
                    "dsfrender_path", "milkyrender_path", "mlrender_path",
                    "mdxrender_path", "gt2reloc_path", "sunvoxrender_path",
                    "furnace_path", "xmprender_path", "sawteethrender_path",
-                   *_RENDER_OPTION_KEYS,
+                   "soundmonrender_path", *_RENDER_OPTION_KEYS,
                    "midirender_path", "midi_synth", "game_midi_synth", "mt32_rom_dir"):
             if k in body["renderers"]:
                 val = body["renderers"][k]
@@ -4428,6 +4476,10 @@ async def update_settings(body: dict, _tok: str = Depends(_require_token)):
             await asyncio.to_thread(_maybe_evict)
         except Exception:
             log.exception("Conversion-cache eviction after budget change failed")
+
+    if cast_cap is not None:
+        conf["cast_link_max_hours"] = cast_cap
+        settings.cast_link_max_hours = cast_cap      # (live: the next link minted)
 
     if "zip_extract_cache_max_mb" in body:
         # Same clamp shape as the conversion cache — 100 MB floor avoids
@@ -4700,6 +4752,14 @@ async def update_settings(body: dict, _tok: str = Depends(_require_token)):
                 except Exception as exc:                # noqa: BLE001
                     log.exception("Modland file-name album pass failed")
                     result["album_pass_error"] = str(exc)
+
+    # Logic Pro and MIDI exports: offered or not, for every account
+    # (api/export_audio.py reads it at each request).
+    if "daw_exports" in body:
+        from soniqboom.core.data import set_config
+        from soniqboom.api import export_audio
+        await set_config(export_audio.DAW_EXPORTS_KEY, _flag(body["daw_exports"]))
+        result["daw_exports"] = _flag(body["daw_exports"])
 
     # Game from the archive name: switching it runs the pass at once (on:
     # names every matching archive member, off: withdraws those names).

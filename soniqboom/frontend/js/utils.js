@@ -13,13 +13,14 @@
 let _toastHost = null;
 function _ensureToastHost() {
   if (_toastHost) { _dockToastHost(); return _toastHost; }
-  _toastHost = document.createElement('div');
-  _toastHost.className = 'sb-toast-host';      // mobile.css re-docks it (see there)
+  // (made whole before it is kept: a failure leaves none half made)
+  const h = document.createElement('div');
+  h.className = 'sb-toast-host';      // mobile.css re-docks it (see there)
   // Two PERSISTENT live regions inside a plain container.  A region has to be in
   // the page before its content changes, or screen readers tend to miss it — so
   // the toasts themselves carry no ARIA and are simply appended to the polite or
   // the assertive region.  (Regions are siblings, never nested.)
-  _toastHost.style.cssText = (
+  h.style.cssText = (
     'position:fixed;left:50%;bottom:24px;transform:translateX(-50%);'
     + 'display:flex;flex-direction:column;gap:0;align-items:center;'   // spacing lives on the toasts (an empty live region must not add a gap)
     // z-index 100000 puts Toast above the playlist/restart modals
@@ -33,12 +34,13 @@ function _ensureToastHost() {
     r.setAttribute('role', role);
     r.setAttribute('aria-live', live);
     r.style.cssText = 'display:flex;flex-direction:column;gap:0;align-items:center;max-width:100%;';
-    _toastHost.appendChild(r);
+    h.appendChild(r);
     return r;
   };
-  _toastHost._polite = region('status', 'polite');
-  _toastHost._alert  = region('alert', 'assertive');
-  document.body.appendChild(_toastHost);
+  h._polite = region('status', 'polite');
+  h._alert  = region('alert', 'assertive');
+  document.body.appendChild(h);
+  _toastHost = h;
   _dockToastHost();
   return _toastHost;
 }
@@ -128,12 +130,15 @@ function _emitToast(kind, msg) {
   // first so the new one is visible.
   // (Oldest by ARRIVAL: the two live regions are siblings, so document order is
   // not age; a toast already fading out no longer counts.)
+  // (a progress toast — Toast.action with closable: false — is never pushed
+  // out: it holds the only Cancel of what it follows)
   const shown = [...host.querySelectorAll('.sb-toast')]
-    .filter(t => !t._sbLeaving)
+    .filter(t => !t._sbLeaving && !t._sbSticky)
     .sort((x, y) => (x._sbSeq || 0) - (y._sbSeq || 0));
   for (let i = 0; i <= shown.length - _MAX_VISIBLE_TOASTS; i++) _dismissToast(shown[i]);
   const el = document.createElement('div');
   el.className = 'sb-toast';
+  el.dataset.kind = kind;            // (info / ok / warn / error: the Retro lamp)
   el._sbSeq = ++_toastSeq;
   el.textContent = msg;
   const bg = kind === 'error' ? '#7a1f1f'
@@ -180,16 +185,30 @@ function _dismissToast(el) {
 // pauses while the pointer is over the toast or focus is in it (and gives at
 // least 3 s more after), Escape closes it, and closing it while it holds focus
 // puts focus back where it was before.  ``Toast.dismiss(el)`` closes it early.
-function _emitActionToast(msg, label, onAction, ms = 15000) {
+// ``opts`` (optional): ``closable: false`` — a progress toast: no ×, no
+// timer (``ms`` unused), never pushed out by newer toasts; Escape in it only
+// hands focus back (it never closes what it follows); it goes by its action
+// or ``Toast.dismiss``.  ``kind``: 'info' (the default), 'progress' (a job
+// under way: info's colour), 'ok' (done: the success green) or 'error' (the
+// error colour, read out at once — the assertive region); ``data-kind`` on
+// the toast (the Retro lamp).  ``hide: true`` — a second key, Hide, that
+// only removes the toast (what it follows goes on).
+function _emitActionToast(msg, label, onAction, ms = 15000, opts = {}) {
   if (!msg || !label) return;
+  const closable = opts?.closable !== false;
+  const kind = ['progress', 'ok', 'error'].includes(opts?.kind) ? opts.kind : 'info';
+  const isError = kind === 'error';
+  const bg = isError ? '#7a1f1f' : kind === 'ok' ? '#1f5c34' : '#1f3f7a';
   const host = _ensureToastHost();
   const ae = document.activeElement;
   let returnTo = (ae && ae !== document.body) ? ae : null;
   const el = document.createElement('div');
   el.className = 'sb-toast sb-toast-action';
+  el.dataset.kind = kind;
   el._sbSeq = ++_toastSeq;
+  if (!closable) el._sbSticky = true;
   el.style.cssText = (
-    'background:#1f3f7a;color:#fff;padding:8px 10px 8px 16px;border-radius:6px;'
+    `background:${bg};color:#fff;padding:8px 10px 8px 16px;border-radius:6px;`
     + 'box-shadow:0 4px 16px rgba(0,0,0,0.35);font:13px/1.4 system-ui,sans-serif;'
     + 'max-width:520px;overflow-wrap:anywhere;pointer-events:auto;opacity:0;transition:opacity 180ms;'
     + 'display:flex;align-items:center;gap:10px;margin-top:8px;'
@@ -203,14 +222,17 @@ function _emitActionToast(msg, label, onAction, ms = 15000) {
   const act = document.createElement('button');
   act.type = 'button';
   act.textContent = label;
-  act.style.cssText = btnCss + 'background:#fff;color:#1f3f7a;border:0;';
+  act.style.cssText = btnCss + `background:#fff;color:${bg};border:0;`;
   const close = document.createElement('button');
   close.type = 'button';
   close.textContent = '\u00d7';
   close.setAttribute('aria-label', 'Dismiss');
   close.style.cssText = btnCss + 'background:none;color:#fff;border:0;font-size:16px;padding:0 6px;';
   let left = ms, t0 = 0, timer = null, hover = false, focus = false;
-  const arm = () => { t0 = Date.now(); timer = setTimeout(() => _dismissToast(el), left); };
+  const arm = () => {
+    if (!closable) return;                 // (a progress toast: no timer)
+    t0 = Date.now(); timer = setTimeout(() => _dismissToast(el), left);
+  };
   const pause = () => {
     if (!timer) return;
     clearTimeout(timer); timer = null;
@@ -221,13 +243,16 @@ function _emitActionToast(msg, label, onAction, ms = 15000) {
     left = Math.max(left, 3000);
     arm();
   };
-  el._sbOnLeave = () => {
-    clearTimeout(timer); timer = null;
+  const focusBack = () => {
     if (!el.contains(document.activeElement)) return;
     const back = (returnTo && returnTo.isConnected) ? returnTo
       : document.querySelector('#btn-play, #m-mp-play');
     try { if (back) back.focus({ preventScroll: true }); } catch (_) {}
     if (el.contains(document.activeElement)) { try { document.activeElement.blur(); } catch (_) {} }
+  };
+  el._sbOnLeave = () => {
+    clearTimeout(timer); timer = null;
+    focusBack();
   };
   el.addEventListener('mouseenter', () => { hover = true; pause(); });
   el.addEventListener('mouseleave', () => { hover = false; resume(); });
@@ -242,7 +267,8 @@ function _emitActionToast(msg, label, onAction, ms = 15000) {
   el.addEventListener('keydown', (e) => {
     if (e.key !== 'Escape') return;
     e.stopPropagation();
-    _dismissToast(el);
+    if (closable) _dismissToast(el);
+    else focusBack();                      // (dismiss is not cancel: it goes on)
   });
   // Once: a second click while it fades out lands on a closing toast.
   act.addEventListener('click', () => {
@@ -251,11 +277,35 @@ function _emitActionToast(msg, label, onAction, ms = 15000) {
     try { onAction(); } catch (_) {}
   });
   close.addEventListener('click', () => _dismissToast(el));
-  el.append(text, act, close);
-  host._polite.appendChild(el);
+  if (closable) el.append(text, act, close);
+  else el.append(text, act);
+  if (opts?.hide) {
+    const hide = document.createElement('button');
+    hide.type = 'button';
+    hide.textContent = 'Hide';
+    hide.className = 'sb-toast-hide';
+    hide.style.cssText = btnCss + 'background:none;color:#fff;border:1px solid rgba(255,255,255,0.6);';
+    hide.addEventListener('click', () => _dismissToast(el));
+    el.append(hide);
+  }
+  (isError ? host._alert : host._polite).appendChild(el);
   requestAnimationFrame(() => { el.style.opacity = '1'; });
   arm();
   return el;
+}
+
+// A line for screen readers only ("Moved to position 3"): read out by the
+// toasts' polite region, nothing shows.  Gone again after a moment.
+function _announce(msg) {
+  if (!msg) return;
+  const host = _ensureToastHost();
+  const el = document.createElement('span');
+  el.className = 'sb-announce';
+  el.textContent = msg;
+  el.style.cssText = 'position:absolute;width:1px;height:1px;margin:-1px;padding:0;border:0;'
+    + 'overflow:hidden;clip:rect(0 0 0 0);clip-path:inset(50%);white-space:nowrap;';
+  host._polite.appendChild(el);
+  setTimeout(() => el.remove(), 1500);
 }
 
 export const Toast = {
@@ -267,9 +317,10 @@ export const Toast = {
   // without this) and auth's password-update called ``Toast.ok`` directly
   // (a hard TypeError without this).
   ok:    (msg) => _emitToast('ok',    msg),
-  action: (msg, label, onAction, ms) => _emitActionToast(msg, label, onAction, ms),
+  action: (msg, label, onAction, ms, opts) => _emitActionToast(msg, label, onAction, ms, opts),
   // Close a toast early (e.g. an offer that no longer applies).
   dismiss: (el) => _dismissToast(el),
+  announce: (msg) => _announce(msg),
   // Measure again where the toasts sit (the update banner came or went).
   redock: () => _dockToastHost(),
 };
@@ -811,7 +862,7 @@ function _computeArtPlaceholderEmoji(track) {
  * @param {HTMLElement} rootEl
  * @returns {() => void} release callback
  */
-export function trapFocus(rootEl) {
+export function trapFocus(rootEl, extra = null) {
   if (!rootEl) return () => {};
   const FOCUSABLE_SELECTOR = (
     'a[href], button:not([disabled]), '
@@ -819,6 +870,39 @@ export function trapFocus(rootEl) {
     + 'select:not([disabled]), textarea:not([disabled]), '
     + '[tabindex]:not([tabindex="-1"])'
   );
+  if (typeof extra === 'function') {
+    // ``extra()``: more elements in the cycle after the root's (a toast's
+    // buttons while a dialog is open — they sit outside the root, whose own
+    // listener never sees a Tab pressed in them: listen on the document, in
+    // the capture phase).  Focus is never moved into them by itself.
+    const shown = (el) => el && el.isConnected && !el.disabled && !el.closest('[hidden]')
+      && el.offsetParent !== null;
+    const _onDocKey = (e) => {
+      if (e.key !== 'Tab') return;
+      const more = (extra() || []).filter(shown);
+      const ae = document.activeElement;
+      if (!rootEl.contains(ae) && !more.includes(ae)) return;
+      // (a key out of the Tab order — tabindex -1, a roving list's other keys
+      // — is no stop: Tab leaves such a list in one step)
+      const all = [...rootEl.querySelectorAll(FOCUSABLE_SELECTOR)].filter(
+        (el) => !el.closest('[hidden]') && el.offsetParent !== null && el.getAttribute('tabindex') !== '-1').concat(more);
+      if (!all.length) return;
+      const i = all.indexOf(ae);
+      const n = all.length;
+      if (i < 0) {
+        if (!rootEl.contains(ae)) return;   // (an element of its own: the browser's order)
+        // focus on a key out of the Tab order: on from where it sits
+        const nx = all.findIndex((el) => ae.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING);
+        e.preventDefault();
+        all[e.shiftKey ? (nx < 0 ? n - 1 : (nx - 1 + n) % n) : (nx < 0 ? 0 : nx)].focus();
+        return;
+      }
+      e.preventDefault();
+      all[(i + (e.shiftKey ? n - 1 : 1)) % n].focus();
+    };
+    document.addEventListener('keydown', _onDocKey, true);
+    return () => document.removeEventListener('keydown', _onDocKey, true);
+  }
   const _onKey = (e) => {
     if (e.key !== 'Tab') return;
     // Re-query every time — modal content can change while open (e.g.
@@ -889,4 +973,36 @@ export function parseLRC(raw) {
     }
   }
   return lines;
+}
+
+// ── HTML escape / duration text ──────────────────────────────────────────────
+const _ESC = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
+
+/** Text → safe HTML text or quoted attribute value (``& < > " '``);
+ *  null / undefined → ''.  For HTML only: not for a URL, a selector or a
+ *  ``textContent``. */
+export function esc(s) {
+  return String(s ?? '').replace(/[&<>"']/g, (c) => _ESC[c]);
+}
+
+/** Seconds → "3:07" (``hours``: "1:02:05" from an hour up).  An unknown
+ *  length (0, null, NaN, ±Infinity or below 0) → ``empty`` ('' unless given:
+ *  '—' for a table cell, '0:00' for a clock). */
+export function fmtDur(sec, { empty = '', hours = false } = {}) {
+  if (!sec || !isFinite(sec) || sec < 0) return empty;
+  const h = hours ? Math.floor(sec / 3600) : 0;
+  const m = Math.floor((h ? sec % 3600 : sec) / 60);
+  const ss = Math.floor(sec % 60).toString().padStart(2, '0');
+  return h ? `${h}:${m.toString().padStart(2, '0')}:${ss}` : `${m}:${ss}`;
+}
+
+// The toast host's live regions are in the page from the start (P10): a
+// region made in the same task as its first toast's words is often not read
+// out.  (Here at the end: everything the host's docking uses is defined.)
+function _toastHostAtLoad() {
+  try { _ensureToastHost(); } catch (_) { /* made at the first toast, then */ }
+}
+if (typeof document !== 'undefined' && typeof document.readyState === 'string') {
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', _toastHostAtLoad, { once: true });
+  else _toastHostAtLoad();
 }

@@ -180,7 +180,7 @@ test('the phone view sends rank_by on its pages and in the queue source', () => 
   const src = readFileSync(resolve(FE, 'mobile/views/search.js'), 'utf8');
   assert.match(src, /if \(rank\) p\.set\('rank_by', rank\)/);
   assert.match(src, /const rank = rankBy\(\{ text, scope \}\)/);
-  assert.match(src, /_fetchPage\(qq, rs, off, lim, rank\)/);
+  assert.match(src, /_fetchPage\(qq, rs, off, lim, rank(, exact)?\)/);
   assert.match(src, /if \(pager\.rankBy\) params\.rank_by = pager\.rankBy/);
   assert.match(src, /ordered: \{ url: '\/api\/search\/page', params \}/);
 });

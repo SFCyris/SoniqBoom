@@ -163,6 +163,7 @@ body[data-view="slave"]     #mr-view-slave { display: block; }
   padding: 6px 10px;
 }
 .mr-btn-ghost:hover { color: var(--text0); }
+a.mr-home { text-decoration: none; }   /* (the landing header's way back to the app) */
 .mr-btn-round {
   width: 44px;
   height: 44px;
@@ -735,6 +736,14 @@ body.auth-blocked { overflow: hidden; }
   border-radius: 10px;
   font-size: 13px;
 }
+/* Single sign-on ("Sign in with <provider>", auth.js) */
+.auth-sso { display: flex; flex-direction: column; gap: 10px; margin-bottom: 14px; }
+.auth-sso .auth-sso-btn { margin-top: 0; width: 100%; }
+.auth-sso-note { font-size: 12px; color: var(--text-dim); line-height: 1.45; }
+.auth-sso .auth-error { margin-top: 0; }
+.auth-sso-or { display: flex; align-items: center; gap: 10px; font-size: 11px; color: var(--text-dim); text-transform: uppercase; }
+.auth-sso-or::before, .auth-sso-or::after { content: ''; flex: 1 1 0; height: 1px; background: var(--border); }
+#auth-pw-reveal { align-self: center; }
 .auth-switch { margin-top: 14px; display: flex; justify-content: center; }
 .auth-link {
   background: none; border: none;

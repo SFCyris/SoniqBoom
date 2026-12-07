@@ -19,7 +19,8 @@ const STUBS = {
   '../player.js': 'export const Player = globalThis.__vwPlayer;',
   '../utils.js': `export const TRACKER_FORMAT_NAMES = new Set(['ProTracker']);
     export const CHIP_FORMAT_NAMES = new Set(['VGZ', 'SPC']);
-    export const ADLIB_FORMAT_NAMES = new Set(['AdLib Tracker 2']);`,
+    export const ADLIB_FORMAT_NAMES = new Set(['AdLib Tracker 2']);
+    export const UADE_FORMAT_NAMES = new Set(['AHX']);`,
 };
 if (HOOKS) nodeModule.registerHooks({
   resolve(specifier, context, next) {
@@ -65,7 +66,7 @@ test('a tune skipped before the read, one without voices and a radio station are
   reads.length = 0;
   play({ id: 'skipped', format: 'SID' });
   await settle(400);
-  for (const t of [{ id: 'mod', format: 'ProTracker' }, { id: 'flac', format: 'FLAC' },
+  for (const t of [{ id: 'mod', format: 'ProTracker', genre: ['Amiga', 'Module'] }, { id: 'flac', format: 'FLAC' },
                    { id: 'radio', format: 'SID', station: true }]) {
     play(t);
     await settle(1700);
@@ -94,4 +95,14 @@ test('a "not playing" answer is asked again, a few times', { skip, timeout: 2000
   assert.deepEqual(reads, ['/api/tracks/late/voices?warm=1', '/api/tracks/late/voices?warm=1', '/api/tracks/late/voices?warm=1']);
   await settle(1700);
   assert.equal(reads.length, 3, 'then no more');
+});
+
+test('LX: trackerOffered — a tracker module the Voices tab mixes (the MIDI file\'s rows); not a SID, a chip tune or a uade module', { skip }, () => {
+  assert.equal(W.trackerOffered({ id: 'm1', format: 'ProTracker' }), true);
+  assert.equal(W.trackerOffered({ id: 'm2', format: ' ProTracker ' }), true);
+  for (const t of [{ id: 's', format: 'SID' }, { id: 'v', format: 'VGZ' }, { id: 'a', format: 'AdLib Tracker 2' },
+                   { id: 'u', format: 'ProTracker', genre: ['Amiga', 'Module'] }, { id: 'h', format: 'AHX' },
+                   { id: 'r', format: 'ProTracker', station: true }, null]) {
+    assert.equal(W.trackerOffered(t), false, JSON.stringify(t));
+  }
 });

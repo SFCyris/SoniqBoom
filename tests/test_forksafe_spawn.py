@@ -592,8 +592,21 @@ def test_the_server_and_the_app_start_every_process_through_forksafe():
     pkg = pathlib.Path(forksafe.__file__).resolve().parents[1]
     # (``core/gmemix.py`` runs only as a process of its own — ``python -m
     # soniqboom.core.gmemix``, never imported by the server: its os.fork()
-    # checkpoints are its design, as native/sidmix's are)
-    files = [p for p in pkg.rglob("*.py") if p.name not in ("forksafe.py", "gmemix.py")]
+    # checkpoints are its design, as native/sidmix's are; ``core/update_watch.py``
+    # likewise: the updater copies it to ``<data>/update/`` and starts it with
+    # ``forksafe.run([python, "-I", "-S", "-B", script, "--detach", …])`` —
+    # a stdlib-only process of its own that outlives the server, never imported)
+    # ``vendor/``: third-party packages shipped unchanged.  ``vendor/logicx``
+    # (the Logic project writer) starts macOS's afconvert / afinfo in three
+    # helpers of its own audio pipeline, which SoniqBoom never calls — it
+    # hands the writer finished PCM (``core/daw/logic.py``); checked below.
+    files = [p for p in pkg.rglob("*.py") if p.name not in ("forksafe.py", "gmemix.py", "update_watch.py")
+             and "vendor" not in p.relative_to(pkg).parts]
+    spawning = ("export_beatmap", "convert_bundle_to_alac", "_normalize_audio", "_probe_sample_rate",
+                "export_logicx", "export_all")
+    callers = [f"{p.name}: {name}" for p in files for name in spawning
+               if name in p.read_text(encoding="utf-8")]
+    assert callers == []
     app = pkg.parent / "soniqboom_app.py"               # local-only packaging file, when present
     if app.exists():
         files.append(app)

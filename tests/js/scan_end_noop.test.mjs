@@ -36,7 +36,8 @@ test('an unchanged loud scan end returns before every re-read', () => {
     const i = done.indexOf(call);
     assert.ok(i > gate, `${call} runs before the gate`);
   }
-  // the badge still says Done and the tree spinner still stops
-  assert.ok(done.indexOf('_doneLabel(msg.processed)') < gate);
+  // the badge still says Done (or "Scan stopped") and the tree spinner still stops
+  const label = done.indexOf('_badgeEnd(msg.processed, msg.stopped)');
+  assert.ok(label >= 0 && label < gate);
   assert.ok(done.indexOf('FolderTree.setScanActive(false)') < gate);
 });

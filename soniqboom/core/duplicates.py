@@ -110,30 +110,20 @@ def _duration_bucket(duration: float) -> int:
     return int(duration // 5)
 
 
-def _group_key(title: str, artist: str, duration: float) -> str:
-    """Build a deterministic key that identifies a logical song.
-
-    Tracks with the same group key are considered format variants of
-    the same recording.
-    """
-    norm_title  = _normalise(title)
-    norm_artist = _normalise(artist)
-    bucket      = _duration_bucket(duration)
-    return f"{norm_title}|{norm_artist}|{bucket}"
-
-
 def group_key_for(t: dict[str, Any]) -> str:
     """The duplicate-group key of a track dict, or ``""`` for an untitled track
     (never grouped).  The single definition both the full pass and the
-    scanner's incremental re-grouping use."""
-    title = t.get("title", "")
-    if not _normalise(title):
-        return ""
+    scanner's incremental re-grouping use: normalised title | normalised
+    artist | 5-second duration bucket."""
     from soniqboom.core.catalogue import is_catalogue_path
     if is_catalogue_path(t.get("path")):
         return ""                    # catalogue tracks are never grouped
+    norm_title = _normalise(t.get("title", ""))
+    if not norm_title:
+        return ""
     artist = t.get("artist") or t.get("album_artist") or ""
-    return _group_key(title, artist, float(t.get("duration", 0) or 0))
+    bucket = _duration_bucket(float(t.get("duration", 0) or 0))
+    return f"{norm_title}|{_normalise(artist)}|{bucket}"
 
 
 def key_duration_bucket(key: str) -> int:
@@ -157,7 +147,9 @@ def compute_duplicate_groups(
     ----------
     tracks : list[dict]
         Each dict must contain at least: id, title, artist (or album_artist),
-        duration, format, bitrate.
+        duration, format, bitrate — and path (a catalogue tune's is never
+        grouped by its tags; ``online`` / ``twin_of`` mark one for a worker
+        that can't tell its path).
 
     Returns
     -------

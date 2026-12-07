@@ -36,18 +36,19 @@ import { Player } from './player.js';
 import { Library } from './library.js';
 import { artPlaceholderEmoji, Toast, probeAdlibDurations, subsongWireToTune, subsongStartOf, trapFocus } from './utils.js';
 import { confirmKeyAction, confirmInitialFocus } from './confirm_keys.js';
-import { newPlaylistEntries, remapSelection, remapIndex, movedSelection } from './playlist/edit_view.js';
+import { entryKey, newPlaylistEntries, remapSelection, remapIndex, movedSelection } from './playlist/edit_view.js';
 import { createVirtualList } from './vlist.js';
 import { offlineKind, offlineBadgeHTML } from './offline.js';
 import { healthBadgeHTML } from './health.js';
 import { Auth } from './auth.js';
 import { getUiStyle, onUiStyleChange } from './ui_style.js';
+import { canShare, openShareDialog } from './share_link.js';
 import { vizGroupEnabled } from './viz/engine.js';
 import { createHero, fmtShort, fmtFamily } from './playlist/hero.js';
 import { createWaveStore } from './playlist/waves.js';
 import {
   createWavePainter, rowTops, flipFrom, clearFlip, createDropLine, gapAt, bindLongPressDrag,
-  fmtDur, esc, NARROW_WAVES,
+  takeOut, placeBack, fmtDur, esc, NARROW_WAVES,
 } from './playlist/listkit.js';
 
 // ── DOM refs ──────────────────────────────────────────────────────────────────
@@ -279,7 +280,19 @@ function _renderSidebar() {
     const cnt = pl.smart ? '⚡' : (pl.track_count ?? pl.tracks?.length ?? 0);
     const cntTitle = pl.smart ? 'Smart playlist — updates itself from a saved search' : '';
     li.innerHTML = `<span class="pl-name">${esc(pl.name)}</span>${_sharedBadge(pl)}<span class="pl-count" title="${cntTitle}">${cnt}</span>`;
-    li.addEventListener('click', () => { open(); _openPlaylist(pl.id, pl.name); });
+    // A keyboard stop like the Library / Smart entries: Enter / Space opens it
+    // (and goes no further — Space is play / pause, Enter plays, app-wide).
+    li.tabIndex = 0;
+    li.setAttribute('role', 'button');
+    if (pl.id === _activeId) li.setAttribute('aria-current', 'true');
+    const go = () => { open(); _openPlaylist(pl.id, pl.name); };
+    li.addEventListener('click', go);
+    li.addEventListener('keydown', (e) => {
+      if (e.key !== 'Enter' && e.key !== ' ') return;
+      e.preventDefault();
+      e.stopPropagation();
+      go();
+    });
     sidebarList.appendChild(li);
   });
 }
@@ -996,6 +1009,16 @@ function _heroShuffle() {
   Player.setQueue(_activeTracks, 0, { shuffle: true });
 }
 
+// Settings › Services › Channels is on and this account may make channels
+// (the same rule as channels.js canMakeChannel, kept here so the menu
+// doesn't load that module to decide).
+function _canMakeChannel() {
+  const cfg = window.__sbConfig || {};
+  let role = null;
+  try { role = Auth.user && Auth.user.role; } catch (_) { role = null; }
+  return !!cfg.channels && (role === 'admin' || role === 'edit');
+}
+
 function _heroMenuItems() {
   const id = _activeId;
   if (!id) return [];
@@ -1004,6 +1027,23 @@ function _heroMenuItems() {
     items.push({ label: 'Add all to queue', run: () => {
       Player.addAllToQueue(_activeTracks);
       Toast.ok(`Added ${_activeTracks.length} track${_activeTracks.length !== 1 ? 's' : ''} to the queue.`);
+    } });
+  }
+  if (canShare() && _activeTracks.length && !(_playlists.find(p => p.id === id) || {}).smart) {
+    // A public link to the playlist's tracks as they are now (share_link.js)
+    items.push({ label: 'Share a link…', run: () => {
+      const pl = _playlists.find(p => p.id === id);
+      openShareDialog([], { title: pl ? pl.name : plActiveNm.textContent, playlistId: id }).catch(() => {});
+    } });
+  }
+  if (_canMakeChannel() && _activeTracks.length) {
+    // Round-the-clock internet radio of this playlist (channels.js, loaded on use)
+    items.push({ label: 'Make a channel…', run: () => {
+      const pl = _playlists.find(p => p.id === id);
+      import('./channels.js')
+        .then((m) => m.openChannelDialog({ playlistId: id, playlistName: pl ? pl.name : plActiveNm.textContent,
+                                           smart: !!(pl && pl.smart) }))
+        .catch(() => Toast.error('Could not open the channel dialog.'));
     } });
   }
   items.push({ label: 'Export as M3U…', run: () => _exportPlaylist(id, 'm3u8') });
@@ -1091,87 +1131,153 @@ async function _addTracks(playlistId, trackIds) {
   }
 }
 
-async function _removeTrack(playlistId, track) {
-  if (_activeRO || _activeSmart) return;
-  const entry = _plEntry(track);
-  const subKey = _plSubKey(track);
-  const prev = _activeTracks.slice();      // rollback snapshot (2.6 optimistic)
-  // Optimistic: drop it locally + repaint BEFORE the round-trip.  Match on
-  // (id, subsong) so removing one tune doesn't drop the other tunes of the file.
-  _activeTracks = _activeTracks.filter(t => !(t.id === track.id && _plSubKey(t) === subKey));
-  plActiveCt.textContent = `${_activeTracks.length} track${_activeTracks.length !== 1 ? 's' : ''}`;
-  // (the other selected rows stay selected, found again by their entry)
+// ── Remove tracks, with Undo ──────────────────────────────────────────────────
+// × , Delete / ⌫ and the selection bar's Remove take the rows out at once (no
+// confirm); the offer toast's Undo puts them back where they were.  The server
+// removes by entry (track + tune), so every copy of a removed entry goes — and
+// comes back.  Removals and Undos reach the server one at a time, in order
+// (_plSerial): an Undo pressed while its DELETE is still on its way waits for
+// it, or the DELETE landing after the Undo would take the tracks out again.
+const PL_UNDO_MS = 5000;
+let _plOps = Promise.resolve();
+let _plPending = 0;            // removals / Undos sent or waiting
+function _plSerial(fn) {
+  _plPending++;
+  const p = _plOps.then(fn).finally(() => { _plPending--; });
+  _plOps = p.catch(() => {});
+  return p;
+}
+const _sameEntry = (a, b) => a != null && b != null && entryKey(a) === entryKey(b);
+let _plUndo = null;            // { id, recs: takeOut() records, toast }
+
+function _countText(n) { return `${n} track${n !== 1 ? 's' : ''}`; }
+
+// Rows ``idxs`` of the open playlist, and every other copy of their entries.
+async function _removeRows(idxs) {
+  const id = _activeId;
+  if (!id || _activeRO || _activeSmart || !idxs.length) return;
+  const keys = new Set(idxs.map(i => _activeTracks[i]).filter(Boolean).map(entryKey));
+  if (!keys.size) return;
+  const all = [];
+  _activeTracks.forEach((t, i) => { if (keys.has(entryKey(t))) all.push(i); });
+  const prev = _activeTracks;              // rollback snapshot (2.6 optimistic)
   const selBefore = { sel: new Set(_selectedIdxs), anchor: _anchorIdx };
+  const entries = [];
+  const seen = new Set();
+  for (const i of all) { const k = entryKey(prev[i]); if (!seen.has(k)) { seen.add(k); entries.push(_plEntry(prev[i])); } }
+  const { rest, recs } = takeOut(prev, all);
+  // Optimistic: drop them locally + repaint BEFORE the round-trip (the other
+  // selected rows stay selected, found again by their entry).
+  _activeTracks = rest;
+  plActiveCt.textContent = _countText(_activeTracks.length);
   _selectedIdxs = remapSelection(prev, _selectedIdxs, _activeTracks);
   _anchorIdx = remapIndex(prev, _anchorIdx, _activeTracks);
+  _updateSelBar();
   _renderTracks();
+  _offerPlUndo(id, recs);
   try {
-    await _api(`/playlists/${playlistId}/tracks`, {
+    await _plSerial(() => _api(`/playlists/${id}/tracks`, {
       method: 'DELETE',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ track_ids: [entry] }),
-    });
-    refresh();                             // sync sidebar count in the background
+      body: JSON.stringify({ track_ids: entries }),
+    }));
+    // Sync the sidebar count (and re-read the list) once nothing else is on its
+    // way — a re-read between two removals would show the second one back.
+    if (!_plPending) refresh();
   } catch (err) {
-    _activeTracks = prev;                  // rollback — the optimistic UI must not lie
-    _selectedIdxs = selBefore.sel;         // (…and the selection on the rows it was on)
-    _anchorIdx = selBefore.anchor;
-    plActiveCt.textContent = `${_activeTracks.length} track${_activeTracks.length !== 1 ? 's' : ''}`;
-    _renderTracks();
-    console.warn('Failed to remove track:', err);
-    Toast.error('Remove failed — the track was restored.');
+    // Nothing went: nothing of THESE to undo (an Undo already pressed skips them).
+    recs.forEach(r => { r.failed = true; });
+    if (_plUndo && _plUndo.recs.every(r => r.failed)) _dismissPlUndo();
+    if (_activeId === id) {
+      _activeTracks = prev;                // rollback — the optimistic UI must not lie
+      _selectedIdxs = selBefore.sel;       // (…and the selection on the rows it was on)
+      _anchorIdx = selBefore.anchor;
+      plActiveCt.textContent = _countText(_activeTracks.length);
+      _updateSelBar();
+      _renderTracks();
+    }
+    console.warn('Failed to remove tracks:', err);
+    Toast.error(recs.length > 1 ? 'Remove failed — the tracks were restored.' : 'Remove failed — the track was restored.');
   }
+}
+
+// Removals made while the offer is up (same playlist) join it, undone last first.
+function _offerPlUndo(id, recs) {
+  const all = (_plUndo && _plUndo.id === id && _plUndo.toast && _plUndo.toast.isConnected && !_plUndo.toast._sbLeaving)
+    ? [..._plUndo.recs, ...recs] : recs;
+  _dismissPlUndo();
+  const msg = all.length === 1 ? `Removed "${all[0].track.title || 'track'}"` : `Removed ${all.length} tracks`;
+  const u = { id, recs: all, toast: null };
+  u.toast = Toast.action(msg, 'Undo', () => {
+    if (_plUndo === u) _plUndo = null;
+    _undoPlRemove(u);
+  }, PL_UNDO_MS);
+  _plUndo = u;
+}
+
+function _dismissPlUndo() {
+  if (_plUndo && _plUndo.toast) Toast.dismiss(_plUndo.toast);
+  _plUndo = null;
+}
+
+// Put ``u``'s entries back into the playlist as the server has it now (another
+// edit since is kept), next to their old neighbours, and save the order.
+async function _undoPlRemove(u) {
+  try {
+    let newer = false;
+    const list = await _plSerial(async () => {
+      const data = await _api(`/playlists/${u.id}`);
+      const out = (data.tracks || []).slice();
+      for (const r of [...u.recs].reverse()) {
+        if (r.failed) continue;                        // (its DELETE failed: it never left)
+        let at = placeBack(out, r, _sameEntry);
+        if (at < 0) at = Math.min(r.at, out.length);   // (its neighbours went too)
+        out.splice(at, 0, r.track);
+      }
+      await _api(`/playlists/${u.id}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ track_ids: out.map(_plEntry) }),
+      });
+      newer = _plPending > 1;                           // (a removal made since: its view is newer)
+      return out;
+    });
+    if (_activeId === u.id && !newer) {
+      const before = _activeTracks;
+      _activeTracks = list;
+      _selectedIdxs = remapSelection(before, _selectedIdxs, list);
+      _anchorIdx = remapIndex(before, _anchorIdx, list);
+      plActiveCt.textContent = _countText(list.length);
+      _updateSelBar();
+      _renderTracks();
+    }
+    if (!_plPending) refresh();
+  } catch (err) {
+    console.warn('Playlist undo failed:', err);
+    Toast.error("Couldn't put the tracks back in the playlist.");
+  }
+}
+
+async function _removeTrack(playlistId, track) {
+  if (playlistId !== _activeId) return;
+  const i = _activeTracks.indexOf(track);
+  if (i >= 0) await _removeRows([i]);
 }
 
 async function _removeSelected() {
   if (!_selectedIdxs.size || !_activeId || _activeRO || _activeSmart) return;
-  // Multi-track delete is a destructive action.  Single-row removal stays
-  // instant — the row's own "x" button is already an explicit gesture — but
-  // sweeping out a multi-row selection (especially via Delete/Backspace)
-  // deserves an explicit OK first.
-  // Always confirm — the selection-bar "Remove" reaches here regardless of
-  // selection size, and a single accidental keystroke shouldn't drop a
-  // track without a chance to cancel.  The row-level "x" button has its
-  // own behaviour and isn't affected.
-  // __sbConfirm is installed synchronously at module load, so the
-  // OS-native confirm fallback is gone (it didn't support title/okLabel).
-  const promptText = _selectedIdxs.size > 1
-    ? `Remove ${_selectedIdxs.size} tracks from this playlist?`
-    : `Remove this track from the playlist?`;
-  const ok = await window.__sbConfirm(
-    promptText,
-    { title: 'Remove Tracks', okLabel: 'Remove' },
-  );
-  if (!ok) return;
-  const indices    = [..._selectedIdxs].sort((a, b) => a - b);
-  const idsToRemove = indices.map(i => _plEntry(_activeTracks[i]));
-  const prev = _activeTracks.slice();      // rollback snapshot (2.6 optimistic)
-  // Optimistic: drop the selected rows + repaint before the round-trip
-  // (filter reads _selectedIdxs before _clearSelection wipes it).
-  _activeTracks = _activeTracks.filter((_, i) => !_selectedIdxs.has(i));
-  plActiveCt.textContent = `${_activeTracks.length} track${_activeTracks.length !== 1 ? 's' : ''}`;
+  const idxs = [..._selectedIdxs];
   _clearSelection();
-  _renderTracks();
-  try {
-    await _api(`/playlists/${_activeId}/tracks`, {
-      method: 'DELETE',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ track_ids: idsToRemove }),
-    });
-    refresh();                             // sync sidebar count in the background
-  } catch (err) {
-    _activeTracks = prev;                  // rollback
-    plActiveCt.textContent = `${_activeTracks.length} track${_activeTracks.length !== 1 ? 's' : ''}`;
-    _renderTracks();
-    console.warn('Failed to remove selected:', err);
-    Toast.error('Remove failed — the tracks were restored.');
-  }
+  await _removeRows(idxs);
 }
 
 function _updateSidebarActive() {
   if (!sidebarList) return;
   sidebarList.querySelectorAll('.sidebar-playlist-item')
-    .forEach(li => li.classList.toggle('active', li.dataset.id === _activeId));
+    .forEach(li => {
+      li.classList.toggle('active', li.dataset.id === _activeId);
+      if (li.dataset.id === _activeId) li.setAttribute('aria-current', 'true'); else li.removeAttribute('aria-current');
+    });
 }
 
 // ── Custom name prompt (no browser dialog) ────────────────────────────────────

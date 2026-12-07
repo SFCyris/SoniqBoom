@@ -968,8 +968,7 @@ def apply_version_current() -> bool:
 
 async def apply_to_library(*, auto: bool = False) -> dict:
     """Async apply: sqlite JOIN in an executor, store WRITE on the loop
-    thread (mirrors ``smart._do_dup_recompute``'s pattern).  Invalidates the
-    album/browse caches once when anything changed.
+    thread.  Invalidates the album/browse caches once when anything changed.
 
     The write runs under the folder-album lock and re-reads the file-name
     option there, so switching the option while the join runs can't leave a
