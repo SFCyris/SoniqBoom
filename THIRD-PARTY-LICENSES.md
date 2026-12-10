@@ -154,6 +154,10 @@ Online services contacted at runtime:
 | [last.fm](https://www.last.fm/api) and [ListenBrainz](https://listenbrainz.org) | Scrobbling, when a user saves a ListenBrainz token or a last.fm session key. last.fm also needs the server environment variables `SONIQBOOM_LASTFM_API_KEY` and `SONIQBOOM_LASTFM_API_SECRET`. |
 | Scene radio stations (SceneSat Radio, Nectarine Demoscene Radio, SLAY Radio, Kohina, Radio PARALAX, CVGM.net, Rainwave Chiptunes, Rainwave Game Music, OverClocked ReMix Radio, Keygen-FM, CGM UK DemoScene) | Station streams in the built-in scene station pack. |
 | Other internet-radio stations (Radio Browser directory stations, Favorites, and stations added from a Subsonic app) | Station streams from each station's own server, fetched through the server's relay; the mobile page plays a station straight from its server first and uses the relay when the browser can't. Station logos come from each station's own logo address: the browser loads them directly, and the server fetches a Favorite's logo once to show it in Subsonic apps. |
+| [GitHub](https://github.com/SFCyris/SoniqBoom/releases) | Once a day, the latest release's version (*Check for updates daily* under gear → System → About switches it off); an upgrade an admin starts downloads the release from there. |
+| Online collections: [Modland](https://ftp.modland.com/) (ftp.modland.com), [HVSC](https://www.hvsc.c64.org/) via [6581.nl](https://6581.nl/), [Aminet](https://aminet.net/) and [scene.org](https://www.scene.org/) (archive.scene.org) | Only for the collections switched on under gear → Collections: each archive's index (when switched on, on the chosen schedule, with **Refresh now**, and after a start that finds it missing or out of date), and the tunes that are played, about to play or opened in Track Info (with Modland's *For tunes shown in lists*, also those a list shows). HVSC's song lengths and STIL also come from 6581.nl with *Download from the internet* under gear → Renderers → HVSC SID database, then are checked weekly. |
+
+With `SONIQBOOM_OFFLINE=1` (or `"offline": true` in `SoniqBoom.conf`) the server contacts none of these. The browser itself still loads station logos from the stations' sites and artist photos from Wikimedia, and with the meters off the phone page plays a station straight from its own address.
 
 
 ---
@@ -240,4 +244,4 @@ section of Settings on the mobile page.
 Commercial licensing for use cases that cannot comply with AGPL-3.0 (e.g.,
 embedding SoniqBoom inside a closed-source product or running it as a
 proprietary hosted service) is available on request &mdash; contact
-<scyris@outlook.com>.
+scyris (at) outlook.com.
