@@ -164,11 +164,8 @@ def test_scan_frames_that_end_a_scan_carry_the_generation():
 
 
 def test_the_connect_snapshot_is_marked_and_carries_the_generation(lib, monkeypatch):
-    from soniqboom.core import users as core_users
-
-    def no_store():
-        raise RuntimeError("UserStore not initialised")
-    monkeypatch.setattr(core_users, "get_user_store", no_store)
+    # (a signed-in socket; with no user store loaded the socket is refused)
+    monkeypatch.setattr(library, "_ws_auth_ok", lambda ws: (True, None))
     with TestClient(_app()) as c, c.websocket_connect("/api/library/ws") as ws:
         first = ws.receive_json()
     assert first["event"] == "scan_progress"

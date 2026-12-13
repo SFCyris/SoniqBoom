@@ -6,7 +6,9 @@
  * Exports: Library singleton
  */
 import { Player } from './player.js';
-import { artPlaceholderEmoji, ADLIB_FORMAT_NAMES, CHIP_FORMAT_NAMES, isRenderOnlyDuration, probeAdlibDurations, surroundLabel, parseLRC, compoLabel, compoPlaceLabel } from './utils.js';
+import { urlWithoutSettings } from './settings_link.js';
+import { openSettings, fillWithSettingsLinks, isAdminNow } from './settings_open.js';
+import { artTier, staticArtUrl, artPlaceholderEmoji, ADLIB_FORMAT_NAMES, CHIP_FORMAT_NAMES, isRenderOnlyDuration, probeAdlibDurations, surroundLabel, parseLRC, compoLabel, compoPlaceLabel } from './utils.js';
 import { esc, fmtDur as _fmtDur } from './utils.js';
 import { createVirtualList } from './vlist.js';
 import { offlineKind, offlineBadge, Offline } from './offline.js';
@@ -19,7 +21,7 @@ import { rootLabel, rootKind, rootOf, folderLabel } from './mobile/folders.js';
 import { foldersCrumb, folderParent, folderTrail, rootBlockedText } from './folders_view.js';
 import { askCoverWhenUseful, knownNoCover, noteCoverShown, noteCoverGone } from './cover_status.js';
 import { buildCorrectedNote, buildNoMatchHelp, correctedText } from './search_help.js';
-import { canShare, openShareDialog, shareItems } from './share_link.js';
+import { openServiceOff, openShareDialog, serviceEntry, shareItems, sharingOn } from './share_link.js';
 import { savableTunes, sourceOffered, exportOptions, logicOffered, midiOffered, midiLabel } from './export_audio.js';
 import { voicesOffered, trackerOffered } from './voices/warm.js';
 
@@ -30,6 +32,16 @@ const API = (path, q = {}) => {
   return fetch(`/api${path}${qs ? '?' + qs : ''}`).then((r) => {
     if (!r.ok) throw new Error(`HTTP ${r.status}`);
     return r.json();
+  });
+};
+// The same, with the library generation the answer was served at (the
+// ``X-SB-Lib-Gen`` header; null when absent): ``{ data, gen }``.
+const APIgen = (path, q = {}) => {
+  const qs = new URLSearchParams(q).toString();
+  return fetch(`/api${path}${qs ? '?' + qs : ''}`).then((r) => {
+    if (!r.ok) throw new Error(`HTTP ${r.status}`);
+    const gen = (r.headers && r.headers.get('X-SB-Lib-Gen')) || null;
+    return r.json().then((data) => ({ data, gen }));
   });
 };
 
@@ -213,14 +225,26 @@ function _keepLive(rows) {
 }
 
 // Does the row on screen (``shown``) still say what the server's fresh row
-// (after _keepLive) says?  Every field of the fresh row is compared (folder
-// rows are whole track records, so a cleared field comes back empty rather
-// than missing); a field only the shown row has (set on the page) is not.
-// Missing and null are equal.
+// (after _keepLive) says?  Every field of either row is compared: a track
+// record can lose a key when a re-tag clears it, so a field only the shown row
+// has counts as a change when it holds a value (missing, null, '' and [] are
+// all "no value").  Keys the page itself puts on its rows are not the
+// server's: ``_``-prefixed ones (DOM/view bookkeeping) and _PAGE_KEYS — a
+// picked tune (player.js _TUNE_KEYS), ``offline`` (compared through
+// offlineKind above) and the fields a ``fields=list`` row never carries
+// (core/search_sets.py LIST_DROP), which Track Info reads onto the row it shows.
+const _PAGE_KEYS = new Set(['offline', 'subsong', 'subsongTotal', 'subsongStart', 'subsongLabel',
+  'embedding', 'stil', 'instruments', 'patterns', 'sid_md5', 'file_md5', 'songdb_fields', 'scene_use',
+  'dir_hash', 'scan_root_hash', 'index_vals', 'index_fields']);
+const _noVal = (v) => v == null || v === '' || (Array.isArray(v) && !v.length);
 function _sameRow(fresh, shown) {
   if (!fresh || !shown || fresh.id !== shown.id) return false;
   if (offlineKind(fresh) !== offlineKind(shown)) return false;
   for (const k of Object.keys(fresh)) if (!_sameVal(fresh[k], shown[k])) return false;
+  for (const k of Object.keys(shown)) {
+    if (k in fresh || k[0] === '_' || _PAGE_KEYS.has(k)) continue;
+    if (!_noVal(shown[k])) return false;
+  }
   return true;
 }
 
@@ -313,11 +337,13 @@ function refreshAllTracksInPlace() {
 // itself again once it has rendered (``_setViewReload``); every view entry
 // clears the record first (setGroupHeader, restoreFullHeader, renderTracks,
 // showFolder, showSearch), so it names the view on screen or nothing.
-let _viewReload = null;          // { key, fn, keepsPlace }
+let _viewReload = null;          // { key, fn, keepsPlace, resort }
 let _reloadingView = false;      // a reload is running: no skeleton flash, no focus grab
 // ``keepsPlace``: the reload keeps the user's place itself (by track id — the
 // search view's in-place re-read), so the scroll offset is not put back after it.
-function _setViewReload(key, fn, { keepsPlace = false } = {}) { _viewReload = { key, fn, keepsPlace }; }
+// ``resort(sort)``: the view opens again sorted by ``{key, asc}`` (an exact
+// drill: a column click keeps it the view, its reload and Back in that order).
+function _setViewReload(key, fn, { keepsPlace = false, resort = null } = {}) { _viewReload = { key, fn, keepsPlace, resort }; }
 async function reloadCurrentView() {
   const r = _viewReload;
   if (!r || _reloadingView) return false;
@@ -364,6 +390,7 @@ const groupFilterBar    = document.getElementById('group-filter-bar');
 const sceneTabsEl       = document.getElementById('scene-tabs');
 const groupFilterLabel  = document.getElementById('group-filter-label');
 const groupFilterInput  = document.getElementById('group-filter-input');
+let _groupFilterDigitsAreText = false;   // the list shown is filtered by digits (Years): no 1–6 view keys
 // The panel over a list (the composer page, the compo winners, On this day,
 // a search's composers — "The panel over a list" further down).
 const scenePanel        = document.getElementById('scene-panel');
@@ -420,6 +447,7 @@ let _bestMatchBtn = null;     // the search view's "Best match" header button (_
 // Galaxy per-format browse.  Preserved across sort-clicks so re-sorting a
 // format view keeps filtering by that format.
 let _windowedFilter = null;
+let _windowedLabel = null;    // the queue's name for a windowed drill's list (null: All Tracks / Format)
 let activeRow = null;
 
 // ── Queue source of the CURRENT track view ────────────────────────────────────
@@ -722,7 +750,7 @@ let _selected     = new Set();
 let _lastClickIdx = -1;
 
 // ── Grid view state ────────────────────────────────────────────────────────────
-let _gridView = false;
+let _gridView = (() => { try { return localStorage.getItem('sb_grid_view') === '1'; } catch (_) { return false; } })();
 
 // ── Column visibility state ────────────────────────────────────────────────────
 const ALL_COLS = ['col-num','col-cover','col-title','col-album-artist','col-artist','col-album','col-compo','col-track','col-year','col-dur','col-format','col-location','col-rating'];
@@ -1159,6 +1187,31 @@ function _paintStars(td, rating) {
   td.__r = rating;
 }
 
+// The row cover frame's side (app.css ``.col-cover .col-cover-frame``) — the
+// cover size it asks for follows it (``artTier``).
+const ROW_ART_CSS_PX = 28;
+// [art-tier:begin] — tests/js/art_tier.test.mjs runs this region as is
+// When the device pixel ratio changes (browser zoom, the window moved to
+// another screen) the rows showing a cover ask it in the size that now fits;
+// a row still waiting for its cover (scroll settle, cover_status.js) asks the
+// URL it has, and its next fill the new size (``dataset.tier``).
+function _retierRowArt() {
+  const tier = artTier(ROW_ART_CSS_PX);
+  for (const img of document.querySelectorAll('img.row-cover-img[data-tier]')) {
+    const src = img.getAttribute('src');
+    if (img.dataset.tier === tier || !src) continue;
+    img.dataset.tier = tier;
+    img.src = src.replace(/\/(xs|sm)\.jpg(?=[?#]|$)/, `/${tier}.jpg`);
+  }
+}
+function _watchPixelRatio() {
+  if (typeof matchMedia !== 'function') return;
+  const mq = matchMedia(`(resolution: ${window.devicePixelRatio || 1}dppx)`);
+  const on = () => { mq.removeEventListener?.('change', on); _retierRowArt(); _watchPixelRatio(); };
+  mq.addEventListener?.('change', on);
+}
+// [art-tier:end]
+_watchPixelRatio();
 function _fillTrackRow(tr, t, i) {
   // If the row was previously rendered as a skeleton / failed row (different
   // cell structure — shimmer bars instead of row-num / cover-frame / etc.),
@@ -1226,7 +1279,10 @@ function _fillTrackRow(tr, t, i) {
     // subtree, the browser deferred the load past the visible window and
     // never re-fired it, so covers silently never requested.  The grid
     // (_loadAlbumCardArt) sidesteps the same trap with a detached Image().
-    const wantedSrc = t.id ? `/api/art/${t.id}/sm.jpg?fallback=none` : '';
+    // ``xs`` (64 px) where the 28 px frame takes at most 64 device pixels
+    // (DPR ≤ 2.28), else ``sm`` (utils.js artTier).
+    const tier = artTier(ROW_ART_CSS_PX);
+    const wantedSrc = t.id ? `/api/art/${t.id}/${tier}.jpg?fallback=none` : '';
     // If a background art-fill (play / on-demand extract / backfill) landed for
     // this track while its row was scrolled out of view, the bare URL would
     // reuse the browser-cached placeholder.  ``__sbArtPending`` (set by the
@@ -1237,36 +1293,59 @@ function _fillTrackRow(tr, t, i) {
     // pending bust re-fetches; a re-render of the SAME track keeps whatever it
     // already loaded (so we never revert a just-busted cover back to the bare,
     // still-cached placeholder URL).
-    if (coverImg.dataset.tid !== (t.id || '') || pendingBust) {
+    // (a tier change — browser zoom, another screen — asks the other size)
+    if (coverImg.dataset.tid !== (t.id || '') || pendingBust || coverImg.dataset.tier !== tier) {
       if (pendingBust) window.__sbArtPending.delete(t.id);
       coverImg.dataset.tid = t.id || '';
+      coverImg.dataset.tier = tier;
       // Bust cache-busting token: per-track (art_ready) or the library-wide
       // epoch (art_refresh, e.g. Use Folder Art changed) so a recycled row does
       // not reuse the immutable-cached cover via the bare URL.
       const bust = pendingBust ? Date.now() : (window.__sbArtEpoch || 0);
       const src = wantedSrc ? (bust ? `${wantedSrc}&_t=${bust}` : wantedSrc) : '';
       coverImg.dataset.src = src;
-      coverImg.removeAttribute('src');
+      coverImg.removeAttribute('src');     // (a recycled row's pending load is dropped)
       coverImg.classList.remove('loaded');
+      coverImg.__artStart = null;
       if (src) {
         // (a track WITHOUT an embedded cover that shows one is remembered, so
         // its row asks its image at once next time — cover_status.js)
         const seenId = t.cover_art ? null : t.id;
         coverImg.onload  = () => { coverImg.classList.add('loaded'); if (seenId) noteCoverShown(seenId); };
         coverImg.onerror = () => { coverImg.classList.remove('loaded'); if (seenId) noteCoverGone(seenId); };
-        if (pendingBust || t.cover_art) {
-          coverImg.src = src;              // an embedded cover (or one just found): ask now
-        } else {
-          // No embedded cover: one batched "which of these have any cover?"
-          // request for the paint (cover_status.js); a track known to have
-          // none never asks its image.  The row may have been recycled to
-          // another track by the time the answer is in — then it does not ask.
-          const id = t.id;
-          askCoverWhenUseful(id, () => {
-            if (coverImg.dataset.tid === id && coverImg.dataset.src === src
-                && !coverImg.getAttribute('src')) coverImg.src = src;
-          });
-        }
+        const id = t.id;
+        // ``waited``: asked after the scroll settled — its URL is worked out
+        // again now, as a fill would (an art_refresh epoch or a pending bust
+        // that came meanwhile).  A row an art_ready / art_refresh already asked
+        // (app.js _askSkippedArt: rows with a URL and no ``src``) keeps that.
+        const start = (waited = false) => {
+          if (coverImg.dataset.tid !== id || coverImg.dataset.src !== src) return;   // recycled since
+          if (coverImg.getAttribute('src')) return;                                  // asked already
+          let url = src, now = pendingBust || Boolean(t.cover_art);
+          if (waited) {
+            const late = !!(window.__sbArtPending && window.__sbArtPending.has(id));
+            if (late) window.__sbArtPending.delete(id);
+            const b = late ? Date.now() : (pendingBust ? 0 : (window.__sbArtEpoch || 0));
+            if (late || !pendingBust) url = b ? `${wantedSrc}&_t=${b}` : wantedSrc;
+            coverImg.dataset.src = url;
+            now = now || late;
+          }
+          if (now) {
+            coverImg.src = url;            // an embedded cover (or one just found): ask now
+          } else {
+            // No embedded cover: one batched "which of these have any cover?"
+            // request for the paint (cover_status.js); a track known to have
+            // none never asks its image.  The row may have been recycled to
+            // another track by the time the answer is in — then it does not ask.
+            askCoverWhenUseful(id, () => {
+              if (coverImg.dataset.tid === id && coverImg.dataset.src === url
+                  && !coverImg.getAttribute('src')) coverImg.src = url;
+            });
+          }
+        };
+        // While the list scrolls, rows only take their cover's URL; the rows
+        // on screen when it settles ask (_flushVisibleArt).
+        if (_scrollSettled) start(); else coverImg.__artStart = start;
       }
     }
   }
@@ -1470,6 +1549,7 @@ const _trackVL = createVirtualList({
   // A shimmer / failed row can be a pixel off a real one: measure a track row.
   measurable: (tr) => !tr.classList.contains('skeleton') && !tr.classList.contains('vs-load-failed'),
   offset: () => _theadH, topInset: () => _theadH,
+  bottomInset: () => _selBarInset(),
   observeResize: true, onResize: _measureThead,
   onRender: (start, end) => {
     _vsStart = start;
@@ -1485,8 +1565,9 @@ const _trackVL = createVirtualList({
     // Background-fill real lengths for any AdLib/IMF rows now on screen that
     // still show the 180s placeholder (debounced; one-time per track; any view).
     _scheduleDurationProbe();
-    // Ratings of rows that came in without a scroll (a chunk landed, a jump).
-    _fetchVisibleRatings();
+    // Ratings of rows that came in without a scroll (a chunk landed, a jump);
+    // during a scroll both wait for it to settle (_onScrollSettled).
+    if (_scrollSettled) { _fetchVisibleRatings(); _flushVisibleArt(); }
   },
 });
 
@@ -1592,6 +1673,9 @@ function _refreshSearchInPlace(seed = null) {
       if (!_searchCtx || res === 'gone') break;
       if (!_searchRefreshAgain && res !== 'renewed') break;
     }
+    // (the library changed: the artists and albums it names, read again)
+    const c = _searchCtx;
+    if (c && c.gen === _browseNavGen) { c.names = null; _paintSearchNames(c.q, c); }
   })().catch((err) => { console.debug('search re-read failed', err); })
     .finally(() => { _searchRefreshRun = null; });
   return _searchRefreshRun;
@@ -1644,11 +1728,14 @@ function _newSearchStore(ctx, head = null) {
 // Put the set ``ctx`` on screen as ``list`` (its windowed store, or an array).
 // ``keepScroll``: an in-place re-read — the user's place carried over by track
 // id (renderTracks), the header and its sort arrow as they are.
-function _installSearch(ctx, list, { keepScroll = false } = {}) {
+// ``keepBack``: put back from a view opened from it (a Back): the header's Back
+// stays armed, as for a second search (no extra history entry).
+function _installSearch(ctx, list, { keepScroll = false, keepBack = false } = {}) {
   if (!keepScroll) {
     // Keep the Back handler of a previous search in place while the header is
     // rebuilt, so a second, third… search does not push another history entry.
-    const again = !browseHdr.hidden && browseCrumb.textContent.startsWith('Search: ');
+    const again = (keepBack && !browseHdr.hidden && !browseBack.hidden)
+      || (!browseHdr.hidden && browseCrumb.textContent.startsWith('Search: '));
     hideBrowseHeader();
     if (again) browseHdr.hidden = false;
     _hideGroupFilter();
@@ -1681,27 +1768,173 @@ function _installSearch(ctx, list, { keepScroll = false } = {}) {
 // nothing.  ``_viewReturnPoint`` names the view on screen: one that records its
 // reload (the group lists, drills, Folders), a folder, All Tracks, a sidebar
 // entry (a smart view, Galaxy, Duplicates), else the list as it is.
-let _preSearch = null;        // { open, top }: where the search started
+let _preSearch = null;        // a _viewReturnPoint(): where the search started
 let _searchSeq = 0;           // bumped by every search and by leaving one
 let _searchPending = null;    // { mine, prev, gen }: a search's first page is loading (still the view entry: gen)
 const _searchLoading = () => !!(_searchPending && _searchPending.gen === _browseNavGen);
+// The place in it: the list's scroll offset (``top``), the album grid's
+// (``gridTop``, a grid on screen), the group filter's text (``filterQ``) and —
+// a track list — the selected rows and the keyboard row (``place``, by track
+// id).  ``key``: the reload key of the view, when it has one (its Back only
+// scrolls it back while it is still that view).  Grid vs list needs no record:
+// the choice is kept (``sb_grid_view``).
+// [return-point:begin] — tests/js/return_point.test.mjs runs this region with stubs
 function _viewReturnPoint() {
   const wrap = document.getElementById('track-list-wrap');
-  const top = wrap ? wrap.scrollTop : 0;
-  if (_viewReload && !String(_viewReload.key).startsWith('search\0')) return { open: _viewReload.fn, top };
+  const rp = {
+    top: wrap ? wrap.scrollTop : 0,
+    gridTop: _albumGridEl && !_albumGridEl.hidden ? _albumGridEl.scrollTop : 0,
+    filterQ: (groupFilterBar && !groupFilterBar.hidden && groupFilterInput) ? groupFilterInput.value : '',
+    place: _trackVL.active && currentTracks && currentTracks.length
+      ? { ..._currentListPlace(), n: currentTracks.length } : null,
+    key: null,
+    open: null,
+  };
+  if (_viewReload && !String(_viewReload.key).startsWith('search\0')) {
+    rp.key = _viewReload.key;
+    rp.open = _viewReload.fn;
+    return rp;
+  }
+  // A search's results open again as they are (the rows already read, the
+  // search box showing its text), and their own Back still leads to where the
+  // search was started from.
+  if (_searchCtx && currentTracks && (currentTracks._search === _searchCtx || Array.isArray(currentTracks))) {
+    const ctx = _searchCtx, list = currentTracks, pre = _preSearch;
+    rp.open = () => _reshowSearch(ctx, list, pre);
+    return rp;
+  }
   if (_currentBrowsePath != null) {
     const p = _currentBrowsePath, rec = _currentBrowseRecursive, o = _currentFolderOpts;
-    return { open: () => showFolder(p, rec, o || {}), top };
+    rp.open = () => showFolder(p, rec, o || {});
+    return rp;
   }
-  if (_viewIsAllTracks) return { open: () => showAll(), top };
+  if (_viewIsAllTracks) { rp.open = () => showAll(); return rp; }
   // A sidebar entry's own view (a root view: no Back) opens again from its entry;
   // anything else (a "Go to …" pivot, a snapshot put back) as the list it is.
   const li = document.querySelector('#nav-library li.active, #nav-smart li.active');
-  if (li && (browseHdr.hidden || browseBack.hidden)) return { open: () => li.click(), top };
-  if (Array.isArray(currentTracks)) return { open: _snapshotCurrentView(), top };
-  if (li) return { open: () => li.click(), top };
+  if (li && (browseHdr.hidden || browseBack.hidden)) { rp.open = () => _clickAndDraw(li); return rp; }
+  if (Array.isArray(currentTracks)) { rp.open = _snapshotCurrentView(); return rp; }
+  if (li) { rp.open = () => _clickAndDraw(li); return rp; }
   return null;
 }
+
+// A sidebar entry's click opens its view without handing back a promise: this
+// one settles once the view has drawn its list (a newer view than the click's own,
+// the loading rows gone) — or after ~10 s (a view that failed).
+function _clickAndDraw(li) {
+  li.click();
+  const g = _browseNavGen;
+  return new Promise((resolve) => {
+    let frames = 0;
+    const look = () => {
+      if ((_browseNavGen !== g && !_viewLoading()) || ++frames > 600) { resolve(); return; }
+      requestAnimationFrame(look);
+    };
+    requestAnimationFrame(look);
+  });
+}
+
+// The return point being put back (_putBack): its view's group list keeps the
+// filter text and leaves the focus where it is (renderGroupList).
+let _restoring = null;          // { rp, gen }
+
+// Open the view of return point ``rp`` again and put its place back once it is
+// drawn — only while it is still the view on screen (``still``: an extra
+// condition, e.g. no search opened meanwhile).
+async function _putBack(rp, still = () => true) {
+  const mine = { rp, gen: 0 };
+  try {
+    const opened = rp.open();               // (a view entry: its nav token is taken now)
+    mine.gen = _browseNavGen;
+    _restoring = mine;
+    await opened;
+  } catch (_) {
+    return;                                 // (the view says what went wrong itself)
+  } finally {
+    if (_restoring === mine) _restoring = null;
+  }
+  const g = _browseNavGen;
+  // The user scrolling, clicking or pressing a key meanwhile has the last word.
+  let user = false;
+  const byUser = () => { user = true; };
+  const INPUT = ['wheel', 'pointerdown', 'keydown', 'touchstart'];
+  INPUT.forEach((t) => document.addEventListener(t, byUser, { capture: true, passive: true }));
+  let running = 0;
+  const done = () => {
+    if (--running <= 0) INPUT.forEach((t) => document.removeEventListener(t, byUser, { capture: true }));
+  };
+  const here = () => !user && _browseNavGen === g && still()
+    && (!rp.key || (_viewReload && _viewReload.key === rp.key));
+  if (!here()) { running = 1; done(); return; }
+  if (rp.place && _trackVL.active && currentTracks && currentTracks.length) _putBackRows(rp.place);
+  const scrollBack = (el, y) => {
+    if (!el || !(y > 0)) return;
+    running++;
+    let waits = 0, tries = 0;
+    const put = () => {
+      if (!here()) { done(); return; }
+      if (_viewLoading() && waits++ < 300) { requestAnimationFrame(put); return; }
+      el.scrollTop = y;
+      // (a virtual list reaches its full height as its rows are measured: a
+      // frame or a few late)
+      if (el.scrollTop < y - 1 && tries++ < 60) { requestAnimationFrame(put); return; }
+      done();
+    };
+    requestAnimationFrame(put);
+  };
+  running++;
+  scrollBack(document.getElementById('track-list-wrap'), rp.top);
+  if (_albumGridEl && !_albumGridEl.hidden) scrollBack(_albumGridEl, rp.gridTop);
+  done();
+}
+
+// The selected rows and the keyboard row of a list opened again: by track id —
+// a row not in hand (a long list's chunk not read yet) at its old index when
+// the list has the same length.
+function _putBackRows(place) {
+  const list = currentTracks;
+  const index = _idIndex(list);
+  const sameLen = place.n === undefined || place.n === list.length;
+  const at = ([i, id]) => {
+    const j = index.get(id);
+    if (j !== undefined) return j;
+    return sameLen && i < list.length && _peekTrack(list, i) === undefined ? i : -1;
+  };
+  _selected.clear();
+  for (const p of place.sel) { const j = at(p); if (j >= 0) _selected.add(j); }
+  _focusedIdx = place.focus && place.focus[1] != null ? at(place.focus) : -1;
+  _lastClickIdx = place.last ? at(place.last) : -1;
+  _refreshSelectionClasses();
+  _updateSelectionBar();
+  _paintKbFocus();
+}
+// [return-point:end]
+
+// A Back handler from a _viewReturnPoint(): that view again, in its place.
+// null → the default Back.
+function _backToReturnPoint(rp) {
+  if (!rp) return null;
+  return () => _putBack(rp);
+}
+// A Back to the view on screen now, in its place (null: none known).
+function _backHere() { return _backToReturnPoint(_viewReturnPoint()); }
+
+// The results of a search put back as they were (a Back from a view opened
+// from them): its rows, order and Back — and the search box shows its text.
+function _reshowSearch(ctx, list, pre) {
+  _preSearch = pre;
+  document.dispatchEvent(new CustomEvent('sb:search-shown', { detail: { q: ctx.q } }));
+  _installSearch(ctx, list, { keepBack: true });
+  if (ctx.client) {
+    // (sorted in the browser: that column's arrow)
+    sortKey = ctx.client.key;
+    sortAsc = ctx.client.asc;
+    document.querySelectorAll('th[data-sort]').forEach((t) => t.classList.remove('sorted', 'sorted-asc', 'sorted-desc'));
+    _paintSortIndicator();
+  }
+  _paintSearchNames(ctx.q, ctx);
+}
+
 // The search's flags put back on the view it started from, still on screen (its
 // first page failed, or the search was left while it loaded); a Folders level's
 // Play all is that view's again.
@@ -1725,20 +1958,10 @@ async function leaveSearch() {
     return true;
   }
   if (!back) return true;                          // (nothing known to go back to: stay put)
-  try { await back.open(); } catch (_) { return true; }
-  // Scrolled back to where it was — once the view is drawn, and only while it is
-  // still the one on screen (a newer view wins).
-  const wrap = document.getElementById('track-list-wrap');
-  if (wrap && back.top && !_searchCtx) {
-    const g = _browseNavGen;
-    let tries = 0;
-    const put = () => {
-      if (_browseNavGen !== g || _searchCtx) return;
-      if (_viewLoading() && tries++ < 120) { requestAnimationFrame(put); return; }
-      wrap.scrollTop = back.top;
-    };
-    requestAnimationFrame(put);
-  }
+  // Back where it was: its scroll, filter text, grid and selection — once the
+  // view is drawn, and only while it is still the one on screen (a newer view,
+  // a search, wins).
+  try { await _putBack(back, () => !_searchCtx); } catch (_) { return true; }
   return true;
 }
 
@@ -1778,7 +2001,7 @@ async function showSearch(q, { exact = false } = {}) {
                 ranked: head.ranked !== false, artistFirst: head.artist_first === true,
                 exact: !!exact, corrected: head.corrected || null, fixedQ: head.corrected_q || null };
   _installSearch(ctx, ctx.total ? _newSearchStore(ctx, head) : []);
-  _paintSearchComposers(q, ctx);
+  _paintSearchNames(q, ctx);
   return 'ok';
 }
 
@@ -2261,10 +2484,22 @@ function _showViewError(retry, err = null) {
 // ── A–Z jump rail ─────────────────────────────────────────────────────────────
 const _AZ = ['#','A','B','C','D','E','F','G','H','I','J','K','L','M','N','O','P','Q','R','S','T','U','V','W','X','Y','Z'];
 let _azRail = null;
+// [az-rail:begin] — tests/js/az_rail.test.mjs runs this region as is
+// The column a track list is alphabetical by, or null: only a sort by a name
+// column that the view really applied — its header arrow is painted
+// (_paintSortIndicator / a header click) — orders it so.  ``sortKey`` alone
+// is the remembered choice, which most views don't apply (restoreFullHeader);
+// a list's own order — newest added, track number, play count, a search's
+// Best match, a folder's file order — is not by title.
 function _azSortKey() {
-  if (_searchCtx && !sortKey) return null;     // (a search's own order is not alphabetical)
-  return (sortKey && ['title','artist','album','album_artist'].includes(sortKey)) ? sortKey : (sortKey ? null : 'title');
+  if (!sortKey || !['title','artist','album','album_artist'].includes(sortKey)) return null;
+  return document.querySelector(`th[data-sort="${sortKey}"].sorted`) ? sortKey : null;
 }
+// A group list is by name, except Years (by number) and the upcoming series (by date).
+function _azGroupAlpha(nameKey) {
+  return nameKey !== 'year' && nameKey !== 'upcoming';
+}
+// [az-rail:end]
 function _azInitial(t) {
   const k = _azSortKey() || 'title';
   const s = String((t && (t[k] ?? t.title)) || '').trim().toUpperCase();
@@ -2283,7 +2518,8 @@ function _ensureAzRail() {
   [..._AZ.slice(1), _AZ[0]].forEach(ch => {
     const b = document.createElement('button');
     b.type = 'button'; b.className = 'az-letter'; b.tabIndex = -1; b.textContent = ch;
-    b.addEventListener('click', () => _jumpToLetter(ch));
+    // (blurred: a clicked letter keeps no focus — and no look — into the next view)
+    b.addEventListener('click', () => { b.blur(); _jumpToLetter(ch); });
     rail.appendChild(b);
   });
   wrap.parentElement.classList.add('has-az-rail');   // → position: relative (anchor)
@@ -2339,21 +2575,79 @@ function _updateAzRail() {
   const tableShown = document.getElementById('track-table').style.display !== 'none';
   // Show for a long, alphabetically-sorted track list OR a long group-row list
   // (Artists / Albums / …) — not for the 2-D album grid.
+  const wrapShown  = !!wrap && wrap.style.display !== 'none';   // (Galaxy hides the list)
   let show = false;
-  if (trackN > 0) show = trackN > 40 && !!_azSortKey();
-  else if (!gridShown && tableShown && _groupItems && _groupItems.length > 40) show = true;
+  if (!wrapShown) show = false;
+  else if (trackN > 0) show = trackN > 40 && !!_azSortKey();
+  else if (!gridShown && tableShown && _groupItems && _groupItems.length > 40) show = _azGroupAlpha(_groupNameKey);
   rail.hidden = !show;
   if (wrap) {
     wrap.classList.toggle('az-padded', show);
     if (show) rail.style.top = wrap.offsetTop + 'px';   // align to the results area
   }
+  _placeSelectionBar();                 // (clear of the rail; gone with the list)
 }
+
+// [scroll-settle:begin] — tests/js/scroll_settle_art.test.mjs runs this region as is
+// Covers and ratings wait for a scroll to settle: a fling over thousands of
+// rows used to ask a cover (and a ratings batch) for every row it passed.
+// Each scroll event of the track list or the album grid marks the lists
+// unsettled; SCROLL_SETTLE_MS after the last one the rows and cards that are
+// on screen ask their covers (a row recycled meanwhile dropped its URL) and
+// the rows in the window their ratings.  A render that is not a scroll (a
+// view opened, a chunk landed, a resize) asks at once.
+const SCROLL_SETTLE_MS = 100;
+let _scrollSettled = true;
+let _settleTimer = 0;
+function _noteListScroll() {
+  _scrollSettled = false;
+  clearTimeout(_settleTimer);
+  _settleTimer = setTimeout(_onScrollSettled, SCROLL_SETTLE_MS);
+}
+function _onScrollSettled() {
+  _settleTimer = 0;
+  _scrollSettled = true;
+  _flushVisibleArt();
+  _flushGridArt();
+  _fetchVisibleRatings();
+}
+// Does ``el`` show inside ``scroller``'s viewport (below ``topInset`` px: the
+// sticky header)?
+function _inView(el, scroller, topInset = 0) {
+  const v = scroller.getBoundingClientRect();
+  const r = el.getBoundingClientRect();
+  return r.bottom > v.top + topInset && r.top < v.bottom && r.height > 0;
+}
+// Rows on screen whose cover waits: ask it.
+function _flushVisibleArt() {
+  if (!_scrollSettled) return;
+  for (const row of _trackVL.rows()) {
+    const img = row.cells && row.cells[1] && row.cells[1].firstElementChild
+      && row.cells[1].firstElementChild.lastElementChild;
+    if (!img || !img.__artStart || !_inView(row, _listWrap, _theadH)) continue;
+    const start = img.__artStart;
+    img.__artStart = null;
+    start(true);
+  }
+}
+// Album-grid cards on screen whose cover waits: ask it.
+function _flushGridArt() {
+  if (!_scrollSettled || !_albumGridEl || _albumGridEl.hidden) return;
+  for (const card of _albumGridEl.querySelectorAll('.album-card')) {
+    if (!card.__artStart || !_inView(card, _albumGridEl)) continue;
+    const start = card.__artStart;
+    card.__artStart = null;
+    start();
+  }
+}
+// [scroll-settle:end]
 
 // ── Lazy ratings: fetch only for visible rows ─────────────────────────────────
 let _ratingsFetchPending = false;
 let _ratingsFetchAgain = false;   // asked while a request ran: ask again for the rows on screen then
 
 async function _fetchVisibleRatings() {
+  if (!_scrollSettled) return;      // (asked again when the scroll settles)
   if (_ratingsFetchPending) { _ratingsFetchAgain = true; return; }
   const ids = [];
   for (let i = _vsStart; i < _vsEnd && i < currentTracks.length; i++) {
@@ -2362,6 +2656,7 @@ async function _fetchVisibleRatings() {
   }
   if (!ids.length) return;
   _ratingsFetchPending = true;
+  const cache = _ratingsCache;      // (replaced when another account signs in: its answer is not this one's)
   try {
     const res = await fetch('/api/tracks/meta/ratings/batch', {
       method: 'POST',
@@ -2370,6 +2665,7 @@ async function _fetchVisibleRatings() {
     });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);   // an error body is not ratings
     const data = await res.json();
+    if (cache !== _ratingsCache) throw new Error('another account');
     Object.assign(_ratingsCache, data);
     // Mark fetched IDs that had no rating as 0 so we don't re-fetch
     for (const id of ids) if (_ratingsCache[id] === undefined) _ratingsCache[id] = 0;
@@ -2423,6 +2719,7 @@ function _refreshSelectionClasses() {
 let _scrollRafPending = false;
 let _scrollLastY      = -1;
 document.getElementById('track-list-wrap').addEventListener('scroll', () => {
+  _noteListScroll();               // (covers + ratings wait for the scroll to settle)
   if (_scrollRafPending) return;
   _scrollRafPending = true;
   requestAnimationFrame(() => {
@@ -2447,6 +2744,43 @@ document.getElementById('track-list-wrap').addEventListener('scroll', () => {
 function _rowFromEvent(e) {
   return e.target.closest('tr[data-idx]');
 }
+
+// [cell-link:begin] — tests/js/cell_link_dblclick.test.mjs runs this region as is
+// A click on a row's artist / album link opens it LINK_NAV_DELAY_MS later: the
+// second click of a double-click (which plays the row) cancels it, and so do
+// the dblclick itself, a play and any view opened meanwhile — by a library
+// view (_browseNavGen) or by anything else: every press of the pointer or of a
+// key (not a lone modifier), a sidebar pick (sb:library-pick) and a history
+// step cancel it (wired below the region).  A click without a count
+// (``detail`` 0: keyboard, assistive tech) opens at once.
+const LINK_NAV_DELAY_MS = 250;
+let _linkNavTimer = 0;
+function _cancelLinkNav() {
+  if (_linkNavTimer) { clearTimeout(_linkNavTimer); _linkNavTimer = 0; }
+}
+function _linkNavInputCancels(e) {
+  return !(e.type === 'keydown' && /^(Shift|Control|Alt|Meta|CapsLock|Fn)$/.test(e.key || ''));
+}
+function _onLinkNavInput(e) {
+  if (_linkNavTimer && _linkNavInputCancels(e)) _cancelLinkNav();
+}
+function _linkClick(e, go) {
+  _cancelLinkNav();
+  if ((e.detail || 0) >= 2) return;               // a double-click: the row plays
+  if (!e.detail) { go(); return; }
+  const gen = _browseNavGen;
+  _linkNavTimer = setTimeout(() => {
+    _linkNavTimer = 0;
+    if (gen === _browseNavGen) go();
+  }, LINK_NAV_DELAY_MS);
+}
+// [cell-link:end]
+// (capture: a handler that stops the event still cancels; the link's own
+// first press comes before its click, so it never cancels itself)
+document.addEventListener('pointerdown', _onLinkNavInput, true);
+document.addEventListener('keydown', _onLinkNavInput, true);
+document.addEventListener('sb:library-pick', _cancelLinkNav);
+window.addEventListener('popstate', _cancelLinkNav);
 
 tbody.addEventListener('click', (e) => {
   // A chunk that couldn't be loaded: ask for it again.
@@ -2491,16 +2825,17 @@ tbody.addEventListener('click', (e) => {
   if (cellLink) {
     e.stopPropagation();
     const action = cellLink.dataset.action;
-    if (action === 'album-artist' && t.album_artist) {
-      showNameAlbums(t.album_artist);
-    } else if (action === 'artist' && t.artist) {
-      _searchArtist(t.artist);
-    } else if (action === 'compo' && t.scene_party && t.scene_compo) {
-      _showCompoTracks(t.scene_party, t.scene_compo);
-    } else if (action === 'album' && t.album) {
-      showAlbumTracks(t.artist, t.album_artist, t.album,
-        () => showAlbums(t.artist, t.album_artist, t.album_artist ? 'album_artist' : 'artist'));
-    }
+    _linkClick(e, () => {
+      if (action === 'album-artist' && t.album_artist) {
+        showNameAlbums(t.album_artist, _backHere());
+      } else if (action === 'artist' && t.artist) {
+        _searchArtist(t.artist);
+      } else if (action === 'compo' && t.scene_party && t.scene_compo) {
+        _showCompoTracks(t.scene_party, t.scene_compo);
+      } else if (action === 'album' && t.album) {
+        _openAlbumOf(t, _backHere());
+      }
+    });
     return;
   }
 
@@ -2522,6 +2857,7 @@ tbody.addEventListener('click', (e) => {
 });
 
 tbody.addEventListener('dblclick', (e) => {
+  _cancelLinkNav();                       // (a link's first click: the row plays instead)
   const tr = _rowFromEvent(e);
   if (!tr) return;
   const i = parseInt(tr.dataset.idx, 10);
@@ -2627,6 +2963,7 @@ function _closeCtxMenu() {
   if (!_ctxMenu) return;
   _ctxMenu.remove();
   _ctxMenu = null;
+  _ctxOpener = null;
   document.removeEventListener('mousedown', _onCtxOutside, true);
   document.removeEventListener('touchstart', _onCtxOutside, true);
   document.removeEventListener('keydown', _onCtxKey, true);
@@ -2639,7 +2976,70 @@ function _onCtxOutside(e) {
   if (_ctxMenu && !_ctxMenu.contains(e.target)
       && !e.target.closest('.playlist-add-dropdown')) _closeCtxMenu();
 }
-function _onCtxKey(e) { if (e.key === 'Escape') { _closeCtxMenu(); } }
+// [ctx-keys:begin] — tests/js/ctx_menu_keys.test.mjs runs this region as is
+// The menu owns the keyboard while it is open (a capture listener on the
+// document, so the global shortcuts never see these keys — ↑/↓ used to change
+// the volume, ←/→ seek): ↑/↓ move through its buttons (wrapping), Home/End go
+// to the first/last, ←/→ do nothing; Esc closes it and puts the focus back on
+// the row it was opened on (``_ctxOpener``: that row's index, and what had the
+// focus before).  Keys typed with the focus outside the menu are left alone.
+// The rating stars are one stop for ↑/↓ (a roving tabindex: the star with
+// tabindex 0 — the current rating's, else the first — is the one reached);
+// ←/→ move between the stars (_ratingForKey), Enter / Space rate.
+let _ctxOpener = null;
+function _ctxButtons() {
+  return _ctxMenu ? [..._ctxMenu.querySelectorAll('button:not([disabled]):not([tabindex="-1"])')] : [];
+}
+function _ctxStarStep(star, key) {
+  const row = star.parentNode;
+  const stars = row ? [...row.querySelectorAll('.ctx-star')] : [];
+  const to = stars[_ratingForKey(Number(star.dataset.val) || 0, key) - 1];
+  if (!to || to === star) return;
+  for (const s of stars) s.tabIndex = s === to ? 0 : -1;
+  to.focus();
+}
+function _onCtxKey(e) {
+  if (!_ctxMenu) return;
+  if (e.key === 'Escape') {
+    e.preventDefault(); e.stopPropagation();
+    const opener = _ctxOpener;
+    _closeCtxMenu();
+    _refocusCtxOpener(opener);
+    return;
+  }
+  // (the focus taken elsewhere — Tab to a field — keeps its keys)
+  const tgt = e.target;
+  if (tgt && tgt !== document.body && tgt !== document.documentElement && !_ctxMenu.contains(tgt)) return;
+  if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+    e.preventDefault(); e.stopPropagation();
+    const star = tgt && tgt.classList && tgt.classList.contains('ctx-star') ? tgt : null;
+    if (star) _ctxStarStep(star, e.key);
+    return;
+  }
+  if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp' && e.key !== 'Home' && e.key !== 'End') return;
+  e.preventDefault(); e.stopPropagation();
+  const items = _ctxButtons();
+  if (!items.length) return;
+  const at = items.indexOf(document.activeElement);
+  let to;
+  if (e.key === 'Home') to = 0;
+  else if (e.key === 'End') to = items.length - 1;
+  else if (at < 0) to = e.key === 'ArrowDown' ? 0 : items.length - 1;
+  else to = (at + (e.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length;
+  items[to].focus();
+}
+function _refocusCtxOpener(opener) {
+  if (!opener) return;
+  const row = tbody.querySelector(`tr[data-idx="${opener.idx}"]`);
+  if (row && row.isConnected) {
+    if (!row.hasAttribute('tabindex')) row.tabIndex = -1;   // (focusable from script only)
+    row.focus({ preventScroll: true });
+    return;
+  }
+  const prev = opener.prev;
+  if (prev && prev.isConnected && prev !== document.body && typeof prev.focus === 'function') prev.focus({ preventScroll: true });
+}
+// [ctx-keys:end]
 
 // The row that shows track ``t`` now: ``hint`` (where it was) if it still
 // does, else wherever the list has it in memory; -1 when it isn't there.
@@ -2649,6 +3049,28 @@ function _rowIndexOf(t, hint) {
   if (at && at.id === t.id) return hint;
   return typeof currentTracks.findIndex === 'function'
     ? currentTracks.findIndex((x) => x && x.id === t.id) : -1;
+}
+
+// [queue-toast:begin] — tests/js/queue_feedback.test.mjs runs this region as is
+// What a queue action says (a toast): ``n`` tracks went in, right after the
+// playing one (``how`` 'next') or at the end; one track is named by its title.
+function queuedToastText(n, how, title = '') {
+  n = Math.max(0, n | 0);
+  let name = String(title || '').trim();
+  if (name.length > 60) name = name.slice(0, 59) + '…';
+  const one = n === 1 && name ? `“${name}”` : '';
+  if (how === 'next') {
+    if (one) return `${one} plays next.`;
+    return n === 1 ? '1 track plays next.' : `${n.toLocaleString()} tracks play next.`;
+  }
+  if (one) return `Added ${one} to the queue.`;
+  return `Added ${n.toLocaleString()} track${n === 1 ? '' : 's'} to the queue.`;
+}
+// [queue-toast:end]
+function _queuedToast(tracks, how) {
+  const list = (tracks || []).filter(Boolean);
+  if (!list.length) return;
+  window.Toast?.ok?.(queuedToastText(list.length, how, list.length === 1 ? list[0].title : ''));
 }
 
 // Run a callback for every track the menu targets — the whole selection when
@@ -2664,6 +3086,7 @@ function _showTrackContextMenu(x, y, i, { touch = false } = {}) {
   _closeCtxMenu();
   const t = currentTracks[i];
   if (!t) return;
+  _ctxOpener = { idx: i, prev: document.activeElement };
   const targets = _ctxTargets(i);
   const multi = targets.length > 1;
   // The menu acts on the tracks it was opened on, even when the list was read
@@ -2681,7 +3104,16 @@ function _showTrackContextMenu(x, y, i, { touch = false } = {}) {
     el.className = 'ctx-item' + (opts.cls ? ' ' + opts.cls : '');
     el.setAttribute('role', 'menuitem');
     el.textContent = label;
-    el.addEventListener('click', (ev) => { ev.stopPropagation(); fn(el, ev); });
+    el.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      const opener = _ctxOpener;
+      fn(el, ev);
+      // (pressed from the keyboard and the menu gone with the focus in it: back
+      // to the row, as Esc — an item that opened a dialog keeps its focus)
+      if (ev.detail === 0 && !_ctxMenu && (!document.activeElement || document.activeElement === document.body)) {
+        _refocusCtxOpener(opener);
+      }
+    });
     menu.appendChild(el);
     return el;
   };
@@ -2702,10 +3134,12 @@ function _showTrackContextMenu(x, y, i, { touch = false } = {}) {
     // Reverse so the first selected ends up immediately after the current.
     [...targets].reverse().forEach(tr => Player.playNext(tr));
     _closeCtxMenu();
+    _queuedToast(targets, 'next');
   });
   addItem('Add to queue', () => {
     Player.addAllToQueue(targets);
     _closeCtxMenu();
+    _queuedToast(targets, 'end');
   });
   addItem('Add to playlist…', async (el) => {
     const mod = await import('./playlist.js');
@@ -2717,13 +3151,23 @@ function _showTrackContextMenu(x, y, i, { touch = false } = {}) {
     _closeCtxMenu();
   });
   // A public link to the tracks (Settings › Services › Public share links;
-  // admin / edit accounts) — share_link.js / share_dialog.js.
-  if (canShare()) {
-    addItem('Share…', () => {
+  // admin / edit accounts) — share_link.js / share_dialog.js.  Sharing off:
+  // an admin's entry says how to turn it on.
+  // (the dialog gives the focus back to the track's row: the menu is gone by then)
+  const shareE = serviceEntry(sharingOn());
+  const rowBack = () => {
+    const r = tbody.querySelector(`tr[data-idx="${rowNow()}"]`);
+    if (r && !r.hasAttribute('tabindex')) r.tabIndex = -1;   // (focusable from script only)
+    return { returnFocus: r };
+  };
+  if (shareE === 'use') {
+    addItem('Share a link…', () => {
       _closeCtxMenu();
-      openShareDialog(targets.map(shareItems).filter(Boolean), { title: multi ? '' : (t.title || '') })
+      openShareDialog(targets.map(shareItems).filter(Boolean), { title: multi ? '' : (t.title || ''), ...rowBack() })
         .catch(() => {});
     });
+  } else if (shareE === 'explain') {
+    addItem('Share a link…', () => { _closeCtxMenu(); openServiceOff('sharing', rowBack()).catch(() => {}); });
   }
   // The tune as heard, as a FLAC file (a tune the server renders — export_audio.js).
   if (!multi && Player.isRenderedTrack?.(t)) {
@@ -2773,14 +3217,25 @@ function _showTrackContextMenu(x, y, i, { touch = false } = {}) {
     rateRow.setAttribute('aria-label', 'Rate');
     const cur = _ratingsCache[t.id] || 0;
     for (let s = 1; s <= 5; s++) {
-      const star = document.createElement('span');
+      // A key each (keyboard: one stop, ←/→ between them — _onCtxKey); the
+      // current rating's star is checked (choosing it again clears it).
+      const star = document.createElement('button');
+      star.type = 'button';
       star.className = 'ctx-star' + (s <= cur ? ' on' : '');
+      star.dataset.val = String(s);
+      star.setAttribute('role', 'menuitemradio');
+      star.setAttribute('aria-checked', s === cur ? 'true' : 'false');
+      star.setAttribute('aria-label', `${s} star${s === 1 ? '' : 's'}`);
+      star.tabIndex = s === Math.max(1, cur) ? 0 : -1;
       star.textContent = s <= cur ? '★' : '☆';
       star.title = `${s} star${s === 1 ? '' : 's'}`;
       star.addEventListener('click', (ev) => {
         ev.stopPropagation();
+        const opener = _ctxOpener;
         _rateTrack(t.id, s);
         _closeCtxMenu();
+        // (pressed from the keyboard: the focus goes back to the row, as Esc)
+        if (ev.detail === 0) _refocusCtxOpener(opener);
       });
       rateRow.appendChild(star);
     }
@@ -2881,7 +3336,7 @@ function _repaintRatingCell(trackId) {
 }
 
 // ── Hover-intent prefetch (perceived perf 2.2) ────────────────────────────────
-// Resting the cursor on a row for ~120 ms warms its art and, for the
+// Resting the cursor on a row for ~120 ms warms the player bar's cover and, for the
 // server-rendered exotic formats (the ones with a multi-second cold render),
 // kicks the render ahead of the click via the existing prewarm endpoint (the
 // server caps concurrent background renders, so this can't swamp the box).
@@ -2910,10 +3365,11 @@ tbody.addEventListener('mouseover', (e) => {
     if (_hoverPrefetched.size > 1000) {
       _hoverPrefetched.delete(_hoverPrefetched.keys().next().value);
     }
-    // Art is immutable-cached, so a bare Image() request is cheap and makes
-    // the cover paint instantly if the row's info panel is opened.
+    // The player bar's cover, by the URL the bar asks (app.js: ``sm``), so it
+    // paints at once when the row is played.  (Track Info's ``lg`` isn't
+    // warmed: a far bigger file, for a panel opened far less often.)
     const im = new Image(); im.decoding = 'async';
-    im.src = `/api/art/${encodeURIComponent(t.id)}/sm.jpg?fallback=none`;
+    im.src = staticArtUrl(t.cover_art) || `/api/art/${t.id}/sm.jpg?fallback=none`;
     // Only prewarm the renders that are actually slow-cold — native audio
     // needs none, and gating here keeps the server's render slots for the
     // formats that benefit (chiptune/AdLib/UADE exotica).
@@ -3005,8 +3461,10 @@ const selCount = document.getElementById('sel-count');
 
 if (document.getElementById('sel-queue')) {
   document.getElementById('sel-queue').addEventListener('click', () => {
-    Player.addAllToQueue([..._selected].map(i => currentTracks[i]));
+    const picked = [..._selected].map(i => currentTracks[i]).filter(Boolean);
+    Player.addAllToQueue(picked);
     _selected.clear(); _refreshSelectionClasses(); _updateSelectionBar();
+    _queuedToast(picked, 'end');
   });
 }
 if (document.getElementById('sel-play')) {
@@ -3038,6 +3496,42 @@ function _clearIfStill(sent) {
   };
 }
 
+// The bar floats over the foot of the list (app.css), clear of the A–Z rail
+// and the scrollbar, so the column header stays free for sorting: placed when
+// it shows, when the rail comes or goes (_updateAzRail) and when the list's
+// box changes; with the list hidden (Galaxy) it goes too.  It moves no row:
+// the list gets room below its last row instead (.sel-bar-room), and gives it
+// back only where that moves nothing (not scrolled to the end).
+const SEL_BAR_GAP = 8;
+function _placeSelectionBar() {
+  if (!selBar || !_listWrap) return;
+  if (selBar.hidden) { _releaseSelBarRoom(); return; }
+  if (_listWrap.style.display === 'none') { selBar.hidden = true; _releaseSelBarRoom(); return; }
+  _listWrap.classList.add('sel-bar-room');
+  const sb = _listWrap.offsetWidth - _listWrap.clientWidth;      // (a vertical scrollbar)
+  selBar.style.top = (_listWrap.offsetTop + _listWrap.clientHeight - selBar.offsetHeight - SEL_BAR_GAP) + 'px';
+  selBar.style.left = ((_listWrap.classList.contains('az-padded') ? 26 : 0) + SEL_BAR_GAP) + 'px';
+  selBar.style.right = (sb + SEL_BAR_GAP) + 'px';
+}
+function _releaseSelBarRoom() {
+  const w = _listWrap;
+  if (!w || !w.classList.contains('sel-bar-room')) return;
+  const room = parseFloat(getComputedStyle(w).paddingBottom) || 0;
+  if (w.scrollHeight - w.scrollTop - w.clientHeight >= room) w.classList.remove('sel-bar-room');
+}
+// The foot of the list the bar covers (J / K keep the focused row above it).
+function _selBarInset() {
+  return selBar && !selBar.hidden ? selBar.offsetHeight + 2 * SEL_BAR_GAP : 0;
+}
+window.addEventListener('resize', () => _placeSelectionBar(), { passive: true });
+// Room kept at the end of the list (the bar went while it was scrolled there):
+// given back once scrolling away from the end makes that move nothing.
+_listWrap?.addEventListener('scroll', () => {
+  if (selBar && selBar.hidden && _listWrap.classList.contains('sel-bar-room')) _releaseSelBarRoom();
+}, { passive: true });
+if (typeof ResizeObserver === 'function' && _listWrap) {
+  new ResizeObserver(() => { if (selBar && !selBar.hidden) _placeSelectionBar(); }).observe(_listWrap);
+}
 function _updateSelectionBar() {
   if (!selBar) return;
   const n = _selected.size;
@@ -3046,6 +3540,7 @@ function _updateSelectionBar() {
   const ae = document.activeElement;
   const refocus = !selBar.hidden && n < 2 && (!ae || ae === document.body || selBar.contains(ae));
   selBar.hidden = n < 2;
+  _placeSelectionBar();
   if (refocus) _listWrap?.focus({ preventScroll: true });
   if (n >= 2 && selCount) selCount.textContent = `${n} tracks selected`;
   if (n >= 2 && selSave) {
@@ -3160,12 +3655,17 @@ async function _findInFolder(t) {
     ? currentTracks.findIndex((x) => x && x.id === t.id) : -1;
   if (idx >= 0) _focusAndPulse(idx);
   else if (t.duplicate_group_id) {
-    window.Toast?.info?.('This copy isn’t listed in its folder — a better copy of it may sit next to it '
-                         + '(Settings → Hide duplicates when browsing folders).');
+    const msg = 'This copy isn’t listed in its folder — a better copy of it may sit next to it '
+      + '(Settings › Library options › Hide duplicates when browsing folders).';
+    if (isAdminNow()) {
+      window.Toast?.action?.(msg, 'Open Library options',
+        () => openSettings('library-options', 'setting-dedup-folders'));
+    } else window.Toast?.info?.(msg);
   } else window.Toast?.info?.('The track isn’t listed in its folder.');
 }
 
 function playFrom(idx, o = {}) {
+  _cancelLinkNav();                          // (a pending artist/album link click: the row plays)
   const explicit = o.explicit !== false;     // false: "Play all" — an unplayable first row is skipped, not reported-and-left
   // A view that is only PART of a larger result set (windowed store, capped
   // drill-down / search) hands the player a small window plus its queue source;
@@ -3262,6 +3762,7 @@ function _paintSortIndicator() {
   if (th) {
     th.classList.add('sorted', sortAsc ? 'sorted-asc' : 'sorted-desc');
     _updateAriaSort(th, sortAsc);
+    _updateAzRail();                  // (the rail follows the order the list really has)
   }
 }
 
@@ -3378,25 +3879,29 @@ function _onSortHeaderClick(th) {
   // Windowed mode: the loaded chunks cover ~20K of N rows, so an in-memory sort
   // would lie about positions outside the loaded window.  We round-trip to the
   // backend, which has pre-computed sorted indexes per column (store.py
-  // _SORT_INDEX_MAP).  Keys without a backend index (track_number, path) can't
-  // sort here — bail with an explanation FIRST, before touching sort state or
-  // header classes, so a non-sortable column doesn't paint a phantom sort arrow
-  // (nor clear the real active sort's indicator).
+  // _SORT_INDEX_MAP) — and sorts a drill by Track / Location too
+  // (DRILL_SORT_KEYS).  Keys it can't sort a list by (track_number, path
+  // outside a drill) — bail with an explanation FIRST, before touching sort
+  // state or header classes, so a non-sortable column doesn't paint a phantom
+  // sort arrow (nor clear the real active sort's indicator).
   // Bail FIRST (before touching sort state or header classes) for windowed views
   // that can't be server-sorted, so we don't paint a phantom arrow or clobber the
   // real active sort:
-  //   • keys with no backend sort index (track_number, path), OR
+  //   • keys with no backend sort for this list (track_number, path outside a drill), OR
   //   • a FOLDER windowed store — its rows come from /api/fstree, not /api/tracks,
   //     so routing through _rebuildWindowedStore would refetch the WHOLE library
   //     and replace the folder with it.  (Small folders use the in-memory path
   //     below and DO sort correctly.)
   const inFolder = !!(isInFolderView && isInFolderView());
+  const serverKeys = currentTracks && currentTracks._drillKey ? DRILL_SORT_KEYS : WINDOWED_SORT_KEYS;
   if (currentTracks && currentTracks._isWindowedStore
-      && (!WINDOWED_SORT_KEYS.has(key) || inFolder)) {
+      && (!serverKeys.has(key) || inFolder)) {
     if (window.Toast?.info) {
       window.Toast.info(inFolder
         ? 'Sorting isn’t available in a large folder view yet — open it from All Tracks to sort.'
-        : `Sort by ${key.replace('_', ' ')} isn't available in the full-library view yet.`);
+        : currentTracks._drillKey
+          ? `Sort by ${({ track_number: 'track', path: 'location' })[key] || key.replace('_', ' ')} isn’t available in a list of more than ${DRILL_ARRAY_MAX.toLocaleString()} tracks.`
+          : `Sort by ${key.replace('_', ' ')} isn't available in the full-library view yet.`);
     }
     return;
   }
@@ -3408,6 +3913,13 @@ function _onSortHeaderClick(th) {
   // post-scan in-place refresh (isInAllTracksView would read false).
   const wasAllTracks = _viewIsAllTracks;
   if (_viewLoading()) return;              // nothing to sort yet (would flash "No tracks found")
+  // (an exact drill stays the view: its reload and Back open it in the new order)
+  const reload = _viewReload && _viewReload.resort ? _viewReload : null;
+  const keepDrill = () => {
+    if (!reload) return;
+    const sort = { key: sortKey, asc: sortAsc };
+    _setViewReload(reload.key, () => reload.resort(sort), { resort: reload.resort });
+  };
 
   if (sortKey === key) sortAsc = !sortAsc; else { sortKey = key; sortAsc = true; }
   document.querySelectorAll('th[data-sort]').forEach(t => {
@@ -3419,8 +3931,11 @@ function _onSortHeaderClick(th) {
 
   if (currentTracks && currentTracks._isWindowedStore) {
     const total = currentTracks._total;
+    const drillKey = currentTracks._drillKey;
     _rebuildWindowedStore(total, key, sortAsc ? 'asc' : 'desc');
+    if (drillKey) currentTracks._drillKey = drillKey;
     _viewIsAllTracks = wasAllTracks;
+    keepDrill();
     return;
   }
 
@@ -3434,6 +3949,7 @@ function _onSortHeaderClick(th) {
   renderTracks(sorted);
   if (panelReopen !== undefined) _scenePanelReopen = panelReopen;
   _viewIsAllTracks = wasAllTracks;
+  keepDrill();
   // A capped list sorted in the browser no longer matches the server's page
   // order, so sequential extension is off — shuffle still covers the whole set.
   if (keepSrc) _viewQueueSource = { ...keepSrc, ordered: null };
@@ -3738,6 +4254,101 @@ const WINDOWED_SORT_KEYS = new Set([
   'year', 'duration', 'format',
 ]);
 
+// ── All Tracks kept across visits ─────────────────────────────────────────────
+// [alltracks-kept:begin] — tests/js/alltracks_kept.test.mjs runs this region as is
+// The last All Tracks list (its windowed store, or the array of a library of
+// up to 5,000 tracks) stays in hand when another view opens, with what it was
+// read at: the library generation of the count that sized it (the server's
+// ``X-SB-Lib-Gen`` — it moves with every scan, tag edit, removal, learnt length
+// and availability change the lists follow, and with a restricted account's
+// access), the availability state (/api/library/availability — in Mark mode a
+// drive or share going away moves no generation: the offline marks are added
+// to the rows as they are served; playback-problem marks too), the sort, the
+// total and the account.  Coming back to All Tracks with every one of them
+// unchanged puts the same list back and reads no rows; anything else reads it
+// anew.  Each chunk the store loads must have been served at that generation
+// (a chunk read after a change makes the list a mix: read anew), and the
+// availability state is read before the rows are (rows older than it could
+// carry marks it no longer describes).  The kept list is dropped when another
+// account signs in and when availability or playback-problem marks change; a
+// list read while a drop happened is not kept.  A value written to tracks live
+// (an edit, a problem mark, a learnt length) lands on the kept rows as on the
+// rows on screen.
+let _allKept = null;   // { list, shown, gen, avail, total, sortBy, sortOrder, user }
+let _allDrops = 0;     // drops so far: a read that began before one is not kept
+const _allChunkGens = new WeakMap();   // windowed store → Set of the generations its chunks were served at
+
+function _noteChunkGen(store, gen) {
+  let seen = _allChunkGens.get(store);
+  if (!seen) _allChunkGens.set(store, (seen = new Set()));
+  seen.add(gen || '');
+}
+
+// Keep ``rec`` (``list``: the rows read; ``shown``: the list rendered from
+// them — the same store, or the array sorted in memory) — only with a known
+// generation and availability state, and only when nothing was dropped since
+// the read began (``drops``: _allDrops then).
+function _keepAllTracks(rec, drops) {
+  _allKept = rec && rec.list && rec.gen && rec.avail && drops === _allDrops ? rec : null;
+}
+
+// The kept list when it was read at exactly ``key`` (null: read anew).
+function _keptAllTracksFor(key) {
+  const k = _allKept;
+  if (!k || !key || !key.gen || !key.avail) return null;
+  if (k.gen !== key.gen || k.avail !== key.avail || k.total !== key.total
+      || k.sortBy !== key.sortBy || k.sortOrder !== key.sortOrder || k.user !== key.user) return null;
+  if (k.list._isWindowedStore) {
+    for (const g of _allChunkGens.get(k.list) || []) if (g !== k.gen) return null;
+  }
+  return k;
+}
+
+function _dropKeptAllTracks() { _allKept = null; _allDrops++; }
+
+// A value written to track ``id`` live (``apply(row)`` writes it): the list on
+// screen takes it from its writer; a kept list off screen takes it here.
+// (A windowed store's evicted chunk is read anew when it's wanted.)
+function _liveWriteToRows(id, apply) {
+  const k = _allKept;
+  if (!k || !id || currentTracks === k.list || currentTracks === k.shown) return;
+  const each = (t) => { if (t && t.id === id) apply(t); };
+  if (k.list._isWindowedStore) { for (const arr of k.list._chunks.values()) arr.forEach(each); }
+  else if (Array.isArray(k.list)) k.list.forEach(each);
+}
+
+// The availability state a list's offline / can't-play marks follow
+// (null: unknown — nothing is kept or reused).
+function _availKey() {
+  return fetch('/api/library/availability')
+    .then((r) => (r.ok ? r.json() : null))
+    .then((j) => (j && typeof j.token === 'string'
+      ? [j.mode, j.token, j.unplayable_mode, j.marks, j.removing].join('|') : null))
+    .catch(() => null);
+}
+
+// The account the page is signed in as ('' when none is known).
+function _accountKey() {
+  const u = (typeof window !== 'undefined' && window.__sbAuth) ? window.__sbAuth.user : null;
+  return u ? `${u.id || ''}\u0000${u.username || ''}\u0000${u.role || ''}` : '';
+}
+// [alltracks-kept:end]
+
+// [alltracks-kept-events:begin]
+// Another account signed in on this page: its list and its ratings are its own.
+document.addEventListener('sb:user-changed', () => {
+  _dropKeptAllTracks();
+  _ratingsCache = {};
+  try { _fetchVisibleRatings(); } catch (_) { /* no list yet */ }
+});
+// Playback-problem marks changed (anyone's): the rows' marks are served anew.
+document.addEventListener('soniqboom:marks-changed', _dropKeptAllTracks);
+// Tags changed by an admin action, or a page that missed a library change
+// re-reads (app.js): the open All Tracks re-reads in place and keeps the new
+// list; one off screen is read anew next time.
+document.addEventListener('soniqboom:library-changed', () => { if (!_viewIsAllTracks) _dropKeptAllTracks(); });
+// [alltracks-kept-events:end]
+
 // ``quiet``: an in-place refresh of All Tracks (refreshAllTracksInPlace — not a
 // view entry: the page stays on All Tracks, so the flag stays set) — the rows
 // on screen stay up while the data is read again, the new rows render at the
@@ -3753,23 +4364,31 @@ async function showAll({ quiet = false } = {}) {
   if (quiet) _viewIsAllTracks = true;       // (restoreFullHeader cleared it; we never left)
   else _showSkeletonRows();
   _windowedFilter = null;          // plain All-Tracks view (no format filter)
+  _windowedLabel = null;
   const limit = 5000;
   // Probe the real total first.  Cheap (one count() in the store) and
   // tells us whether to use the simple-array path (small libraries) or
   // the windowed-store path (large libraries) without round-tripping
   // 5000 rows we may not even render.
-  let total = 0;
+  let total = 0, libGen = null;
+  // (what a kept list must have been read at: the availability state, read
+  // beside the count — before any row is — and nothing dropped meanwhile)
+  const drops = _allDrops;
+  const availP = _availKey();
   try {
     // Size the list from ``visible``, not the raw ``count``: with "hide
     // duplicates" on, /tracks only serves primaries, and a store sized from the
     // raw total ends in thousands of rows that can never load.
-    const { count, visible } = await API('/tracks/count');
+    const { data: { count, visible }, gen } = await APIgen('/tracks/count');
     total = Number(visible ?? count) || 0;
+    libGen = gen;
   } catch {
     if (quiet) return _gen === _browseNavGen ? 'failed' : 'superseded';   // keep the rows on screen
     /* fall through to legacy path */
   }
+  const avail = await availP;      // (in parallel with the count: no extra round trip)
   if (_gen !== _browseNavGen) return 'superseded';   // a newer view was requested while probing the count
+  const keyOf = (sortBy, sortOrder) => ({ gen: libGen, avail, total, sortBy, sortOrder, user: _accountKey() });
 
   if (total > limit) {
     // Pick up persisted sort state so the windowed view comes back the
@@ -3781,7 +4400,12 @@ async function showAll({ quiet = false } = {}) {
     // on the default explicitly.
     const sortBy    = (sortKey && WINDOWED_SORT_KEYS.has(sortKey)) ? sortKey : null;
     const sortOrder = sortBy ? (sortAsc ? 'asc' : 'desc') : null;
-    if (quiet && currentTracks && currentTracks._isWindowedStore) {
+    const key = keyOf(sortBy, sortOrder);
+    const kept = quiet ? null : _keptAllTracksFor(key);
+    if (kept && kept.list._isWindowedStore) {
+      // The list as it was left, read at this very generation: no row is read again.
+      _installWindowedStore(kept.list, total, sortBy, sortOrder);
+    } else if (quiet && currentTracks && currentTracks._isWindowedStore) {
       // Load the rows on screen into the new store BEFORE it replaces the old
       // one, so the swap paints real rows (no loading shimmer); a failed read
       // keeps the old store.
@@ -3814,6 +4438,7 @@ async function showAll({ quiet = false } = {}) {
     } else {
       _rebuildWindowedStore(total, sortBy, sortOrder, { keepScroll: quiet });
     }
+    if (currentTracks && currentTracks._isWindowedStore) _keepAllTracks({ list: currentTracks, shown: currentTracks, ...key }, drops);
     _viewIsAllTracks = true;        // re-assert after renderTracks(store) cleared it
     // Paint the sort arrow ONLY for a key the windowed store actually honors
     // (a WINDOWED_SORT_KEY).  A persisted track_number/path key leaves the store
@@ -3827,10 +4452,16 @@ async function showAll({ quiet = false } = {}) {
   // Small-library path (≤ 5000): legacy single-fetch array — simpler,
   // no chunking overhead, no skeleton rows for unloaded slots.
   // (A quiet refresh that fails keeps the rows on screen.)
-  const tracks = quiet
-    ? await API('/tracks', { limit, fields: 'list' }).catch(() => null)
-    : await _viewData(_gen, API('/tracks', { limit, fields: 'list' }), () => showAll());
+  // (The rows are kept in the server's order — any sort is applied in memory —
+  // so a kept array is reused whatever the sort.)
+  const key = keyOf(null, null);
+  const kept = quiet ? null : _keptAllTracksFor(key);
+  const read = kept && Array.isArray(kept.list) ? { data: kept.list, gen: libGen }
+    : quiet
+      ? await APIgen('/tracks', { limit, fields: 'list' }).catch(() => null)
+      : await _viewData(_gen, APIgen('/tracks', { limit, fields: 'list' }), () => showAll());
   if (_gen !== _browseNavGen) return 'superseded';   // a newer view was requested while fetching the page
+  const tracks = read && read.data;
   if (!tracks) return 'failed';         // failed: said so — or, quietly, the old rows stay
   _showAddFolderCta = (total === 0);   // genuinely-empty library → offer the add-folder CTA
   // Apply the persisted sort in memory so the header arrow (painted by
@@ -3840,6 +4471,13 @@ async function showAll({ quiet = false } = {}) {
   // here (in-memory _sortRows), unlike the windowed WINDOWED_SORT_KEYS set.
   const rows = sortKey ? _sortRows(tracks, sortKey, sortAsc) : tracks;
   renderTracks(rows, { keepScroll: quiet });
+  // (kept only when the rows were served at the generation the count was:
+  // a change between the two makes the pair a mix)
+  if (Array.isArray(tracks) && tracks.length < limit && read.gen === libGen) {
+    _keepAllTracks({ list: tracks, shown: rows, ...key }, drops);
+  } else {
+    _keepAllTracks(null);
+  }
   _viewIsAllTracks = true;             // re-assert after renderTracks cleared it
   if (sortKey) _paintSortIndicator();  // small path applies ANY key in memory → arrow is honest
   const truncated = tracks.length >= limit;
@@ -3859,14 +4497,17 @@ function _rebuildWindowedStore(total, sortBy, sortOrder, { keepScroll = false } 
 }
 
 function _newAllTracksStore(total, sortBy, sortOrder) {
+  const filter = _windowedFilter ? { ..._windowedFilter } : null;   // (this list's, kept with it)
   const store = createWindowedStore(
     total,
     (offset, lim) => {
       const params = { limit: lim, offset, fields: 'list' };   // (rows without what no list reads)
       if (sortBy)    params.sort  = sortBy;
       if (sortOrder) params.order = sortOrder;
-      if (_windowedFilter) Object.assign(params, _windowedFilter);  // e.g. {format}
-      return API('/tracks', params);
+      if (filter) Object.assign(params, filter);  // e.g. {format}, a drill's {genre}
+      // (the generation each chunk was served at: a kept All Tracks list is
+      // reused only when every chunk it holds was read at the same one)
+      return APIgen('/tracks', params).then(({ data, gen }) => { _noteChunkGen(store, gen); return data; });
     },
     { sortBy, sortOrder },
   );
@@ -3904,7 +4545,7 @@ function _installWindowedStore(store, total, sortBy, sortOrder, { keepScroll = f
     ordered: { url: '/api/tracks', params: viewParams },
     shuffle: { url: SHUFFLE_URL, params: _windowedFilter ? { ..._windowedFilter } : {} },
     total,
-    label: _windowedFilter?.format ? `Format: ${_windowedFilter.format}` : 'All Tracks',
+    label: _windowedLabel || (_windowedFilter?.format ? `Format: ${_windowedFilter.format}` : 'All Tracks'),
   };
 }
 
@@ -3917,14 +4558,16 @@ async function showArtists() {
   const artists = await _viewData(_gen, API('/library/artists'), () => showArtists());
   if (!artists || _gen !== _browseNavGen) return;   // failed (said so), or superseded by a newer view while fetching
   _updateNavBadge('artists', _navCount(artists));
+  // (each drill's Back: this list as it was left — scroll, filter text)
   renderGroupList(artists, 'artist', 'count', 'Tracks', (item) => {
+    const back = _backHere() || (() => showArtists());
     if (item.label || !item.artist) {
-      showUntaggedTracks('artist', '[No Artist]', () => showArtists(), item.count);
+      showUntaggedTracks('artist', '[No Artist]', back, item.count);
     } else if (item.composer) {
       // (a scene musician — every spelling of his name in one row: his page)
-      showComposer(item.composer, () => showArtists());
+      showComposer(item.composer, back);
     } else {
-      showAlbums(item.artist, null, 'artist');
+      showAlbums(item.artist, null, 'artist', back);
     }
   });
   _setViewReload('artists', () => showArtists());
@@ -3940,53 +4583,53 @@ async function showAlbumArtists() {
   if (!albumArtists || _gen !== _browseNavGen) return;   // failed (said so), or superseded by a newer view while fetching
   _updateNavBadge('album_artists', _navCount(albumArtists));
   renderGroupList(albumArtists, 'album_artist', 'count', 'Tracks', (item) => {
+    const back = _backHere() || (() => showAlbumArtists());
     if (item.label || !item.album_artist) {
       // "[No Album Artist]" — show all untagged tracks directly
-      showUntaggedTracks('album_artist', '[No Album Artist]', () => showAlbumArtists(), item.count);
+      showUntaggedTracks('album_artist', '[No Album Artist]', back, item.count);
     } else {
-      showAlbums(null, item.album_artist, 'album_artist');
+      showAlbums(null, item.album_artist, 'album_artist', back);
     }
   });
   _setViewReload('album-artists', () => showAlbumArtists());
 }
 
-async function showAlbums(artist = null, albumArtist = null, backView = null) {
+// ``back``: the Back of an artist's albums (a return point to the list it was
+// opened from); without it, the Artists / Album Artists list (``backView``).
+async function showAlbums(artist = null, albumArtist = null, backView = null, back = null) {
   const _gen = ++_browseNavGen;
   const params = {};
   if (artist) params.artist = artist;
   if (albumArtist) params.album_artist = albumArtist;
   setGroupHeader('Album');
   _showSkeletonRows(12);
-  const albums = await _viewData(_gen, API('/library/albums', params), () => showAlbums(artist, albumArtist, backView));
+  const albums = await _viewData(_gen, API('/library/albums', params), () => showAlbums(artist, albumArtist, backView, back));
   if (!albums || _gen !== _browseNavGen) return;   // failed (said so), or superseded by a newer view while fetching
+  const backFn = back || (backView === 'album_artist'
+    ? () => showAlbumArtists()
+    : backView === 'artist'
+      ? () => showArtists()
+      : null);
   // An artist / album-artist whose tracks carry no album tag yields zero album
   // groups — drilling in would dead-end on an "No tracks found" empty state even
   // though the artist HAS tracks (e.g. loose singles).  Fall back to the flat
   // track list for that artist so the drill is never a dead end.
   // (A "[No Album]" row alone is that same flat list.)
   if (albums.every((a) => a.label) && (artist || albumArtist)) {
-    const fbBack = backView === 'album_artist'
-      ? () => showAlbumArtists()
-      : backView === 'artist'
-        ? () => showArtists()
-        : undefined;
+    const fbBack = backFn || undefined;
     if (artist) { showArtistTracks(artist, fbBack); return; }
     if (albumArtist) { showAlbumArtistTracks(albumArtist, fbBack); return; }
   }
   if (!artist && !albumArtist) _updateNavBadge('albums', _navCount(albums));
   const backLabel = artist || albumArtist || null;
-  const backFn = backView === 'album_artist'
-    ? () => showAlbumArtists()
-    : backView === 'artist'
-      ? () => showArtists()
-      : null;
   if (backLabel && backFn) {
     setBrowseHeader(backLabel, backFn, false);   // group/grid view — not a track list
   } else {
     hideBrowseHeader();
   }
   renderGroupList(albums, 'album', 'count', 'Tracks', (item) => {
-    const backTo = () => showAlbums(artist, albumArtist, backView);
+    // (Back: this list — or grid — as it was left)
+    const backTo = _backHere() || (() => showAlbums(artist, albumArtist, backView, back));
     if (item.label || !item.album) {
       // "[No Album]" — the tracks without an album tag (of this artist)
       _openNoAlbum(item, backTo);
@@ -3994,7 +4637,7 @@ async function showAlbums(artist = null, albumArtist = null, backView = null) {
       showAlbumTracks(item.artist, item.album_artist, item.album, backTo);
     }
   });
-  _setViewReload(`albums\0${artist || ''}\0${albumArtist || ''}`, () => showAlbums(artist, albumArtist, backView));
+  _setViewReload(`albums\0${artist || ''}\0${albumArtist || ''}`, () => showAlbums(artist, albumArtist, backView, back));
 }
 
 // The albums of a name clicked as an album artist (a track list's Album Artist
@@ -4003,11 +4646,13 @@ async function showAlbums(artist = null, albumArtist = null, backView = null) {
 // tag, so the album-artist albums alone are a fraction of what the Artists
 // view lists for the same name.  An album in both lists once (the larger
 // count), each drilling in by the scope it came from.
-async function showNameAlbums(name) {
+// ``back``: its Back (default: the Artists list).
+async function showNameAlbums(name, back = null) {
   const _gen = ++_browseNavGen;
   setGroupHeader('Album');
   _showSkeletonRows(12);
-  const retry = () => showNameAlbums(name);
+  const retry = () => showNameAlbums(name, back);
+  const up = back || (() => showArtists());
   const [byAa, byArtist] = await Promise.all([
     _viewData(_gen, API('/library/albums', { album_artist: name }), retry),
     _viewData(_gen, API('/library/albums', { artist: name }), retry),
@@ -4022,36 +4667,20 @@ async function showNameAlbums(name) {
   // (the "[No Album]" row last, as in the Albums view)
   const albums = [...merged.values()].sort((a, b) => (!!a.label - !!b.label) ||
     String(a.album || '').localeCompare(String(b.album || ''), undefined, { sensitivity: 'base' }));
-  if (albums.length === 0) { showArtistTracks(name, () => showArtists()); return; }
+  if (albums.length === 0) { showArtistTracks(name, up); return; }
   // A lone "[No Album]" row opens by its own scope: the name may be only an album
   // artist, whose tracks the flat artist list would not have.
-  if (albums.every((a) => a.label)) { _openNoAlbum(albums[0], () => showArtists()); return; }
-  setBrowseHeader(name, () => showArtists(), false);   // group/grid view — not a track list
+  if (albums.every((a) => a.label)) { _openNoAlbum(albums[0], up); return; }
+  setBrowseHeader(name, up, false);   // group/grid view — not a track list
   renderGroupList(albums, 'album', 'count', 'Tracks', (item) => {
-    const backTo = () => showNameAlbums(name);
+    const backTo = _backHere() || (() => showNameAlbums(name, back));
     if (item.label || !item.album) {
       _openNoAlbum(item, backTo);       // (by the scope its row came from)
     } else {
       showAlbumTracks(item.artist, item.album_artist, item.album, backTo);
     }
   });
-  _setViewReload(`name-albums\0${name}`, () => showNameAlbums(name));
-}
-
-// The untagged drill's fetch ceiling (its rows go into the play queue whole).
-const _UNTAGGED_LIMIT = 5000;
-
-// Where an untagged drill reads its rows: the library's blank-tag set
-// (``/api/tracks?untagged=``, 5,000 rows) or, scoped to an artist / album artist
-// (the "[No Album]" row of their albums), ``/api/search/filter``, which takes
-// both predicates (2,000 rows).  The bucket's count counts the same rows.
-function _untaggedSpec(field, scope) {
-  if (scope) {
-    const params = { ...scope, untagged: field };
-    return { path: '/search/filter', params, limit: _DRILL_LIMIT,
-             ordered: { url: '/api/search/filter', params } };
-  }
-  return { path: '/tracks', params: { untagged: field }, limit: _UNTAGGED_LIMIT, ordered: null };
+  _setViewReload(`name-albums\0${name}`, () => showNameAlbums(name, back));
 }
 
 // The scope of a "[No Album]" row: the artist / album artist its list was
@@ -4068,106 +4697,197 @@ function _openNoAlbum(item, backFn) {
   showUntaggedTracks('album', who ? `${who} — [No Album]` : '[No Album]', backFn, item.count, scope);
 }
 
-async function showUntaggedTracks(field, label, backFn, total = 0, scope = null) {
+// The tracks whose ``field`` tag is blank ("[No Artist]", "[No Genre]", an
+// artist's "[No Album]" — ``scope``): an exact drill — the rows the bucket's
+// count counts (same duplicate / unavailable-drive filtering), every one of them.
+async function showUntaggedTracks(field, label, backFn, total = 0, scope = null, sort = null) {
   const _gen = ++_browseNavGen;
   _hideGroupFilter();
   _hideGridToggle();
   restoreFullHeader();
   setBrowseHeader(label, backFn);
   _showSkeletonRows();
-  // The server lists exactly the tracks whose tag is blank — the rows the
-  // bucket's count counts (same duplicate / unavailable-drive filtering).
-  const spec = _untaggedSpec(field, scope);
-  const tracks = await _viewData(_gen, API(spec.path, { limit: spec.limit, ...spec.params }),
-                                 () => showUntaggedTracks(field, label, backFn, total, scope));
-  if (!tracks || _gen !== _browseNavGen) return;   // failed (said so), or superseded by a newer view while fetching
-  renderTracks(tracks);
-  // A list shorter than the cap is the whole set, so its length is the count —
-  // an in-place reload (a drive going away under "Hide") re-runs this with the
-  // count the bucket had when it was clicked.
-  if (tracks.length < spec.limit) total = tracks.length;
-  // Capped (5,000 / 2,000 rows): SHUFFLE deals from the server's full "tag is
-  // blank" set; list-order play covers the rows shown, or pages the scoped list.
-  _setCappedSource(tracks.length, spec.limit, total, { ...spec.params }, spec.ordered, label);
-  _setViewReload(`untagged\0${field}\0${scope ? JSON.stringify(scope) : ''}`,
-                 () => showUntaggedTracks(field, label, backFn, total, scope));
-  // A large untagged set (e.g. 200k+ mod/SID files with no album-artist) is shown
-  // only partially.  Disclose the shortfall in the crumb like every other capped
-  // drill instead of silently implying the badge count is listed.
-  _noteDrillCap(tracks.length, total);
+  await _openExactDrill(_gen, {
+    key: `untagged\0${field}\0${scope ? JSON.stringify(scope) : ''}`,
+    preds: { ...(scope || {}), untagged: field }, label,
+    again: (s) => showUntaggedTracks(field, label, backFn, total, scope, s),
+  }, sort);
 }
 
-async function showAlbumTracks(artist, albumArtist, album, backFn) {
+// [album-scope:begin] — tests/js/album_link_scope.test.mjs runs this region as is
+// The album a track's Album link (and the row menu's "Go to album") opens when
+// the track has no album artist.  ``rows``: every track tagged with the album's
+// name (an exact, case-insensitive match).  Tracks of the name whose album
+// artist is someone else are that album artist's album and stay out (an album
+// artist of the clicked artist, or a track in the clicked track's folder,
+// counts: a partly tagged album).  The album folder is the track's folder (a
+// disc folder — CD1, Disc 2 — counts as its parent):
+//   • a folder of several artists is a compilation: that folder, whole, as the
+//     Albums view lists it;
+//   • a folder of the clicked artist alone: the artist's tracks of the name in
+//     folders of their own (an album split over folders), not their track on a
+//     same-named compilation, nor another artist's "Greatest Hits".
+// Two artists' tracks with the same disc and track number (the disc folder
+// stands in for an untagged disc number) are two albums of the same name in one
+// folder: the clicked artist's tracks alone then.  ``whole``: more than one
+// artist (the crumb names the album alone).  The rows keep the order they came
+// in.
+const _DISC_DIR_RE = /^(?:cd|dis[ck])[\s._-]*\d+$/i;
+function albumFolderOf(path) {
+  const parts = String(path || '').split('/');
+  parts.pop();
+  if (parts.length > 1 && _DISC_DIR_RE.test(parts[parts.length - 1].trim())) parts.pop();
+  return parts.join('/');
+}
+function albumOfTrack(t, rows) {
+  const fold = (s) => String(s == null ? '' : s).trim().toLowerCase();
+  const num = (v) => { const n = parseInt(v, 10); return Number.isFinite(n) && n > 0 ? n : 0; };
+  const discOf = (r) => {
+    const n = num(r.disc_number);
+    if (n) return n;
+    const parts = String(r.path || '').split('/');
+    const dir = (parts[parts.length - 2] || '').trim();
+    return _DISC_DIR_RE.test(dir) ? num(dir.replace(/\D+/g, '')) : 0;
+  };
+  const me = fold(t.artist);
+  const folder = albumFolderOf(t.path);
+  const pool = rows.filter((r) => r && (!fold(r.album_artist) || fold(r.album_artist) === me
+                                        || albumFolderOf(r.path) === folder));
+  if (t.id != null && !pool.some((r) => r.id === t.id)) pool.push(t);
+  const artistsIn = new Map();     // album folder → its artists
+  for (const r of pool) {
+    const f = albumFolderOf(r.path);
+    if (!artistsIn.has(f)) artistsIn.set(f, new Set());
+    artistsIn.get(f).add(fold(r.artist));
+  }
+  const several = (f) => artistsIn.get(f).size > 1;
+  const mine = pool.filter((r) => fold(r.artist) === me);
+  const members = several(folder)
+    ? pool.filter((r) => albumFolderOf(r.path) === folder)
+    : mine.filter((r) => !several(albumFolderOf(r.path)));
+  const seen = new Map();          // "disc/track" → the artist with that number
+  for (const r of members) {
+    const n = num(r.track_number);
+    if (!n) continue;
+    const k = `${discOf(r)}/${n}`;
+    const a = fold(r.artist);
+    if (seen.has(k) && seen.get(k) !== a) return { rows: mine, whole: false };
+    seen.set(k, a);
+  }
+  const whole = new Set(members.map((r) => fold(r.artist))).size > 1;
+  return { rows: members, whole };
+}
+// [album-scope:end]
+
+// A track's album, from its Album link or "Go to album": by its album artist when
+// it has one (as the Album Artists view opens it), else as albumOfTrack decides.
+function _openAlbumOf(t, back) {
+  if (!t || !t.album) return;
+  if (t.album_artist) showAlbumTracks(null, t.album_artist, t.album, back);
+  else showAlbumTracks(t.artist || '', '', t.album, back, t);
+}
+
+// [album-read:begin] — tests/js/album_link_scope.test.mjs runs this region as is
+// The album a track without an album artist opens (its Album link, "Go to
+// album"): every track of its name — ``first`` (the first page), then page
+// after page of ``read(offset)`` while a page comes back full (``page`` rows),
+// in the server's album order — and albumOfTrack's pick of them (a
+// compilation whole).  ``capped``: the name has ``max`` tracks or more — no
+// pick (the caller lists the clicked artist's tracks of it).  null when
+// ``live()`` turned false meanwhile (another view opened: no more pages).
+async function readAlbumOf(of, first, read, page, max, live = () => true) {
+  const all = first.slice();
+  let last = first;
+  while (last.length >= page && all.length < max) {
+    last = await read(all.length);
+    if (!live()) return null;
+    all.push(...last);
+  }
+  if (all.length >= max) return { capped: true, rows: all, whole: false };
+  return { capped: false, ...albumOfTrack(of, all) };
+}
+// [album-read:end]
+
+// An album's tracks in album order (disc, track number — none first —, title:
+// the server's ``order=album``).  ``of``: the track whose Album link opened an
+// album without an album artist — every track of the name is read
+// (readAlbumOf) and albumOfTrack picks its album (a compilation opens whole).
+async function showAlbumTracks(artist, albumArtist, album, backFn, of = null) {
   const _gen = ++_browseNavGen;
   _hideGroupFilter();
   _hideGridToggle();
   restoreFullHeader();
-  const label = albumArtist ? `${albumArtist} — ${album}`
+  let label = albumArtist ? `${albumArtist} — ${album}`
     : artist ? `${artist} — ${album}`
     : album;
-  setBrowseHeader(label, backFn || (() => showAlbums()));
+  const back = backFn || (() => showAlbums());
+  setBrowseHeader(label, back);
   _showSkeletonRows();
+  const again = () => showAlbumTracks(artist, albumArtist, album, backFn, of);
   // Build filter params — omit empty/null values so the API isn't confused
-  const params = { limit: _DRILL_LIMIT };
+  const params = { limit: _DRILL_LIMIT, order: 'album', fields: 'list' };
   if (albumArtist) params.album_artist = albumArtist;
-  else if (artist) params.artist = artist;
+  else if (artist && !of) params.artist = artist;
   if (album) params.album = album;
-  const tracks = await _viewData(_gen, API('/search/filter', params), () => showAlbumTracks(artist, albumArtist, album, backFn));
+  let tracks = await _viewData(_gen, API('/search/filter', params), again);
   if (!tracks || _gen !== _browseNavGen) return;   // failed (said so), or superseded by a newer view while fetching
-  // Sort by disc number, then track number (album track order)
-  tracks.sort((a, b) => {
-    const da = a.disc_number ?? 0, db = b.disc_number ?? 0;
-    if (da !== db) return da - db;
-    const ta = a.track_number ?? 0, tb = b.track_number ?? 0;
-    return ta - tb;
-  });
-  renderTracks(tracks);
-  {
-    const f = { album };
-    if (albumArtist) f.album_artist = albumArtist; else if (artist) f.artist = artist;
-    _setCappedSource(tracks.length, _DRILL_LIMIT, 0, f, null, label);
+  const f = { album };
+  if (albumArtist) f.album_artist = albumArtist;
+  else if (artist) f.artist = artist;
+  let whole = 0;                           // (the picked album's length: the list is all of it)
+  if (of && !albumArtist) {
+    const read = (offset) => API('/search/filter', { ...params, offset });
+    const pick = await _viewData(_gen, readAlbumOf(of, tracks, read, _DRILL_LIMIT, _COMPOSER_MAX,
+                                                    () => _gen === _browseNavGen), again);
+    if (!pick || _gen !== _browseNavGen) return;   // failed (said so), or superseded
+    if (pick.capped) {
+      // (a name on _COMPOSER_MAX tracks or more: the clicked artist's tracks of it)
+      tracks = await _viewData(_gen, API('/search/filter', { ...params, artist }), again);
+      if (!tracks || _gen !== _browseNavGen) return;
+    } else {
+      tracks = pick.rows;
+      whole = tracks.length;
+      if (pick.whole) {
+        delete f.artist;
+        label = album;
+        setBrowseHeader(label, back);
+      }
+    }
   }
-  _noteDrillCap(tracks.length);            // album total unknown here → generic cue if capped
-  _setViewReload(`album\0${artist || ''}\0${albumArtist || ''}\0${album || ''}`,
-                 () => showAlbumTracks(artist, albumArtist, album, backFn));
+  renderTracks(tracks);
+  _setCappedSource(tracks.length, _DRILL_LIMIT, whole, f,
+                   { url: '/api/search/filter', params: { ...f, order: 'album' } }, label);
+  _noteDrillCap(tracks.length, whole);     // (the total unknown — no pick — → generic cue if capped)
+  _setViewReload(`album\0${artist || ''}\0${albumArtist || ''}\0${album || ''}\0${of ? of.id : ''}`, again);
 }
 
 // "Go to artist" — every track by this artist as a track list.  Used by the
 // track context menu so you can pivot from one track to the whole artist.
-async function showArtistTracks(artist, backFn) {
+async function showArtistTracks(artist, backFn, sort = null) {
   const _gen = ++_browseNavGen;
   _hideGroupFilter();
   _hideGridToggle();
   restoreFullHeader();
-  setBrowseHeader(`Artist: ${artist}`, backFn || (() => showArtists()));
+  const label = `Artist: ${artist}`;
+  setBrowseHeader(label, backFn || (() => showArtists()));
   _showSkeletonRows();
-  const tracks = await _viewData(_gen, API('/search/filter', { limit: _DRILL_LIMIT, artist }), () => showArtistTracks(artist, backFn));
-  if (!tracks || _gen !== _browseNavGen) return;   // failed (said so), or superseded by a newer view while fetching
-  renderTracks(tracks);
-  _setCappedSource(tracks.length, _DRILL_LIMIT, 0, { artist },
-                   { url: '/api/search/filter', params: { artist } }, `Artist: ${artist}`);
-  _noteDrillCap(tracks.length);            // artist total unknown here → generic cue if capped
-  _setViewReload(`artist\0${artist}`, () => showArtistTracks(artist, backFn));
+  await _openExactDrill(_gen, { key: `artist\0${artist}`, preds: { artist }, label,
+                                again: (s) => showArtistTracks(artist, backFn, s) }, sort);
 }
 
 // Flat track list for an album-artist.  Mirrors showArtistTracks; used as the
 // zero-album fallback in showAlbums so an album-artist whose tracks have no
 // album tag still resolves to its tracks instead of an empty album view.
-async function showAlbumArtistTracks(albumArtist, backFn) {
+async function showAlbumArtistTracks(albumArtist, backFn, sort = null) {
   const _gen = ++_browseNavGen;
   _hideGroupFilter();
   _hideGridToggle();
   restoreFullHeader();
-  setBrowseHeader(`Album Artist: ${albumArtist}`, backFn || (() => showAlbumArtists()));
+  const label = `Album Artist: ${albumArtist}`;
+  setBrowseHeader(label, backFn || (() => showAlbumArtists()));
   _showSkeletonRows();
-  const tracks = await _viewData(_gen, API('/search/filter', { limit: _DRILL_LIMIT, album_artist: albumArtist }), () => showAlbumArtistTracks(albumArtist, backFn));
-  if (!tracks || _gen !== _browseNavGen) return;   // failed (said so), or superseded by a newer view while fetching
-  renderTracks(tracks);
-  _setCappedSource(tracks.length, _DRILL_LIMIT, 0, { album_artist: albumArtist },
-                   { url: '/api/search/filter', params: { album_artist: albumArtist } },
-                   `Album Artist: ${albumArtist}`);
-  _noteDrillCap(tracks.length);
-  _setViewReload(`album-artist\0${albumArtist}`, () => showAlbumArtistTracks(albumArtist, backFn));
+  await _openExactDrill(_gen, { key: `album-artist\0${albumArtist}`, preds: { album_artist: albumArtist }, label,
+                                again: (s) => showAlbumArtistTracks(albumArtist, backFn, s) }, sort);
 }
 
 // Snapshot the current view so a "Go to …" navigation can offer a Back that
@@ -4207,15 +4927,15 @@ function _searchArtist(name) {
 
 function _goToArtist(t) {
   if (!t || !t.artist) return;
-  const back = _snapshotCurrentView();
+  const back = _backHere() || _snapshotCurrentView();
   _closeCtxMenu();
   showArtistTracks(t.artist, back);
 }
 function _goToAlbum(t) {
   if (!t || !t.album) return;
-  const back = _snapshotCurrentView();
+  const back = _backHere() || _snapshotCurrentView();
   _closeCtxMenu();
-  showAlbumTracks(t.artist, t.album_artist, t.album, back);
+  _openAlbumOf(t, back);
 }
 
 async function showGenres() {
@@ -4229,9 +4949,12 @@ async function showGenres() {
   _updateNavBadge('genres', _navCount(genres));
   // Genres of one track (a game's or group's name in the tag, mostly) are left
   // out unless the filter bar's key shows them all (genre_list.js).
-  const open = (item) => ((item.label || !item.genre)
-    ? showUntaggedTracks('genre', '[No Genre]', () => showGenres(), item.count)
-    : showGenreTracks(item.genre, item.count));
+  const open = (item) => {
+    const back = _backHere() || (() => showGenres());   // (this list as it was left)
+    return (item.label || !item.genre)
+      ? showUntaggedTracks('genre', '[No Genre]', back, item.count)
+      : showGenreTracks(item.genre, item.count, back);
+  };
   const shown = genreRows(genres, readShowAllGenres());
   renderGroupList(shown.rows, 'genre', 'count', 'Tracks', open);
   _paintGenreToggle(genres, shown, open);
@@ -4262,6 +4985,7 @@ function _paintGenreToggle(all, shown, open) {
     // Every genre names one track: the bar (and its key) stays, with a word
     // on why the list is empty (renderGroupList hides the bar of an empty list).
     groupFilterBar.hidden = false;
+    _groupFilterDigitsAreText = false;
     if (groupFilterLabel) groupFilterLabel.textContent = '0 Genres';
     _setViewEmpty('No genre has two tracks or more',
       `${shown.single.toLocaleString()} genre${shown.single === 1 ? '' : 's'} of one track ${shown.single === 1 ? 'is' : 'are'} hidden — “Show all” lists them.`);
@@ -4322,20 +5046,122 @@ function _noteDrillCap(shown, total = 0) {
   try { browseCrumb.textContent += note; browseCrumb.title = browseCrumb.textContent; } catch (_) { /* crumb missing — non-fatal */ }
 }
 
-async function showGenreTracks(genre, total = 0) {
+// ── Exact drill-downs: every track, sorted on the server ──────────────────────
+// A group row's tracks (a genre, a year, an artist, a scene list's entry, a
+// chip, an untagged bucket) are exactly the tracks the row counts: GET
+// /api/tracks with the drill's predicates (``preds`` — matched as the list
+// counts them, never the search box's word-start matching), sized by
+// /api/tracks/count's ``visible`` — the rows the list pages through.  Up to
+// DRILL_ARRAY_MAX of them come as one list (sorted in the browser by any
+// column, in the server's order); a longer one is a windowed store like All
+// Tracks, each chunk read as it scrolls in, a column click sorting the whole
+// set on the server.  No cap, no "first N" note: Play and Shuffle cover the
+// list (the player pages a windowed one, and shuffles it on the server).
+// [exact-drill:begin] — tests/js/drill_windowed.test.mjs runs this region as is
+const DRILL_ARRAY_MAX = 5000;
+// The columns the server sorts a drill by: the sorted-index keys
+// (WINDOWED_SORT_KEYS) and Track / Location, which only a drill sorts by on the
+// server (api/tracks.py _DRILL_SORT_KEYS) — so every column sorts a drill of
+// any length, in the order the browser would give it ([list-sort]).
+const DRILL_SORT_KEYS = new Set([
+  'title', 'artist', 'album_artist', 'album', 'year', 'duration', 'format',
+  'track_number', 'path',
+]);
+// The order "as the server lists it" asked for explicitly (a reload or a Back
+// of a drill shown in that order) — unlike no order given (a first open).
+const DRILL_DEFAULT_ORDER = Object.freeze({ key: null, asc: true });
+// The order a drill opens in: ``sort`` when one is asked ({key, asc}; the
+// default order: DRILL_DEFAULT_ORDER → null); with none asked (a first open)
+// the saved column sort ``saved`` ({key, asc} — the last column clicked) when
+// the server sorts drills by it, else the default order (null).
+function drillOpenSort(sort, saved) {
+  if (sort) return sort.key ? sort : null;
+  return saved && DRILL_SORT_KEYS.has(saved.key) ? { key: saved.key, asc: saved.asc !== false } : null;
+}
+// /api/tracks' params for a page of a drill: ``sort`` {key, asc} only for a
+// column the server sorts (DRILL_SORT_KEYS).
+function drillPageParams(preds, offset, limit, sort) {
+  const p = { ...preds, offset, limit, fields: 'list' };
+  if (sort) { p.sort = sort.key; p.order = sort.asc ? 'asc' : 'desc'; }
+  return p;
+}
+// The first page holds every row (shorter than a page, or as long as the
+// set): a plain list; else the windowed store.
+function drillIsWhole(total, firstLen) {
+  return firstLen < DRILL_ARRAY_MAX || firstLen >= total;
+}
+// [exact-drill:end]
+
+// The saved column sort (_saveSortState): {key, asc}, or null.
+function _savedSort() {
+  try {
+    const key = localStorage.getItem('sb_sort_key');
+    return key ? { key, asc: localStorage.getItem('sb_sort_asc') !== '0' } : null;
+  } catch (_) { return null; }
+}
+
+// Open drill ``d`` = { key, preds, label, again(sort) } in order ``sort``
+// ({key, asc}; DRILL_DEFAULT_ORDER: the server's default order; null — none
+// asked, a first open: the saved column sort — drillOpenSort).  A view
+// entry's tail: false when it failed (said so) or a newer view took over.
+async function _openExactDrill(gen, d, sort = null) {
+  sort = drillOpenSort(sort, _savedSort());
+  const server = sort && DRILL_SORT_KEYS.has(sort.key) ? sort : null;
+  const asked = sort || DRILL_DEFAULT_ORDER;     // (a retry asks the same order again)
+  const retry = () => d.again(asked);
+  const [cnt, rows] = await Promise.all([
+    _viewData(gen, API('/tracks/count', d.preds), retry),
+    _viewData(gen, API('/tracks', drillPageParams(d.preds, 0, DRILL_ARRAY_MAX, server)), retry),
+  ]);
+  if (!cnt || !rows || gen !== _browseNavGen) return false;
+  const total = Math.max(Number(cnt.visible ?? cnt.count) || 0, rows.length);
+  if (drillIsWhole(total, rows.length)) {
+    renderTracks(sort && !server ? _sortRows(rows, sort.key, sort.asc) : rows);
+  } else {
+    // (a column the server can't sort: the default order)
+    if (!server) sort = null;
+    const sortBy = server ? server.key : null;
+    const sortOrder = server ? (server.asc ? 'asc' : 'desc') : null;
+    _windowedFilter = { ...d.preds };
+    _windowedLabel = d.label;
+    const store = _newAllTracksStore(total, sortBy, sortOrder);
+    store._drillKey = d.key;
+    for (let c = 0; (c + 1) * CHUNK_SIZE <= rows.length; c++) {
+      store.prime(c, rows.slice(c * CHUNK_SIZE, (c + 1) * CHUNK_SIZE));
+    }
+    // An in-place reload of the same list (reloadCurrentView): the rows on
+    // screen are read before the new store replaces the old one — no loading
+    // rows, the place kept by track id.
+    const old = currentTracks;
+    const quiet = _reloadingView && old && old._isWindowedStore && old._drillKey === d.key && old.length === total;
+    if (quiet) {
+      store.ensureRange(_vsStart, Math.min(total, Math.max(_vsEnd, _vsStart + 1)));
+      await Promise.all([...store._pending.values()]);
+      if (gen !== _browseNavGen) return false;
+    }
+    _installWindowedStore(store, total, sortBy, sortOrder, { keepScroll: quiet });
+  }
+  // The arrow of the order the list is in (none: the default order — and a
+  // column's first click sorts it ascending).
+  sortKey = sort ? sort.key : null;
+  sortAsc = sort ? sort.asc : true;
+  if (sort) _paintSortIndicator();
+  _setViewReload(d.key, () => d.again(sort || DRILL_DEFAULT_ORDER), { resort: (s) => d.again(s) });
+  return true;
+}
+
+// ``backFn``: the Back (a return point to the Genres list as it was);
+// ``sort``: {key, asc} — the order it opens in (a reload, a Back to it).
+async function showGenreTracks(genre, total = 0, backFn = null, sort = null) {
   const _gen = ++_browseNavGen;
   _hideGroupFilter();
   _hideGridToggle();
   restoreFullHeader();
-  setBrowseHeader(`Genre: ${genre}`, () => showGenres());
+  const label = `Genre: ${genre}`;
+  setBrowseHeader(label, backFn || (() => showGenres()));
   _showSkeletonRows();
-  const tracks = await _viewData(_gen, API('/search/filter', { genre, limit: _DRILL_LIMIT }), () => showGenreTracks(genre, total));
-  if (!tracks || _gen !== _browseNavGen) return;   // failed (said so), or superseded by a newer view while fetching
-  renderTracks(tracks);
-  _setCappedSource(tracks.length, _DRILL_LIMIT, total, { genre },
-                   { url: '/api/search/filter', params: { genre } }, `Genre: ${genre}`);
-  _noteDrillCap(tracks.length, total);
-  _setViewReload(`genre\0${genre}`, () => showGenreTracks(genre, total));
+  await _openExactDrill(_gen, { key: `genre\0${genre}`, preds: { genre }, label,
+                                again: (s) => showGenreTracks(genre, total, backFn, s) }, sort);
 }
 
 async function showYears() {
@@ -4347,7 +5173,8 @@ async function showYears() {
   const years = await _viewData(_gen, API('/library/years'), () => showYears());
   if (!years || _gen !== _browseNavGen) return;   // failed (said so), or superseded by a newer view while fetching
   _updateNavBadge('years', years.length);
-  renderGroupList(years, 'year', 'count', 'Tracks', (item) => showYearTracks(item.year, item.count));
+  renderGroupList(years, 'year', 'count', 'Tracks',
+                  (item) => showYearTracks(item.year, item.count, _backHere() || (() => showYears())));
   _setViewReload('years', () => showYears());
 }
 
@@ -4388,10 +5215,12 @@ async function showFacet(facet) {
   const rows = await _viewData(_gen, API(`/library/${f.url}`, q), () => showFacet(facet));
   if (!rows || _gen !== _browseNavGen) return;   // failed (said so), or superseded by a newer view while fetching
   if (f.count) _sceneCounts[f.count] = rows.length;
-  const open = facet === 'composer' ? (item) => showComposer(item.composer, () => showFacet('composer'))
-    : facet === 'chip' ? (item) => _showChipTracks(item.key, item.chip)
+  // (a drill's Back: this list as it was left)
+  const back = () => _backHere() || (() => showFacet(facet));
+  const open = facet === 'composer' ? (item) => showComposer(item.composer, back())
+    : facet === 'chip' ? (item) => _showChipTracks(item.key, item.chip, back())
     : facet === 'discover' ? (item) => _openDiscover(item)
-    : (item) => showFacetTracks(facet, item[facet], item.count);
+    : (item) => showFacetTracks(facet, item[facet], item.count, back());
   renderGroupList(rows, facet, 'count', 'Tracks', open);
   _setViewReload(`scene\0${facet}`, () => showFacet(facet));
 }
@@ -4418,35 +5247,46 @@ async function _showCompoTracks(party, compo) {
   _setViewReload(`compo\0${party}\0${compo}`, () => _showCompoTracks(party, compo));
 }
 
-async function showFacetTracks(facet, name, total = 0) {
+// A Scene list's entry: a game, a platform, a scene group — an exact drill; a
+// party — its tracks compo by compo (the server's party order, a short list).
+async function showFacetTracks(facet, name, total = 0, backFn = null, sort = null) {
   const f = _FACETS[facet];
   if (!f) return;
   const _gen = ++_browseNavGen;
   _hideGroupFilter();
   _hideGridToggle();
   restoreFullHeader();
-  setBrowseHeader(`${f.title}: ${name}`, () => showFacet(facet));
+  const back = backFn || (() => showFacet(facet));
+  setBrowseHeader(`${f.title}: ${name}`, back);
   _showSkeletonRows();
   const params = { [facet]: name };
-  const tracks = await _viewData(_gen, API('/search/filter', { ...params, limit: _DRILL_LIMIT }),
-                                 () => showFacetTracks(facet, name, total));
-  if (!tracks || _gen !== _browseNavGen) return;   // failed (said so), or superseded by a newer view while fetching
-  if (facet === 'party') {
-    // (the server lists a party's tracks compo by compo, by place: the first
-    // of each compo starts its group)
-    let prev = null;
-    for (const t of tracks) {
-      const key = (t && t.scene_compo) || '';
-      t._compoGroupFirst = key !== prev;
-      prev = key;
-    }
-    _compoGroupNext = true;
+  if (facet !== 'party') {
+    await _openExactDrill(_gen, { key: `${facet}\0${name}`, preds: params, label: `${f.title}: ${name}`,
+                                  again: (s) => showFacetTracks(facet, name, total, backFn, s) }, sort);
+    return;
   }
+  // A party: the server's competition order (compo by compo, by place), every
+  // entry — page after page.
+  const again = () => showFacetTracks(facet, name, total, backFn);
+  const first = await _viewData(_gen, API('/search/filter', { ...params, limit: _DRILL_LIMIT, fields: 'list' }), again);
+  if (!first || _gen !== _browseNavGen) return;   // failed (said so), or superseded by a newer view while fetching
+  const tracks = await _viewData(_gen, _restPages(params, first, total || 0, () => _gen === _browseNavGen), again);
+  if (!tracks || _gen !== _browseNavGen) return;
+  // (the first of each compo starts its group)
+  let prev = null;
+  for (const t of tracks) {
+    const key = (t && t.scene_compo) || '';
+    t._compoGroupFirst = key !== prev;
+    prev = key;
+  }
+  _compoGroupNext = true;
   renderTracks(tracks);
-  _setCappedSource(tracks.length, _DRILL_LIMIT, total, params,
-                   { url: '/api/search/filter', params }, `${f.title}: ${name}`);
-  _noteDrillCap(tracks.length, total);
-  _setViewReload(`${facet}\0${name}`, () => showFacetTracks(facet, name, total));
+  if (tracks.length >= _COMPOSER_MAX) {
+    _setCappedSource(tracks.length, _COMPOSER_MAX, total, params,
+                     { url: '/api/search/filter', params }, `${f.title}: ${name}`);
+    _noteDrillCap(tracks.length, total);
+  }
+  _setViewReload(`${facet}\0${name}`, again);
 }
 
 // The keys over a Scene list: one per list with entries (and the open one),
@@ -4502,7 +5342,7 @@ if (sceneTabsEl) {
 // #scene-panel sits over the track list of the views that have one: a
 // musician's page (showComposer), the compo winners' filters (_showWinners),
 // "On this day" (_showOnThisDay) and the composers a search names
-// (_paintSearchComposers).  A view sets _scenePanelKeepNext right before its
+// with the artists and albums (_paintSearchNames).  A view sets _scenePanelKeepNext right before its
 // renderTracks; every other view entry hides it (setGroupHeader,
 // restoreFullHeader, hideBrowseHeader, renderGroupList via setGroupHeader,
 // renderTracks, Galaxy, Stations).  _scenePanelReopen: how the view opens
@@ -4581,11 +5421,14 @@ async function showComposer(name, backFn = null, only = null) {
   setBrowseHeader(`Composer: ${name}`, back);
   _showSkeletonRows();
   const again = () => showComposer(name, backFn, only);
-  const [page, tracks] = await Promise.all([
+  const [page, first] = await Promise.all([
     _viewData(_gen, API('/artist/composer', { name }), again),
-    _viewData(_gen, API('/search/filter', { composer: name, order: 'platform', limit: _DRILL_LIMIT }), again),
+    _viewData(_gen, API('/search/filter', _composerPage(name, 0)), again),
   ]);
-  if (!page || !tracks || _gen !== _browseNavGen) return;   // failed (said so), or superseded
+  if (!page || !first || _gen !== _browseNavGen) return;   // failed (said so), or superseded
+  // Every tune, page by page in the platform order (the groups need them all).
+  const tracks = await _viewData(_gen, _composerRest(name, first, page.count || 0, () => _gen === _browseNavGen), again);
+  if (!tracks || _gen !== _browseNavGen) return;
   if (!page.found) {
     setBrowseHeader(`Composer: ${name}`, back, false);
     renderTracks([]);
@@ -4607,22 +5450,46 @@ async function showComposer(name, backFn = null, only = null) {
   _loadComposerProfile(page, _gen);
 }
 
+// A page of a composer's tunes in the platform order (``/search/filter``).
+function _composerPage(name, offset) {
+  return { composer: name, order: 'platform', offset, limit: _DRILL_LIMIT, fields: 'list' };
+}
+// The rest of a paged /search/filter list after its first page (``params``:
+// its predicates and order): the pages ``count`` says there are, read at once,
+// then on while a page comes back full (the count can be behind) — up to
+// _COMPOSER_MAX rows; ``live()`` false (another view opened meanwhile) stops
+// the reading.
+const _COMPOSER_MAX = 100000;
+async function _restPages(params, first, count, live = () => true) {
+  const all = first.slice();
+  if (first.length < _DRILL_LIMIT) return all;
+  const page = (offset) => API('/search/filter', { ...params, offset, limit: _DRILL_LIMIT, fields: 'list' });
+  const pages = Math.min(Math.ceil(count / _DRILL_LIMIT), _COMPOSER_MAX / _DRILL_LIMIT);
+  const offsets = [];
+  for (let i = 1; i < pages; i++) offsets.push(i * _DRILL_LIMIT);
+  const got = await Promise.all(offsets.map(page));
+  for (const g of got) all.push(...g);
+  let last = got.length ? got[got.length - 1] : first;
+  while (last.length >= _DRILL_LIMIT && all.length < _COMPOSER_MAX && live()) {
+    last = await page(all.length);
+    all.push(...last);
+  }
+  return all;
+}
+function _composerRest(name, first, count, live) {
+  return _restPages({ composer: name, order: 'platform' }, first, count, live);
+}
+
 function _renderComposerList(view) {
   const { page, tracks, only } = view;
   const rows = composerRows(tracks, page.format_platform, only);
   _platformGroupNext = true;
   _scenePanelKeepNext = true;
   renderTracks(rows);
-  if (only) {
-    _viewQueueSource = null;               // (the platform's rows: the list itself)
-    if (tracks.length < page.count) {
-      try {
-        browseCrumb.textContent += ` \u2014 ${only} among the first ${tracks.length.toLocaleString()} of ${page.count.toLocaleString()}`;
-        browseCrumb.title = browseCrumb.textContent;
-      } catch (_) { /* no crumb */ }
-    }
+  if (only || tracks.length < _COMPOSER_MAX) {
+    _viewQueueSource = null;               // (every tune, or the platform's: the list itself)
   } else {
-    _setCappedSource(tracks.length, _DRILL_LIMIT, page.count, { composer: page.name },
+    _setCappedSource(tracks.length, _COMPOSER_MAX, page.count, { composer: page.name },
                      { url: '/api/search/filter', params: { composer: page.name, order: 'platform' } },
                      `Composer: ${page.name}`);
     _noteDrillCap(tracks.length, page.count);
@@ -4727,41 +5594,93 @@ document.addEventListener('sb:open-composer', (e) => {
   showComposer(n, _backToReturnPoint(_viewReturnPoint()));
 });
 
-// A Back handler from a _viewReturnPoint(): open that view, then scroll it back
-// once drawn, while it is still the one on screen.  null → the default Back.
-function _backToReturnPoint(rp) {
-  if (!rp) return null;
-  return async () => {
-    await rp.open();
-    const wrap = document.getElementById('track-list-wrap');
-    if (!wrap || !rp.top) return;
-    const g = _browseNavGen;
-    let tries = 0;
-    const put = () => {
-      if (_browseNavGen !== g) return;
-      if (_viewLoading() && tries++ < 120) { requestAnimationFrame(put); return; }
-      wrap.scrollTop = rp.top;
-    };
-    requestAnimationFrame(put);
-  };
-}
-
-// A search's free text naming scene musicians (any spelling, handle or real
-// name — GET /api/artist/composers): their pages, over the results.
-async function _paintSearchComposers(q, ctx) {
+// What a search names, over its results: the artists and albums whose names its
+// words start (GET /api/search/names) and the scene musicians it names (any
+// spelling, handle or real name — GET /api/artist/composers).  A row opens what
+// the Artists / Albums views open; its Back is the search as it was (the
+// results, their scroll, the box's text — _backHere → _reshowSearch).  The
+// answer is kept on the search (ctx.names): a Back paints it at once.
+// [search-names:begin] — tests/js/search_names_panel.test.mjs runs this region with stubs
+// The search's free text: no field operators, no quotes ('' under 2 characters).
+function searchNameText(q) {
   const text = String(q || '').replace(/(^|\s)-?\w+:("[^"]*"|\S+)/g, ' ').replace(/"/g, ' ').trim();
-  if (text.length < 2) return;
+  return text.length < 2 ? '' : text;
+}
+// The panel's rows: Artists, Albums, Composers (a row only when it has chips).
+// An artist row that is a scene musician the Composers row names is left out
+// (the same page twice).
+function searchNamesHtml(names, composers) {
+  const artists = (names && names.artists) || [], albums = (names && names.albums) || [];
+  const comps = Array.isArray(composers) ? composers : [];
+  const compNames = new Set(comps.map((c) => String(c.name).toLowerCase()));
+  const count = (n) => `<span class="scene-tab-count">${(Number(n) || 0).toLocaleString()}</span>`;
+  const rows = [];
+  const ar = artists.map((a, i) => ({ a, i }))
+    .filter(({ a }) => !(a.composer && compNames.has(String(a.composer).toLowerCase())));
+  if (ar.length) {
+    rows.push(`<div class="scp-row scp-hits"><span class="scp-k">Artists</span>${ar.map(({ a, i }) =>
+      `<button type="button" class="scene-tab scp-hit" data-kind="artist" data-i="${i}">${esc(a.artist)}${count(a.count)}</button>`).join('')}</div>`);
+  }
+  if (albums.length) {
+    rows.push(`<div class="scp-row scp-hits"><span class="scp-k">Albums</span>${albums.map((a, i) => {
+      const by = a.compilation ? 'Various artists' : (a.album_artist || a.artist || '');
+      return `<button type="button" class="scene-tab scp-hit" data-kind="album" data-i="${i}">${esc(a.album)}`
+        + (by ? ` <span class="scp-also">— ${esc(by)}</span>` : '') + `${count(a.count)}</button>`;
+    }).join('')}</div>`);
+  }
+  if (comps.length) {
+    rows.push(`<div class="scp-row"><span class="scp-k">Composers</span>${comps.map((c) =>
+      `<button type="button" class="scene-tab scp-composer" data-kind="composer" data-name="${esc(c.name)}"`
+      + ` title="${esc(c.real_name || c.name)}">${esc(c.name)}`
+      + (c.also ? ` <span class="scp-also">(${esc(c.also)})</span>` : '')
+      + `${count(c.count)}</button>`).join('')}</div>`);
+  }
+  return rows.join('');
+}
+// Open a row: an artist as the Artists view does (a scene musician's page, else
+// the artist's albums), an album as its Album link does (_openAlbumOf: by its
+// album artist, a compilation whole), a composer's page.
+function openSearchName(kind, row, back) {
+  if (!row) return;
+  if (kind === 'composer') { showComposer(row.name, back); return; }
+  if (kind === 'artist') {
+    if (row.composer) showComposer(row.composer, back);
+    else showAlbums(row.artist, null, 'artist', back);
+    return;
+  }
+  if (kind === 'album' && row.of) _openAlbumOf({ ...row.of, album: row.of.album || row.album }, back);
+}
+// [search-names:end]
+async function _paintSearchNames(q, ctx) {
+  if (ctx.names) { _showSearchNames(ctx); return; }
+  const text = searchNameText(q);
+  if (!text) return;
   const gen = _browseNavGen;     // (Galaxy / Stations leave _searchCtx set: the nav token says)
-  let found = null;
-  try { found = await API('/artist/composers', { q: text, limit: 6 }); } catch (_) { return; }
-  if (!Array.isArray(found) || !found.length || _searchCtx !== ctx || gen !== _browseNavGen) return;
-  const chips = found.map((c) => `<button type="button" class="scene-tab scp-composer" data-name="${esc(c.name)}"`
-    + ` title="${esc(c.real_name || c.name)}">${esc(c.name)}`
-    + (c.also ? ` <span class="scp-also">(${esc(c.also)})</span>` : '')
-    + `<span class="scene-tab-count">${c.count.toLocaleString()}</span></button>`).join('');
-  _showScenePanel(`<div class="scp-row"><span class="scp-k">Composers</span>${chips}</div>`, 'search', null, (e) => {
-    const b = e.target.closest('button[data-name]');
-    if (b) showComposer(b.dataset.name, _snapshotCurrentView());
+  const [names, composers] = await Promise.all([
+    API('/search/names', { q: text, limit: 6 }).catch(() => null),
+    API('/artist/composers', { q: text, limit: 6 }).catch(() => null),
+  ]);
+  if (_searchCtx !== ctx || gen !== _browseNavGen) return;
+  // (kept for a Back — not an answer that failed: asked again then)
+  if (names || composers) ctx.names = { names, composers };
+  _showSearchNames(ctx, { names, composers });
+}
+function _showSearchNames(ctx, got = ctx.names) {
+  const { names, composers } = got;
+  const html = searchNamesHtml(names, composers);
+  if (!html) {
+    // (a re-read that names nothing now: the panel it had goes)
+    if (scenePanel && !scenePanel.hidden && scenePanel.classList.contains('scene-panel-search')) _hideScenePanel();
+    return;
+  }
+  _showScenePanel(html, 'search', null, (e) => {
+    const b = e.target.closest('button[data-kind]');
+    if (!b) return;
+    const kind = b.dataset.kind;
+    const row = kind === 'composer' ? { name: b.dataset.name }
+      : ((names && names[kind === 'artist' ? 'artists' : 'albums']) || [])[Number(b.dataset.i)];
+    // (Back: these results, as they are now)
+    openSearchName(kind, row, _backHere() || _snapshotCurrentView());
   });
 }
 
@@ -4775,24 +5694,24 @@ function _openDiscover(item) {
     document.dispatchEvent(new CustomEvent('sb:search-for', { detail: { q: item.q } }));
     return;
   }
-  if (item.kind === 'needs-index') window.Toast?.info?.('Refresh the Demozoo index in Settings → Metadata to add the party dates.');
+  if (item.kind === 'needs-index') {
+    const msg = 'Refresh the Demozoo index in Settings › Metadata to add the party dates.';
+    if (isAdminNow()) window.Toast?.action?.(msg, 'Open Metadata', () => openSettings('metadata', 'md-demozoo-refresh'));
+    else window.Toast?.info?.(msg);
+  }
 }
 
 // A chip's tunes (the chip: search operator) — the Chips list's rows.
-async function _showChipTracks(key, label) {
+async function _showChipTracks(key, label, backFn = null, sort = null) {
   const _gen = ++_browseNavGen;
   _hideGroupFilter();
   _hideGridToggle();
   restoreFullHeader();
-  setBrowseHeader(`Chip: ${label}`, () => showFacet('chip'));
+  setBrowseHeader(`Chip: ${label}`, backFn || (() => showFacet('chip')));
   _showSkeletonRows();
-  const q = `chip:${key}`;
-  const tracks = await _viewData(_gen, API('/search/filter', { q, limit: _DRILL_LIMIT }), () => _showChipTracks(key, label));
-  if (!tracks || _gen !== _browseNavGen) return;
-  renderTracks(tracks);
-  _setCappedSource(tracks.length, _DRILL_LIMIT, 0, { q }, { url: '/api/search/filter', params: { q } }, `Chip: ${label}`);
-  _noteDrillCap(tracks.length, 0);
-  _setViewReload(`chip\0${key}`, () => _showChipTracks(key, label));
+  // (the chip: search operator — an exact lookup of the tune's chip)
+  await _openExactDrill(_gen, { key: `chip\0${key}`, preds: { q: `chip:${key}` }, label: `Chip: ${label}`,
+                                again: (s) => _showChipTracks(key, label, backFn, s) }, sort);
 }
 
 // [winners-query:begin] — tests/js/composer_page.test.mjs runs this region as is
@@ -4878,7 +5797,9 @@ async function _showOnThisDay(date) {
   const day = new Date(2000, (mm || 1) - 1, dd || 1).toLocaleDateString(undefined, { day: 'numeric', month: 'long' });
   setBrowseHeader(`On this day — ${day}`, () => showFacet('discover'));
   const parties = (res.parties || []).map((p) => `<span class="scp-party">${esc(p.name)}<span class="scene-tab-count">${p.count.toLocaleString()}</span></span>`).join('');
-  const msg = res.needs_index ? '<span class="scp-note">Refresh the Demozoo index (Settings → Metadata) to add the party dates.</span>' : '';
+  const msg = !res.needs_index ? '' : isAdminNow()
+    ? '<span class="scp-note">Refresh the Demozoo index (<button type="button" class="settings-link" data-settings-page="metadata" data-settings-anchor="md-demozoo-refresh">Settings › Metadata</button>) to add the party dates.</span>'
+    : '<span class="scp-note">Refresh the Demozoo index (Settings › Metadata) to add the party dates.</span>';
   _showScenePanel(`<div class="scp-row"><span class="scp-k">Parties held on ${esc(day)}</span>${parties || msg || '<span class="scp-note">None in your library.</span>'}</div>`, 'day', again);
   _scenePanelKeepNext = true;
   renderTracks(res.tracks || []);
@@ -4951,6 +5872,7 @@ async function showGalaxy() {
   if (wrap) wrap.style.display = 'none';
   if (grid) grid.hidden = true;
   if (view) view.hidden = false;
+  _updateAzRail();                      // (the list's A–Z rail goes with it)
   // Lazy-mount; clicking a cluster filters the library to that format.
   if (!_galaxy && view) {
     const { mountGalaxy } = await import('./viz/galaxy.js');
@@ -4972,6 +5894,7 @@ async function showFormatTracks(format, count = 0) {
   // so even the giant formats (ProTracker 62K, SID 57K, …) are fully
   // browsable, not capped.  The chunked fetcher reads _windowedFilter.
   _windowedFilter = { format };
+  _windowedLabel = null;
   const WINDOW_THRESHOLD = 5000;
   // Resolve an AUTHORITATIVE count from the (cached + ETag'd) formats endpoint
   // before choosing the fetch strategy.  The count handed in by the Galaxy view
@@ -5009,36 +5932,34 @@ async function showFormatTracks(format, count = 0) {
   _setViewReload(`format\0${format}`, () => showFormatTracks(format, count));
 }
 
-async function showYearTracks(year, total = 0) {
+async function showYearTracks(year, total = 0, backFn = null, sort = null) {
   const _gen = ++_browseNavGen;
   _hideGroupFilter();
   _hideGridToggle();
   restoreFullHeader();
-  setBrowseHeader(`Year: ${year}`, () => showYears());
+  const label = `Year: ${year}`;
+  setBrowseHeader(label, backFn || (() => showYears()));
   _showSkeletonRows();
-  const tracks = await _viewData(_gen, API('/search/filter', { year_min: year, year_max: year, limit: _DRILL_LIMIT }), () => showYearTracks(year, total));
-  if (!tracks || _gen !== _browseNavGen) return;   // failed (said so), or superseded by a newer view while fetching
-  renderTracks(tracks);
-  _setCappedSource(tracks.length, _DRILL_LIMIT, total, { year_min: year, year_max: year },
-                   { url: '/api/search/filter', params: { year_min: year, year_max: year } },
-                   `Year: ${year}`);
-  _noteDrillCap(tracks.length, total);
-  _setViewReload(`year\0${year}`, () => showYearTracks(year, total));
+  await _openExactDrill(_gen, { key: `year\0${year}`, preds: { year_min: year, year_max: year }, label,
+                                again: (s) => showYearTracks(year, total, backFn, s) }, sort);
 }
 
 // ── Grid toggle helpers ────────────────────────────────────────────────────────
+// The album lists' grid-or-list choice is kept (per browser, ``sb_grid_view``):
+// a drill into an album and its Back — or the next visit — show the albums the
+// way they were left.  Hiding the key (a view without albums) keeps it.
+const _GRID_KEY = 'sb_grid_view';
+function _paintGridToggle(btn) {
+  btn.textContent = _gridView ? '☰' : '⊞';
+  btn.classList.toggle('active', _gridView);
+}
 function _showGridToggle() {
   const btn = document.getElementById('btn-grid-toggle');
-  if (btn) btn.hidden = false;
+  if (btn) { _paintGridToggle(btn); btn.hidden = false; }
 }
 function _hideGridToggle() {
   const btn = document.getElementById('btn-grid-toggle');
-  if (btn) {
-    btn.hidden = true;
-    _gridView = false;
-    btn.textContent = '⊞';
-    btn.classList.remove('active');
-  }
+  if (btn) btn.hidden = true;
 }
 
 // ── Album grid rendering ───────────────────────────────────────────────────────
@@ -5051,10 +5972,19 @@ function _hideGridToggle() {
 
 // Load a card's cover off-DOM and paint it as the art background.  ``tok``
 // guards a recycled card: a late load for its previous album is dropped.
+// A card recycled to another album (or asked anew) drops the load it had
+// running (``__artImg``) and the cover lookup it was waiting on.
+function _cancelCardArt(card) {
+  card.__artStart = null;
+  const prev = card.__artImg;
+  if (prev) { card.__artImg = null; prev.onload = null; prev.src = ''; }
+  if (card.__artAbort) { card.__artAbort.abort(); card.__artAbort = null; }
+}
 function _loadAlbumCardArt(card, trackId, tok) {
   const artEl = card.querySelector('.album-card-art');
   if (!artEl) return;
-  const img = new Image();
+  _cancelCardArt(card);
+  const img = card.__artImg = new Image();
   img.decoding = 'async';
   img.onload = async () => {
     // Decode off the main thread when the API is available —
@@ -5065,6 +5995,7 @@ function _loadAlbumCardArt(card, trackId, tok) {
       if (typeof img.decode === 'function') await img.decode();
     } catch (_) { /* fallback to onload-only timing */ }
     if (card.__artTok !== tok) return;
+    if (card.__artImg === img) card.__artImg = null;
     artEl.style.backgroundImage = `url("${img.src}")`;
     artEl.style.backgroundSize = 'cover';
     artEl.style.backgroundPosition = 'center';
@@ -5098,7 +6029,8 @@ async function _playAlbumItem(item) {
   const name = item.label || item.album || '—';
   const artist = item.artist || item.album_artist || '';
   try {
-    const params = new URLSearchParams({ album: name, limit: String(_DRILL_LIMIT) });
+    // (in album order: disc, track number — as the album's page lists it)
+    const params = new URLSearchParams({ album: name, limit: String(_DRILL_LIMIT), order: 'album' });
     if (artist) params.set('artist', artist);
     const tracks = await fetch(`/api/search/filter?${params}`).then(r => r.json());
     if (Array.isArray(tracks) && tracks.length) {
@@ -5117,16 +6049,17 @@ async function _playAlbumItem(item) {
   } catch (_) { window.Toast?.error?.('Couldn’t play album.'); }
 }
 
-// A "[No Album]" card's ▶: the rows its drill-down lists (``_untaggedSpec``).
+// A "[No Album]" card's ▶: the rows its drill-down lists (showUntaggedTracks).
 async function _playNoAlbum(item) {
   const scope = _albumRowScope(item);
-  const spec = _untaggedSpec('album', scope);
+  const params = { ...(scope || {}), untagged: 'album' };
   const label = scope ? `${scope.artist || scope.album_artist} — [No Album]` : '[No Album]';
   try {
-    const tracks = await API(spec.path, { limit: spec.limit, ...spec.params });
+    const tracks = await API('/tracks', { ...params, limit: DRILL_ARRAY_MAX, fields: 'list' });
     if (Array.isArray(tracks) && tracks.length) {
-      const source = tracks.length >= spec.limit
-        ? { ordered: null, shuffle: { url: SHUFFLE_URL, params: { ...spec.params } }, total: null, label }
+      // (more than one page: the player pages the rest, and shuffles all of them)
+      const source = tracks.length >= DRILL_ARRAY_MAX
+        ? { ordered: { url: '/api/tracks', params }, shuffle: { url: SHUFFLE_URL, params: { ...params } }, total: null, label }
         : null;
       Player.setQueue(tracks, 0, source ? { source } : {});
       window.Toast?.ok?.(`Playing ${label}`);
@@ -5243,26 +6176,35 @@ function _fillAlbumCard(card, i) {
   if (card.__artKey === key) return;
   card.__artKey = key;
   const tok = card.__artTok = (card.__artTok || 0) + 1;
+  _cancelCardArt(card);                 // (the previous album's load, if still running)
   artEl.style.backgroundImage = '';
   initialsEl.style.display = '';
   card.classList.remove('album-card-art-loaded');
-  if (item.track_id) { _loadAlbumCardArt(card, item.track_id, tok); return; }
-  if (item.label) return;               // ("[No Album]": no album to find a cover of)
-  if (_albumArtIds.has(key)) {
-    const id = _albumArtIds.get(key);
-    if (id) _loadAlbumCardArt(card, id, tok);
-    return;
-  }
-  const params = new URLSearchParams({ album: name, limit: '1' });
-  if (artist) params.set('artist', artist);
-  fetch(`/api/search/filter?${params}`)
-    .then(r => (r.ok ? r.json() : Promise.reject(new Error(`HTTP ${r.status}`))))
-    .then(tracks => {
-      const id = Array.isArray(tracks) && tracks.length ? tracks[0].id : null;
-      _albumArtIds.set(key, id);                 // (a failed lookup is asked again next time)
-      if (id && card.__artTok === tok) _loadAlbumCardArt(card, id, tok);
-    })
-    .catch(() => {});
+  if (item.label && !item.track_id) return;   // ("[No Album]": no album to find a cover of)
+  const start = () => {
+    if (card.__artTok !== tok) return;
+    if (item.track_id) { _loadAlbumCardArt(card, item.track_id, tok); return; }
+    if (_albumArtIds.has(key)) {
+      const id = _albumArtIds.get(key);
+      if (id) _loadAlbumCardArt(card, id, tok);
+      return;
+    }
+    const params = new URLSearchParams({ album: name, limit: '1' });
+    if (artist) params.set('artist', artist);
+    const ac = card.__artAbort = new AbortController();
+    fetch(`/api/search/filter?${params}`, { signal: ac.signal })
+      .then(r => (r.ok ? r.json() : Promise.reject(new Error(`HTTP ${r.status}`))))
+      .then(tracks => {
+        if (card.__artAbort === ac) card.__artAbort = null;
+        const id = Array.isArray(tracks) && tracks.length ? tracks[0].id : null;
+        _albumArtIds.set(key, id);               // (a failed lookup is asked again next time)
+        if (id && card.__artTok === tok) _loadAlbumCardArt(card, id, tok);
+      })
+      .catch(() => {});
+  };
+  // While the grid scrolls, a card only remembers what to ask; the cards on
+  // screen when it settles ask (_flushGridArt).
+  if (_scrollSettled) start(); else card.__artStart = start;
 }
 
 // Pool callback: grid row ``r`` = cards r*cols … r*cols+cols-1.
@@ -5310,7 +6252,10 @@ const _gridVL = _albumGridEl && createVirtualList({
   measure: (row) => row.firstElementChild.getBoundingClientRect().height + _gridGap,
   offset: () => _gridPadTop,
   onResize: () => { if (_gridMeasureCols()) _gridVL.remeasure(); },
+  onRender: () => { if (_scrollSettled) _flushGridArt(); },
 });
+// (covers wait for a grid scroll to settle: _noteListScroll)
+if (_albumGridEl) _albumGridEl.addEventListener('scroll', _noteListScroll, { passive: true });
 
 // The grid takes the whole content pane: the (empty) track-list wrapper beside
 // it would otherwise claim half the height.
@@ -5371,7 +6316,11 @@ function renderGroupList(items, nameKey, countKey, countLabel, onClick, showFilt
   _viewIsAllTracks = false;   // a group list is not the All-Tracks view
   loadingEl.hidden = true;
   emptyEl.hidden = items.length > 0;
-  if (!_reloadingView) _groupFilterQ = '';   // a reload re-applies its filter text (reloadCurrentView)
+  // A Back to this list (_putBack) puts its filter text back at once: the rows
+  // drawn are the filtered ones, so its scroll offset can be put back too.
+  const back = (_restoring && _restoring.gen === _browseNavGen) ? _restoring.rp : null;
+  const backQ = back && showFilter ? String(back.filterQ || '') : '';
+  if (!_reloadingView) _groupFilterQ = backQ.trim().toLowerCase();   // a reload re-applies its filter text (reloadCurrentView)
 
   // Show grid toggle only for album views
   if (nameKey === 'album') {
@@ -5399,7 +6348,9 @@ function renderGroupList(items, nameKey, countKey, countLabel, onClick, showFilt
         : _FACETS[nameKey] ? _FACETS[nameKey].label
         : nameKey.charAt(0).toUpperCase() + nameKey.slice(1);
       groupFilterLabel.textContent = `${items.length.toLocaleString()} ${viewLabel}`;
-      groupFilterInput.value = '';
+      groupFilterInput.value = backQ;
+      browseFilter.value = backQ;
+      _groupFilterDigitsAreText = nameKey === 'year';   // (1–6 are view keys elsewhere)
       groupFilterInput.placeholder = `Filter ${viewLabel.toLowerCase()}…`;
       groupFilterBar.hidden = false;
       // Sync: content filter drives both
@@ -5411,8 +6362,11 @@ function renderGroupList(items, nameKey, countKey, countLabel, onClick, showFilt
       // jumping if the filter input was previously below the viewport.
       // (Not on a reload: the listener is busy elsewhere, e.g. in Settings.)
       // (Nor when a Scene key has it: ←/→ go on from there.)
-      if (!_reloadingView) setTimeout(() => {
+      // (Nor on a Back, nor while the listener types elsewhere — the search
+      // box emptied goes back to this list with the keyboard still there.)
+      if (!_reloadingView && !back) setTimeout(() => {
         if (sceneTabsEl && sceneTabsEl.contains(document.activeElement)) return;
+        if (_typingElsewhere(groupFilterInput)) return;
         groupFilterInput.focus({ preventScroll: true });
       }, 50);
     }
@@ -5422,25 +6376,77 @@ function renderGroupList(items, nameKey, countKey, countLabel, onClick, showFilt
     if (groupFilterBar) groupFilterBar.hidden = true;
   }
 
+  const shown = _groupFilterQ ? _filterGroupItems(items, _groupFilterQ, nameKey) : items;
   if (_gridView && nameKey === 'album') {
     // Ensure table is hidden, grid is shown
     document.getElementById('track-table').style.display = 'none';
     _resetLists();
     tbody.innerHTML = '';
-    _renderAlbumGrid(items, nameKey, countKey, countLabel, onClick);
+    _renderAlbumGrid(shown, nameKey, countKey, countLabel, onClick);
   } else {
     // Ensure grid is hidden, table is shown
     _hideAlbumGrid();
     document.getElementById('track-table').style.display = '';
-    _renderGroupRows(items, nameKey, countKey, countLabel, onClick);
+    _renderGroupRows(shown, nameKey, countKey, countLabel, onClick);
   }
   _updateAzRail();
+}
+
+// The group rows whose name holds ``q`` (lower-cased, trimmed).
+function _filterGroupItems(items, q, nameKey) {
+  return items.filter((item) => String(item.label || item[nameKey] || '').toLowerCase().includes(q));
+}
+
+// Focus is in a text field other than ``mine`` (the search box, a dialog's field):
+// a view opening does not take the keyboard from it.
+function _typingElsewhere(mine) {
+  const a = document.activeElement;
+  if (!a || a === mine || a === document.body) return false;
+  return a.tagName === 'INPUT' || a.tagName === 'TEXTAREA' || a.tagName === 'SELECT' || !!a.isContentEditable;
 }
 
 // ── Group rows (Artists / Albums / Genres / … as a list) ───────────────────────
 // A pooled virtual list like the track rows, sharing the tbody with them; one
 // delegated click listener (tbody, ``tr[data-gidx]``) opens a row's drill-down.
 let _groupRows = null;   // { items, nameKey, countKey, countLabel, onClick } on screen
+// The keyboard row of a group list (J / K move it, Enter opens it — as on a
+// track list's ``_focusedIdx``; ↑ / ↓ stay the volume keys): painted with
+// ``kb-focused`` as the rows are filled, so it survives row recycling; -1 none.
+let _groupCursor = -1;
+
+// [group-cursor:begin] — tests/js/group_filter_focus.test.mjs runs this region as is
+// The row J (+1) / K (−1) moves the cursor to in a list of ``n`` rows: one
+// step, clamped to the list (from no row, either key lands on the first).
+function groupCursorStep(cur, delta, n) {
+  if (!(n > 0)) return -1;
+  if (cur < 0 || cur >= n) return 0;
+  return Math.max(0, Math.min(n - 1, cur + (delta < 0 ? -1 : 1)));
+}
+// [group-cursor:end]
+
+// The list on screen is a group list as rows (not the album grid, not tracks).
+function _groupListKeys() {
+  return !!(_groupRows && _groupVL.active && !(currentTracks && currentTracks.length)
+            && _listWrap.style.display !== 'none'                        // (Galaxy hides the list)
+            && document.getElementById('track-table')?.style.display !== 'none');
+}
+function _paintGroupCursor() {
+  for (const row of _groupVL.rows()) {
+    row.classList.toggle('kb-focused', _groupCursor >= 0 && _groupVL.indexOf(row) === _groupCursor);
+  }
+}
+function _moveGroupCursor(i) {
+  if (i < 0) return;
+  _groupCursor = i;
+  _groupVL.scrollToIndex(i, 'nearest');
+  _paintGroupCursor();
+}
+// Enter: open the cursor's row (as a click on it).
+function _openGroupCursor() {
+  const g = _groupRows;
+  const item = g && _groupCursor >= 0 ? g.items[_groupCursor] : null;
+  if (item) g.onClick(item);
+}
 
 function _groupRowName(item, nameKey) { return item.label || item[nameKey] || '—'; }
 
@@ -5461,6 +6467,7 @@ function _fillGroupRow(tr, i) {
   const item = g && g.items[i];
   if (!item) return;
   tr.dataset.gidx = i;
+  tr.classList.toggle('kb-focused', i === _groupCursor);
   const title = tr.cells[0];
   title.textContent = _groupRowName(item, g.nameKey);
   title.classList.toggle('group-untagged', !!item.label);   // "[No Artist]" etc.
@@ -5487,6 +6494,7 @@ const _groupVL = createVirtualList({
 // ``keepScroll``: the group list on screen shows a new item list (the filter)
 // at the same scroll position — its rows are repainted in place.
 function _renderGroupRows(items, nameKey, countKey, countLabel, onClick, keepScroll = false) {
+  const keepItem = keepScroll && _groupRows && _groupCursor >= 0 ? _groupRows.items[_groupCursor] : null;
   _clearViewMessage();
   emptyEl.hidden = items.length > 0;
   if (!(keepScroll && _groupRows && _groupVL.active)) {
@@ -5496,6 +6504,9 @@ function _renderGroupRows(items, nameKey, countKey, countLabel, onClick, keepScr
     tbody.innerHTML = '';
   }
   _groupRows = { items, nameKey, countKey, countLabel, onClick };
+  // (new rows: the keyboard row starts afresh — a list read again in place
+  // keeps it on the same item while that is still listed)
+  _groupCursor = keepItem ? items.indexOf(keepItem) : -1;
   _groupVL.setCount(items.length);
   _measureThead();
   _groupVL.render(true);
@@ -5506,19 +6517,20 @@ const _gridToggleBtn = document.getElementById('btn-grid-toggle');
 if (_gridToggleBtn) {
   _gridToggleBtn.addEventListener('click', () => {
     _gridView = !_gridView;
-    _gridToggleBtn.textContent = _gridView ? '☰' : '⊞';
-    _gridToggleBtn.classList.toggle('active', _gridView);
-    // Re-render current group list
+    try { localStorage.setItem(_GRID_KEY, _gridView ? '1' : '0'); } catch (_) { /* private mode */ }
+    _paintGridToggle(_gridToggleBtn);
+    // Re-render current group list (as the filter has it)
     if (_groupItems.length && _groupOnClick) {
+      const shown = _groupFilterQ ? _filterGroupItems(_groupItems, _groupFilterQ, _groupNameKey) : _groupItems;
       if (_gridView && _groupNameKey === 'album') {
         document.getElementById('track-table').style.display = 'none';
         _resetLists();
         tbody.innerHTML = '';
-        _renderAlbumGrid(_groupItems, _groupNameKey, _groupCountKey, _groupLabel, _groupOnClick);
+        _renderAlbumGrid(shown, _groupNameKey, _groupCountKey, _groupLabel, _groupOnClick);
       } else {
         _hideAlbumGrid();
         document.getElementById('track-table').style.display = '';
-        _renderGroupRows(_groupItems, _groupNameKey, _groupCountKey, _groupLabel, _groupOnClick);
+        _renderGroupRows(shown, _groupNameKey, _groupCountKey, _groupLabel, _groupOnClick);
       }
       _updateAzRail();   // the A–Z rail belongs to the list, not the grid
     }
@@ -5532,24 +6544,24 @@ if (_gridToggleBtn) {
 // in-place reload, reloadCurrentView) keeps the scroll position.
 let _browseFilterTimer = null;
 let _groupFilterQ = '';         // the filter text the list on screen was built with
+function _applyBrowseFilter() {
+  clearTimeout(_browseFilterTimer);
+  const q = browseFilter.value.trim().toLowerCase();
+  if (!_groupItems.length || !_groupOnClick) return;
+  const keepScroll = q === _groupFilterQ;
+  _groupFilterQ = q;
+  const filtered = q ? _filterGroupItems(_groupItems, q, _groupNameKey) : _groupItems;
+  if (_gridView && _groupNameKey === 'album') {
+    if (!keepScroll && _albumGridEl) _albumGridEl.scrollTop = 0;
+    _renderAlbumGrid(filtered, _groupNameKey, _groupCountKey, _groupLabel, _groupOnClick, true);
+  } else {
+    if (!keepScroll) { _listWrap.scrollTop = 0; _scrollLastY = -1; }
+    _renderGroupRows(filtered, _groupNameKey, _groupCountKey, _groupLabel, _groupOnClick, true);
+  }
+}
 browseFilter.addEventListener('input', () => {
   clearTimeout(_browseFilterTimer);
-  _browseFilterTimer = setTimeout(() => {
-    const q = browseFilter.value.trim().toLowerCase();
-    if (!_groupItems.length || !_groupOnClick) return;
-    const keepScroll = q === _groupFilterQ;
-    _groupFilterQ = q;
-    const filtered = q
-      ? _groupItems.filter(item => String(item.label || item[_groupNameKey] || '').toLowerCase().includes(q))
-      : _groupItems;
-    if (_gridView && _groupNameKey === 'album') {
-      if (!keepScroll && _albumGridEl) _albumGridEl.scrollTop = 0;
-      _renderAlbumGrid(filtered, _groupNameKey, _groupCountKey, _groupLabel, _groupOnClick, true);
-    } else {
-      if (!keepScroll) { _listWrap.scrollTop = 0; _scrollLastY = -1; }
-      _renderGroupRows(filtered, _groupNameKey, _groupCountKey, _groupLabel, _groupOnClick, true);
-    }
-  }, 150);
+  _browseFilterTimer = setTimeout(_applyBrowseFilter, 150);
 });
 
 browseFilter.addEventListener('keydown', (e) => {
@@ -5558,6 +6570,55 @@ browseFilter.addEventListener('keydown', (e) => {
     browseFilter.dispatchEvent(new Event('input'));
   }
 });
+
+// [group-filter-keys:begin] — tests/js/group_filter_focus.test.mjs runs this region as is
+// The group list's filter box takes the keyboard when a list opens, but an
+// empty box lets Space (play / pause), / (the search box) and the 1–6 view keys
+// through to the page's shortcuts — the digits not on a list filtered by them
+// (``digitsAreText``: Years), nor once something is typed (Shift held: text).
+// Esc leaves the box for the list, its text kept.  ↓ goes down into the list
+// (its keyboard row on the first row — then J / K move it), Enter with text in
+// the box opens the keyboard row, else the first match.
+// → 'pass' | 'leave' | 'down' | 'open' | null.
+function groupFilterKeyAction(e, value, digitsAreText = false) {
+  if (e.metaKey || e.ctrlKey || e.altKey || e.isComposing) return null;
+  if (e.key === 'Escape') return 'leave';
+  if (e.key === 'ArrowDown' && !e.shiftKey) return 'down';
+  if (e.key === 'Enter' && !e.shiftKey && value.trim() !== '') return 'open';
+  if (value !== '') return null;
+  if (e.code === 'Space' || e.key === ' ' || e.key === '/') return 'pass';
+  if (!digitsAreText && !e.shiftKey && /^Digit[1-6]$/.test(e.code || '')) return 'pass';
+  return null;
+}
+// [group-filter-keys:end]
+// ↓ / Enter in the filter box (groupFilterKeyAction 'down' / 'open'): into the
+// list with its keyboard row on the first row, or open that row.
+function _groupFilterNav(act, e) {
+  // (the rows as typed so far: a filter still waiting out its debounce runs now)
+  if (browseFilter.value !== groupFilterInput.value) browseFilter.value = groupFilterInput.value;
+  if (browseFilter.value.trim().toLowerCase() !== _groupFilterQ) _applyBrowseFilter();
+  if (!_groupListKeys() || !_groupRows.items.length) return;   // (the album grid: its own keys)
+  e.preventDefault(); e.stopPropagation();
+  _listWrap.focus({ preventScroll: true });   // (the box goes with the list: J / K / Back go on from the page)
+  if (act === 'down') _moveGroupCursor(_groupCursor >= 0 ? _groupCursor : 0);
+  else { if (_groupCursor < 0) _groupCursor = 0; _openGroupCursor(); }
+}
+if (groupFilterInput) {
+  groupFilterInput.addEventListener('keydown', (e) => {
+    const act = groupFilterKeyAction(e, groupFilterInput.value, _groupFilterDigitsAreText);
+    if (!act) return;
+    if (act === 'down' || act === 'open') { _groupFilterNav(act, e); return; }
+    e.preventDefault();                  // (Esc would empty a search-type box)
+    // Esc only leaves the box: app.js's global Esc skips text fields, so an
+    // open queue / playlists panel closes on the next Esc (the narrow
+    // window's drawer closes on this one).
+    if (act === 'leave') { _listWrap.focus({ preventScroll: true }); return; }
+    // The key again, from the page: its shortcut runs (this one stops here).
+    e.stopPropagation();
+    groupFilterInput.blur();
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: e.key, code: e.code, bubbles: true, cancelable: true }));
+  });
+}
 
 // ── Browse header helpers ─────────────────────────────────────────────────────
 // ── Play-all / Shuffle-all (browse header) ───────────────────────────────────
@@ -5697,7 +6758,8 @@ function setBrowseHeader(label, backFn, playable = true) {
   _paintShuffleAllTitle();
   // Browser-Back integration (#7): push one history entry on entering a browse
   // depth so the system Back button pops up one level instead of leaving the app.
-  if (hasBack && !hadBack) { try { history.pushState({ sbBrowse: true }, ''); } catch (_) {} }
+  // (never with a Settings address: settings_link.js)
+  if (hasBack && !hadBack) { try { history.pushState({ sbBrowse: true }, '', urlWithoutSettings()); } catch (_) {} }
 }
 
 // Say what Shuffle covers: a capped list shuffles every MATCHING track, not just
@@ -5722,7 +6784,9 @@ function _paintShuffleAllTitle() {
 window.addEventListener('popstate', () => {
   if (!browseHdr.hidden && typeof browseBack.onclick === 'function') {
     const fn = browseBack.onclick;
-    try { history.pushState({ sbBrowse: true }, ''); } catch (_) {}
+    try { history.pushState({ sbBrowse: true }, '', urlWithoutSettings()); } catch (_) {}
+    // (Settings open over the view: that Back closes Settings — admin.js — and the view stays)
+    if (window.__sbSettingsOpen?.()) return;
     fn();
   }
 });
@@ -5731,7 +6795,7 @@ window.addEventListener('popstate', () => {
 // CSS, and the shortcuts sheet (a role="dialog" too) is hidden by a class.
 // (Runs on a keypress only.)
 function _modalOpen() {
-  for (const el of document.querySelectorAll('.pl-modal-backdrop, [role="dialog"], #admin-overlay, #shortcuts-overlay')) {
+  for (const el of document.querySelectorAll('.pl-modal-backdrop, [role="dialog"], [role="alertdialog"], #admin-overlay, #shortcuts-overlay')) {
     if (el.getClientRects().length) return true;
   }
   return false;
@@ -6453,7 +7517,7 @@ async function showFolders(path = null, root = null) {
     });
     if (!items.length) {
       _setViewEmpty('No music folders yet', (window.__sbAuth?.user?.role || 'admin') === 'admin'
-        ? 'Open Settings → Library to add one.'
+        ? ['Open ', { text: 'Settings › Music folders', page: 'music-folders' }, ' to add one.']
         : 'An admin adds the music folders and chooses which ones your account sees.');
     }
     _setViewReload('folders', () => showFolders());
@@ -6842,14 +7906,23 @@ const _SMART_EMPTY = {
 // next view puts the default text back (_clearViewMessage).
 function _setViewEmpty(heading, line, { hidesOffline = false } = {}) {
   // ("Tracks on unavailable drives: Hide" may be why the view is empty.)
-  if (hidesOffline && Offline.mode === 'hide') line = `${line} Tracks on unavailable drives are not shown.`.trim();
+  if (hidesOffline && Offline.mode === 'hide') {
+    line = Array.isArray(line) ? [...line, ' Tracks on unavailable drives are not shown.']
+      : `${line} Tracks on unavailable drives are not shown.`.trim();
+  }
   emptyEl.innerHTML = '';
   const icon = document.createElement('span');
   icon.className = 'empty-icon'; icon.setAttribute('aria-hidden', 'true'); icon.textContent = '♫';
   const h = document.createElement('h4');
   h.dataset.viewEmpty = ''; h.textContent = heading;
   emptyEl.append(icon, h);
-  if (line) { const p = document.createElement('p'); p.textContent = line; emptyEl.append(p); }
+  // (``line``: words, or [words, { text, page, anchor }, …] with Settings links)
+  if (Array.isArray(line) ? line.length : line) {
+    const p = document.createElement('p');
+    if (Array.isArray(line)) fillWithSettingsLinks(p, line);
+    else p.textContent = line;
+    emptyEl.append(p);
+  }
   emptyEl.hidden = false;
 }
 
@@ -7056,6 +8129,7 @@ async function showDuplicates() {
  * Scrolls the focused row into view.
  */
 function navigateTrack(delta) {
+  if (_groupListKeys()) { _moveGroupCursor(groupCursorStep(_groupCursor, delta, _groupRows.items.length)); return; }
   if (!currentTracks.length) return;
   const newIdx = Math.max(0, Math.min(currentTracks.length - 1, _focusedIdx + delta));
   if (newIdx === _focusedIdx) return;
@@ -7073,13 +8147,14 @@ function navigateTrack(delta) {
 function addFocusedToQueue() {
   if (_focusedIdx < 0 || _focusedIdx >= currentTracks.length) return;
   const t = currentTracks[_focusedIdx];
-  if (t) Player.addToQueue(t);
+  if (t) { Player.addToQueue(t); _queuedToast([t], 'end'); }
 }
 
 /**
  * Play from the keyboard-focused track position.
  */
 function playFocused() {
+  if (_groupListKeys()) { _openGroupCursor(); return; }
   if (_focusedIdx < 0 || _focusedIdx >= currentTracks.length) return;
   playFrom(_focusedIdx);
 }
@@ -7138,6 +8213,9 @@ const _MAX_PATCH_SEC = 12 * 3600;
 function patchTrackDuration(id, seconds, subsong = null) {
   if (!id || !isFinite(seconds) || seconds <= 0 || seconds > _MAX_PATCH_SEC || !tbody) return;
   if (subsong !== null && subsong !== undefined) return;
+  _liveWriteToRows(id, (k) => {           // (a kept All Tracks list off screen)
+    if (isRenderOnlyDuration(k) && Math.abs(seconds - ((+k.duration) || 0)) >= 0.5) k.duration = seconds;
+  });
   const sel = (window.CSS && CSS.escape) ? CSS.escape(id) : id;
   const row = tbody.querySelector(`tr[data-id="${sel}"]`);
   if (!row) return;                       // only a currently-visible row
@@ -7179,6 +8257,7 @@ const _GROUPING_FIELDS = ['artist', 'album_artist', 'album', 'genre', 'year'];
 function patchTrack(id, fields) {
   if (!id || !fields || typeof fields !== 'object') return;
   _recordLive(id, fields);                // (a problem report / mark: a folder re-read keeps it)
+  _liveWriteToRows(id, (t) => Object.assign(t, fields));   // (a kept All Tracks list off screen)
   const list = currentTracks;
   if (!list || !list.length) {
     if (_viewReload && _GROUPING_FIELDS.some((k) => k in fields)) reloadCurrentView();
@@ -7225,6 +8304,7 @@ function patchTrack(id, fields) {
 function refreshAvailability({ mode, prevMode, unplayable, prevUnplayable, removed } = {}) {
   const unplayHide = unplayable === 'hide' || prevUnplayable === 'hide';
   const lengthsChange = mode === 'hide' || prevMode === 'hide' || unplayHide || !!removed;
+  _dropKeptAllTracks();                   // (its marks are the old ones: read anew next time)
   // (nothing is flagged or left out)
   if (mode === 'show' && prevMode === 'show' && !unplayHide && !removed) return;
   try {
@@ -7280,6 +8360,9 @@ export const Library = {
   showGenres, showYears, showSceneGroups, showScene, showFacet, showFacetTracks, showGalaxy, showFolder, showFolders, renderTracks,
   showComposer,
   showSearch, leaveSearch,
+  // A search's artist / album row (search.js preview): opened as the results'
+  // rows open it, Back to the view on screen now.
+  openSearchName: (kind, row) => openSearchName(kind, row, _backHere() || _snapshotCurrentView()),
   // The search results on screen: re-read in place (a scan finished, …).
   isInSearchView: () => !!_searchCtx,
   refreshSearchInPlace: () => _refreshSearchInPlace(),

@@ -239,6 +239,30 @@ def is_service_enabled(name: str) -> bool:
     return default if val is None else bool(val)
 
 
+# The state of every service as this process started it (``main`` mounts the
+# routes once, at import): ``None`` until :func:`record_running_services` ran.
+_RUNNING_SERVICES: dict[str, bool] | None = None
+
+
+def record_running_services() -> dict[str, bool]:
+    """Note the switches this run started with (``main``, before it mounts the
+    service routes).  A restart-bound service runs as noted here until the next
+    restart, whatever its switch says since."""
+    global _RUNNING_SERVICES
+    _RUNNING_SERVICES = {n: is_service_enabled(n) for n in SERVICE_NAMES}
+    return dict(_RUNNING_SERVICES)
+
+
+def is_service_running(name: str) -> bool:
+    """True when ``name`` runs in this process: its switch now for a service
+    that applies at once (:data:`SERVICE_LIVE`), else its switch when the
+    process started (its switch now when nothing was noted — a router mounted
+    without ``main``)."""
+    if name in SERVICE_LIVE or _RUNNING_SERVICES is None or name not in _RUNNING_SERVICES:
+        return is_service_enabled(name)
+    return _RUNNING_SERVICES[name]
+
+
 def set_service_enabled(name: str, enabled: bool) -> None:
     """Persist ``services.<name> = enabled`` to SoniqBoom.conf atomically."""
     if name not in SERVICE_NAMES:
@@ -356,7 +380,7 @@ _CONF_TEMPLATE = """\
     "hvsc_source": "local"
   },
 
-  "_comment_services": "Optional access services. Disable a flag to remove the corresponding router from the FastAPI app — clients then get 404. Toggle live from Settings → Services or `soniqboom services enable|disable <name>`.",
+  "_comment_services": "Optional access services. Disable a flag to remove the corresponding router from the FastAPI app — clients then get 404. Toggle live from Settings › Services or `soniqboom services enable|disable <name>`.",
   "services": {
     "subsonic":  true,
     "multiroom": true,
@@ -366,7 +390,7 @@ _CONF_TEMPLATE = """\
 """
 
 
-# Cast sender-link cap (``cast_link_max_hours``, Settings → System → Cast):
+# Cast sender-link cap (``cast_link_max_hours``, Settings › Services › Cast):
 # at least 1 h (the 30-min floor plus a typical track's 2 × duration), at most
 # a week — a leaked link stays IP-bound but lives no longer than that.
 CAST_LINK_MAX_HOURS_RANGE = (1, 168)
@@ -843,7 +867,7 @@ class Settings(BaseSettings):
         _local_conf.get("zip_extract_cache_max_mb", 2048)
     )
     # The longest a Cast / AirPlay / DLNA sender link lives (hours, 1–168);
-    # Settings → System → Cast sets it live (core/cast_tokens reads it).
+    # Settings › Services › Cast sets it live (core/cast_tokens reads it).
     cast_link_max_hours: int = normalize_cast_link_max_hours(
         _local_conf.get("cast_link_max_hours", CAST_LINK_MAX_HOURS_DEFAULT))
 

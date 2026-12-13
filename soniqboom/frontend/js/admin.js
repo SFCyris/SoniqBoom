@@ -5,12 +5,12 @@
  * admin.js — Admin panel: OS auth, folder management, scan, export/import.
  */
 
-import { runRestartFlow } from './restart.js';
+import { runRestartFlow, restartFlowBusy } from './restart.js';
 import { Auth }           from './auth.js';
 import { STRONG_RULE, passwordHint, passwordProblem,
          strongPasswordsRequired, setStrongPasswordsKnown } from './password-rule.js';
 import { Player }         from './player.js';
-import { Toast, trapFocus } from './utils.js';
+import { Toast, trapFocus, scrollIntoScroller } from './utils.js';
 import { esc, esc as _esc, esc as _escAttr } from './utils.js';
 import { multiroomOn, MULTIROOM_URL } from './multiroom_entry.js';
 import { setSharingOn } from './share_link.js';
@@ -25,6 +25,19 @@ import { mountScanFlow }   from './viz/scanflow.js';
 import { mountCacheCascade } from './viz/cachecascade.js';
 import { mountFtpLanes }   from './viz/ftplanes.js';
 import { logicTracks, setLogicTracks, exportOptionsChanged, exportOptions } from './export_audio.js';
+import { FormGuard, movedPoolLabel } from './settings_forms.js';
+import { mountRowHelp, setHelpOpen } from './settings_rows.js';
+import { filterLogLines, copyText } from './settings_log.js';
+import { RENDERER_NAMES, rendererProblems, rendererMissing, rendererSummary, cacheLowering } from './settings_status.js';
+import { PAGES, YOU_PAGES, pageOf, paneOf, anchorId, urlWithSettings, urlWithoutSettings,
+         hashBefore, isSettingsHash, accountPasswordNote, ssoOnlyAccount, railTarget } from './settings_link.js';
+import { MANIFEST, PAGE_TITLES, searchSettings, matchRanges, countText,
+         slashFocusesSearch } from './settings_search.js';
+import { fillWithSettingsLinks } from './settings_open.js';
+
+// Settings' grouped forms (their own Save button) and their unsaved changes:
+// registered, filled and drawn in "Unsaved changes in grouped forms" below.
+const _forms = new FormGuard({ onState: (key, dirty, spec) => _paintUnsaved(key, dirty, spec) });
 
 // ── Admin visualizations (#1 scan flow, #2 cache cascade, #3 FTP lanes) ──
 // Lazily mounted into their admin sections.  Each is gated on the "admin"
@@ -82,78 +95,10 @@ const overlay        = document.getElementById('admin-overlay');
 const aliasDialog    = document.getElementById('admin-alias-dialog');
 const adminPanel     = document.getElementById('admin-panel');
 
-// ⓘ icons sit inside their row's <label for=…>, so a click or tap on one (touch
-// users tap it to read the tip) would activate the label and flip the setting —
-// and the next Save would commit that.  One delegated handler blocks label
-// activation from any ⓘ in the panel, current rows and future ones alike; a click
-// on the label TEXT still toggles its control, and focusing the ⓘ still shows the
-// tip (``.setting-info:focus::after``).
-adminPanel?.addEventListener('click', (e) => {
-  if (e.target instanceof Element && e.target.closest('label .setting-info')) e.preventDefault();
-});
-
-// The ⓘ tips are drawn by CSS (``::after { content: attr(data-tip) }``), which
-// assistive tech does not read.  Mirror each tip into a visually-hidden element
-// and point the row's control at it with aria-describedby, so a screen reader
-// announces the tip with the setting (the mirror sits outside the <label>).
-// The control is named by its label's text WITHOUT the ⓘ: the icon
-// (role=img "Info") sits inside the <label>, so the computed name would end in
-// "Info" — and a <label> with no ``for`` names nothing at all.  A control that
-// already carries its own name keeps it.  The ⓘ itself stays focusable for
-// sighted keyboard users and is described by the same text.  Runs once: the
-// markup is static in index.html.
-(function _wireSettingTips() {
-  document.querySelectorAll('.setting-info[data-tip]').forEach((icon, n) => {
-    const row = icon.closest('.admin-setting');
-    const lbl = icon.closest('label');
-    const ctl = (lbl && lbl.htmlFor && document.getElementById(lbl.htmlFor))
-             || (row && row.querySelector('input, select, textarea'));
-    const host = row || (lbl && lbl.parentNode) || icon.parentNode;
-    if (!ctl || !host) return;
-    const id = `setting-tip-${n}`;
-    const mirror = document.createElement('span');
-    mirror.id = id;
-    mirror.className = 'sr-only';
-    mirror.textContent = icon.dataset.tip;
-    host.appendChild(mirror);
-    const prev = ctl.getAttribute('aria-describedby');
-    ctl.setAttribute('aria-describedby', prev ? `${prev} ${id}` : id);
-    icon.setAttribute('aria-describedby', id);
-    if (lbl && !ctl.hasAttribute('aria-label') && !ctl.hasAttribute('aria-labelledby')) {
-      const copy = lbl.cloneNode(true);
-      copy.querySelectorAll('.setting-info').forEach(el => el.remove());
-      const name = copy.textContent.replace(/\s+/g, ' ').trim();
-      if (name) ctl.setAttribute('aria-label', name);
-    }
-  });
-})();
-
-// A tip is drawn ABOVE its ⓘ; one whose row sits near the top of the panel's
-// scroll box would be cut off there (the box cannot scroll above its top), so
-// it is drawn below instead when there is less room above than the tip needs
-// and more room below.  Decided as the tip is about to show (hover / focus) —
-// the row's position depends on scrolling.
-function _placeSettingTip(e) {
-  const icon = e.target instanceof Element ? e.target.closest('.setting-info[data-tip]') : null;
-  if (!icon) return;
-  let box = icon.parentElement;
-  while (box && box !== document.body) {
-    const oy = getComputedStyle(box).overflowY;
-    if (oy === 'auto' || oy === 'scroll' || oy === 'hidden') break;
-    box = box.parentElement;
-  }
-  const b = (box && box !== document.body) ? box.getBoundingClientRect()
-                                           : { top: 0, bottom: window.innerHeight };
-  const r = icon.getBoundingClientRect();
-  // The tip's own height (the pseudo-element is laid out even while invisible);
-  // an estimate from its length where the engine reports none.
-  let h = parseFloat(getComputedStyle(icon, '::after').height);
-  if (!(h > 0)) h = Math.ceil(icon.dataset.tip.length / 32) * 15 + 12;
-  const above = r.top - b.top, below = b.bottom - r.bottom;
-  icon.classList.toggle('tip-below', above < h + 8 && below > above);
-}
-adminPanel?.addEventListener('pointerover', _placeSettingTip, { passive: true });
-adminPanel?.addEventListener('focusin', _placeSettingTip);
+// Each row's help: its first sentence under the label, "More" for the rest
+// (settings_rows.js).  The rows drawn later (Sign-in, online collections) are
+// split as they are drawn.
+mountRowHelp(adminPanel);
 
 let _isOpen = false;
 // WCAG 2.4.3: when a modal closes, focus should return to whatever the
@@ -169,78 +114,120 @@ const confirmTitle  = document.getElementById('confirm-dialog-title');
 const confirmMsg    = document.getElementById('confirm-dialog-message');
 const confirmOk     = document.getElementById('btn-confirm-ok');
 const confirmCancel = document.getElementById('btn-confirm-cancel');
+const confirmAlt    = document.getElementById('btn-confirm-alt');   // a choice's third answer
 let _confirmResolve = null;
 let _confirmPreviousDialog = null; // which dialog was showing before confirm
 let _confirmTrapRelease = null;    // focus-trap release fn while the confirm is up
 let _confirmPrevFocus = null;      // element to restore focus to on close
 
+// The part every confirm shares.  Opened from Settings, it shows ABOVE the
+// panel, which stays in view but inert (no click, key or focus reaches it)
+// until the answer; from the alias dialog it takes that dialog's place; from
+// elsewhere (a playlist delete) it stands alone on a light scrim.  The confirm
+// is in #admin-overlay either way, so the menubar's Settings window shows it.
+function _showConfirmDialog(resolve, message, { title, okLabel, okClass, cancelLabel = 'Cancel', altLabel = '' }) {
+  _confirmResolve = resolve;
+  _confirmPrevFocus = (document.activeElement instanceof HTMLElement) ? document.activeElement : null;
+  confirmTitle.textContent = title;
+  confirmMsg.textContent = message;
+  confirmOk.textContent = okLabel;
+  confirmOk.className = okClass;
+  confirmCancel.textContent = cancelLabel;
+  if (confirmAlt) {
+    confirmAlt.textContent = altLabel;
+    confirmAlt.hidden = !altLabel;
+  }
+  // Track which dialog is currently visible so we can restore it
+  _confirmPreviousDialog = null;
+  if (!adminPanel.classList.contains('hidden')) {
+    _confirmPreviousDialog = 'panel';
+    adminPanel.inert = true;
+    overlay.classList.add('confirm-over-panel');
+  } else if (!aliasDialog.classList.contains('hidden')) {
+    _confirmPreviousDialog = 'alias';
+    aliasDialog.classList.add('hidden');
+  }
+  // When invoked from outside the admin context (e.g. a multi-row playlist
+  // delete), don't paint the heavy admin backdrop over the whole page.
+  // ``confirm-standalone`` is a one-off class that the CSS uses to give
+  // the dialog its own translucent layer instead of co-opting the admin
+  // overlay's dark fill.
+  const standalone = _confirmPreviousDialog === null;
+  overlay.classList.toggle('confirm-standalone', standalone);
+  confirmDialog.classList.remove('hidden');
+  overlay.classList.remove('hidden');
+  // Trap Tab within the confirm so focus can't wander to the (inert-looking)
+  // page behind a standalone confirm (bug 4.3); released on close.
+  _confirmTrapRelease = trapFocus(confirmDialog);
+}
+
 /**
  * Show an in-app styled confirm dialog. Returns a promise that resolves
  * to true (OK) or false (Cancel).
  */
-function styledConfirm(message, { title = 'Confirm', okLabel = 'OK', dangerColor = true } = {}) {
+function styledConfirm(message, { title = 'Confirm', okLabel = 'OK', dangerColor = true, cancelFirst = dangerColor } = {}) {
   return new Promise((resolve) => {
-    _confirmResolve = resolve;
-    _confirmPrevFocus = (document.activeElement instanceof HTMLElement) ? document.activeElement : null;
-    confirmTitle.textContent = title;
-    confirmMsg.textContent = message;
-    confirmOk.textContent = okLabel;
-    confirmOk.className = dangerColor ? 'btn-danger-action' : 'btn-primary';
-    // Track which dialog is currently visible so we can restore it
-    _confirmPreviousDialog = null;
-    if (!adminPanel.classList.contains('hidden')) {
-      _confirmPreviousDialog = 'panel';
-      adminPanel.classList.add('hidden');
-    } else if (!aliasDialog.classList.contains('hidden')) {
-      _confirmPreviousDialog = 'alias';
-      aliasDialog.classList.add('hidden');
-    }
-    // When invoked from outside the admin context (e.g. a multi-row playlist
-    // delete), don't paint the heavy admin backdrop over the whole page.
-    // ``confirm-standalone`` is a one-off class that the CSS uses to give
-    // the dialog its own translucent layer instead of co-opting the admin
-    // overlay's dark fill.
-    const standalone = _confirmPreviousDialog === null;
-    overlay.classList.toggle('confirm-standalone', standalone);
-    confirmDialog.classList.remove('hidden');
-    overlay.classList.remove('hidden');
+    _showConfirmDialog(resolve, message, {
+      title, okLabel, okClass: dangerColor ? 'btn-danger-action' : 'btn-primary' });
     // A destructive confirm (``dangerColor``, the default) opens on Cancel: a
     // stray Enter right after it appeared changes nothing (confirm_keys.js).
-    confirmInitialFocus(dangerColor, confirmOk, confirmCancel).focus();
-    // Trap Tab within the confirm so focus can't wander to the (inert-looking)
-    // page behind a standalone confirm (bug 4.3); released on close.
-    _confirmTrapRelease = trapFocus(confirmDialog);
+    // ``cancelFirst`` does the same for a question that is not destructive
+    // (a download, a service let in from outside).
+    confirmInitialFocus(cancelFirst, confirmOk, confirmCancel).focus();
   });
+}
+
+/**
+ * A three-way question in the confirm's style: resolves to 'ok' (``okLabel``),
+ * 'alt' (``altLabel``) or 'cancel' (``cancelLabel``: Escape, the scrim, and
+ * where the focus starts).
+ */
+function styledChoice(message, { title, okLabel, altLabel, cancelLabel }) {
+  return new Promise((resolve) => {
+    _showConfirmDialog((r) => resolve(r === true ? 'ok' : r === 'alt' ? 'alt' : 'cancel'), message, {
+      title, okLabel, altLabel, cancelLabel, okClass: 'btn-primary' });
+    confirmCancel.focus();
+  });
+}
+
+// The confirm leaves the panel: in view and usable again (``inert`` off), the
+// overlay's over-the-panel layout gone.
+function _confirmReleasePanel() {
+  adminPanel.inert = false;
+  overlay.classList.remove('confirm-over-panel');
 }
 
 function _closeConfirmDialog(result) {
   if (confirmDialog.classList.contains('hidden')) return;   // (answered already: a key and its click)
   if (_confirmTrapRelease) { _confirmTrapRelease(); _confirmTrapRelease = null; }
   confirmDialog.classList.add('hidden');
+  if (confirmAlt) confirmAlt.hidden = true;
   // Restore the previous dialog, or hide overlay if confirm was standalone
-  if (_confirmPreviousDialog === 'panel') adminPanel.classList.remove('hidden');
+  if (_confirmPreviousDialog === 'panel') _confirmReleasePanel();
   else if (_confirmPreviousDialog === 'alias') aliasDialog.classList.remove('hidden');
   else overlay.classList.add('hidden'); // no parent dialog — hide overlay entirely
   overlay.classList.remove('confirm-standalone');
   _confirmPreviousDialog = null;
   if (_confirmPrevFocus && _confirmPrevFocus.isConnected) { try { _confirmPrevFocus.focus(); } catch (_) {} }
   _confirmPrevFocus = null;
-  if (_confirmResolve) { _confirmResolve(result); _confirmResolve = null; }
+  if (_confirmResolve) { const r = _confirmResolve; _confirmResolve = null; r(result); }
 }
 
 confirmOk.addEventListener('click', (e) => { e.stopPropagation(); _closeConfirmDialog(true); });
 confirmCancel.addEventListener('click', (e) => { e.stopPropagation(); _closeConfirmDialog(false); });
+confirmAlt?.addEventListener('click', (e) => { e.stopPropagation(); _closeConfirmDialog('alt'); });
 confirmDialog.tabIndex = -1;   // (a click on its text keeps the focus — and its keys — in it)
 // Enter / Space answer for the focused button only — with the focus on neither
 // they answer nothing (confirm_keys.js; Escape: the document handler below).
 confirmDialog.addEventListener('keydown', (e) => {
   if (e.key === 'Escape' || e.key === 'Esc') return;
-  const act = confirmKeyAction(e.key, document.activeElement, confirmOk, confirmCancel);
+  const act = confirmKeyAction(e.key, document.activeElement, confirmOk, confirmCancel, confirmAlt);
   if (act === null) return;
   e.preventDefault();
   e.stopPropagation();
   if (act === 'ok') _closeConfirmDialog(true);
   else if (act === 'cancel') _closeConfirmDialog(false);
+  else if (act === 'alt') _closeConfirmDialog('alt');
 });
 
 // Expose styledConfirm globally so other modules (e.g. playlist.js) can
@@ -250,14 +237,12 @@ confirmDialog.addEventListener('keydown', (e) => {
 // being defined immediately, not 1700 lines later in the file.
 window.__sbConfirm = styledConfirm;
 
-// Settings › Appearance › Style (and the Preferences dialog's) follow the
+// Settings › Appearance › Style follows the
 // style chosen anywhere else — the top bar's Retro hi-fi / Modern switch,
 // another tab — so an open Settings never shows (or saves back) the old one.
 onUiStyleChange((style) => {
-  for (const id of ['setting-ui-style', 'dp-ui-style']) {
-    const el = document.getElementById(id);
-    if (el) { el.value = style; el.dataset.loaded = style; }
-  }
+  const el = document.getElementById('setting-ui-style');
+  if (el) { el.value = style; el.dataset.loaded = style; }
 });
 
 // ── Auth ──────────────────────────────────────────────────────────────────────
@@ -266,12 +251,497 @@ function _hideAllDialogs() {
   adminPanel.classList.add('hidden');
   aliasDialog.classList.add('hidden');
   confirmDialog.classList.add('hidden');
+  if (_confirmTrapRelease) { _confirmTrapRelease(); _confirmTrapRelease = null; }
+  _confirmReleasePanel();
 }
 
-async function open() {
-  // Toggle: if already open, close it
-  if (_isOpen) { close(); return; }
+// ── Opening, pages and the rail ───────────────────────────────────────────────
+// One Settings dialog for every role: an admin has all 13 pages, any other
+// account the three of "You" (Playback, Appearance, Account) — the admin pages
+// are taken out of the page at the first open (the server refuses their
+// requests either way).  The rail (index.html .settings-rail: <nav> with group
+// headings over lists of page buttons) is one Tab stop: Up / Down / Home / End
+// move to a page and show it; below 760 px of dialog width a <select> picks
+// the page instead (app.css).  A page's data loads when it shows (_PAGE_LOAD),
+// 150 ms after the keys stop when the rail is walked with them.  The address
+// says the page while Settings is open (``#settings/<page>[/<anchor>]``,
+// replaceState only — settings_link.js) and loses it when Settings closes.
+
+let _page = null;              // the page on screen (a slug), kept across opens
+let _rolePruned = false;       // the admin pages taken out (not an admin)
+let _pageLoadTimer = null;
+let _firstOpen = true;
+let _navByUser = false;        // a page picked since this open (the empty-library check yields)
+let _anchorSeq = 0;
+
+const _isAdminUser = () => !!Auth.isAdmin;
+const _railButtons = () => [...document.querySelectorAll('#settings-rail .admin-tab')]
+  .filter((b) => !b.closest('[hidden]') && b.isConnected);
+const _railButton = (page) => document.getElementById(`settings-tab-${page}`);
+const _paneEl = (page) => document.getElementById(paneOf(page));
+
+/** The page a pane-or-descendant element sits on (null: none). */
+function _pageOfElement(el) {
+  const pane = el && el.closest ? el.closest('.admin-tab-pane') : null;
+  return pane ? pageOf(pane.id) : null;
+}
+
+// Not an admin: the admin pages (their rail groups, panes and the Appearance
+// row for admin diagrams) leave the page; the picker lists what is left.  An
+// admin signing in later on this page (the re-auth card) gets them back, in
+// their places, with their forms (_pruned keeps them, in the order taken).
+const _pruned = [];            // [node, parent, next sibling] taken out for a non-admin
+function _applyRole() {
+  const admin = _isAdminUser();
+  const take = (el) => {
+    if (!el || !el.parentNode) return;
+    _pruned.push([el, el.parentNode, el.nextSibling]);
+    el.remove();
+  };
+  if (!admin && !_rolePruned) {
+    _rolePruned = true;
+    for (const [page] of PAGES) {
+      if (YOU_PAGES.has(page)) continue;
+      take(_paneEl(page));
+      take(_railButton(page)?.closest('li'));
+    }
+    document.querySelectorAll('#settings-rail .settings-rail-group.settings-admin-only').forEach(take);
+    take(document.getElementById('setting-viz-admin-row'));
+    // (the admin pages' forms go with them: no fields left is not "unsaved")
+    for (const [key, f] of [..._forms.forms.entries()]) {
+      const p = pageOf(f.spec && f.spec.tab);
+      if (!p || !YOU_PAGES.has(p)) _forms.unregister(key);
+    }
+  } else if (admin && _rolePruned) {
+    _rolePruned = false;
+    while (_pruned.length) {
+      const [el, parent, next] = _pruned.pop();
+      parent.insertBefore(el, next && next.parentNode === parent ? next : null);
+    }
+    // (their forms again; Sign-in's and the FTP cards' come with their drawing)
+    for (const [k, spec] of Object.entries(_FORM_SPECS)) {
+      if (!_forms.has(k)) _forms.register(k, spec, { baseline: k !== 'sso' });
+    }
+  }
+  // (after the put-back: the admin rail groups and rows come back hidden from before)
+  document.querySelectorAll('#admin-panel .settings-admin-only').forEach((el) => { el.hidden = !admin; });
+  _buildPicker();
+}
+
+// The account Settings was drawn for (user name and role; null: not opened
+// since the page loaded or since another account signed in).  Another account
+// signing in on this page — the re-auth card after a session ended — closes
+// Settings: what was typed belongs to the old account and is dropped, never
+// saved; the next open draws the pages for the new one (_applyRole), from the
+// default page.  The lists Account shows for the signed-in account (links,
+// channels, API keys) are read again at once, open or not.
+let _drawnFor = null;
+const _userKey = (u) => (u ? `${u.username}\u0000${u.role}` : null);
+function _resetForUser() {
+  const was = _drawnFor;
+  _drawnFor = null;
+  if (was) {
+    for (const key of _forms.dirtyKeys()) _forms.restore(key);
+    _dropSystemRowEdits();
+    // (typed but not kept by a form: Add user, Connect share — and the password question)
+    document.getElementById('users-new-form')?.reset();
+    document.querySelectorAll('#admin-add-network input:not([type="checkbox"]):not([type="radio"]), #admin-add-local input[type="text"]')
+      .forEach((i) => { i.value = i.defaultValue; });
+    if (!_pwDialog.classList.contains('hidden')) _closePasswordDialog(null);
+    // (what polls for the old account stops: the log, downloads and repairs)
+    _stopLogAutoRefresh();
+    const auto = document.getElementById('log-auto-refresh');
+    if (auto) auto.checked = false;
+    for (const t of [_hvscPoll, _gtPoll, _dzPoll, _rmPoll]) clearTimeout(t);
+    if (_isOpen) {
+      _closeNow();
+      // (the sign-in card held the page inert: the focus goes to the gear once it is gone)
+      setTimeout(() => {
+        const a = document.activeElement;
+        if (!a || a === document.body || a.offsetParent === null) document.getElementById('btn-admin')?.focus();
+      }, 0);
+    }
+    _page = null;
+    _firstOpen = true;
+  }
+  _clearRevealedSecrets();
+  _paintAccount();
+  document.dispatchEvent(new CustomEvent('sb:shares-changed'));
+  document.dispatchEvent(new CustomEvent('sb:channels-changed'));
+  _apiKeyRefreshers.forEach((r) => r());
+  for (const sync of _sspwSyncers) if (!sync()) _sspwSyncers.delete(sync);
+}
+document.addEventListener('sb:user-changed', () => _resetForUser());
+
+// The page picker (narrow dialogs): the rail's visible pages, by group.
+function _buildPicker() {
+  const sel = document.getElementById('settings-page-picker');
+  if (!sel) return;
+  sel.replaceChildren();
+  document.querySelectorAll('#settings-rail .settings-rail-group').forEach((g) => {
+    if (g.hidden) return;
+    const og = document.createElement('optgroup');
+    og.label = g.querySelector('.settings-rail-label')?.textContent || '';
+    g.querySelectorAll('.admin-tab').forEach((b) => {
+      const o = document.createElement('option');
+      o.value = b.dataset.page;
+      o.textContent = _railLabel(b);
+      og.appendChild(o);
+    });
+    sel.appendChild(og);
+  });
+  if (_page) sel.value = _page;
+}
+function _railLabel(btn) {
+  const name = btn.querySelector('.settings-rail-text')?.textContent || btn.dataset.page;
+  const notes = [...btn.querySelectorAll('.settings-rail-badge')].map((b) => b.dataset.text).filter(Boolean);
+  return notes.length ? `${name} (${notes.join(', ')})` : name;
+}
+
+// The legend Retro prints beside a badge's lamp.
+const _RAIL_LEGENDS = { restart: 'Restart', attention: 'Check', scan: 'Scan', update: 'Update', unsaved: 'Unsaved' };
+
+/**
+ * A badge on a page's rail entry: a dot, and its words for assistive tech
+ * ("Services, restart pending") and in the picker.  ``text`` null removes it.
+ */
+function _setRailBadge(page, kind, text) {
+  const btn = _railButton(page);
+  const box = btn?.querySelector('.settings-rail-badges');
+  if (!box) return;
+  let b = box.querySelector(`.settings-rail-badge[data-kind="${kind}"]`);
+  if (!text) { if (b) { b.remove(); _paintPickerLabels(); } return; }
+  if (!b) {
+    b = document.createElement('span');
+    b.className = 'settings-rail-badge';
+    b.dataset.kind = kind;
+    const sr = document.createElement('span');
+    sr.className = 'sr-only';
+    b.appendChild(sr);
+    // (Retro prints a short legend beside the lamp — settings-styles.css;
+    // the words above are what assistive tech reads)
+    const legend = document.createElement('span');
+    legend.className = 'settings-rail-legend';
+    legend.setAttribute('aria-hidden', 'true');
+    legend.textContent = _RAIL_LEGENDS[kind] || kind;
+    b.appendChild(legend);
+    box.appendChild(b);
+  }
+  if (b.dataset.text === text) return;
+  b.dataset.text = text;
+  b.title = text[0].toUpperCase() + text.slice(1);
+  b.firstChild.textContent = `, ${text}`;
+  _paintPickerLabels();
+}
+function _paintPickerLabels() {
+  const sel = document.getElementById('settings-page-picker');
+  if (!sel) return;
+  for (const o of sel.options) {
+    const btn = _railButton(o.value);
+    if (btn) o.textContent = _railLabel(btn);
+  }
+}
+
+// About's badge: an update is offered (update_notice.js says so whenever it
+// reads the update state — at sign-in, About, a check, a skip).
+function _paintUpdateBadge(offered) {
+  _setRailBadge('about', 'update', offered ? 'update available' : null);
+}
+document.addEventListener('sb:update-state', (e) => _paintUpdateBadge(!!(e.detail && e.detail.offered)));
+
+// Data a page shows, read as it shows (admins' pages: their own endpoints).
+const _PAGE_LOAD = {
+  playback: () => { _fillLocalPrefs(); _paintLogicRow(); },
+  appearance: () => _fillLocalPrefs(),
+  account: () => {
+    _paintAccount(); _apiKeyRefreshers.forEach((r) => r());
+    // (its links and channels too: a list read for another account never stays)
+    document.dispatchEvent(new CustomEvent('sb:shares-changed'));
+    document.dispatchEvent(new CustomEvent('sb:channels-changed'));
+  },
+  'music-folders': () => {
+    loadStats(); loadDirs(); loadSettings();
+    loadLengthBackfill().catch(() => {});
+    _syncRepairStatus?.(); _syncGameTagStatus?.();
+  },
+  'library-options': () => loadSettings(),
+  'online-collections': () => { loadModlandStatus(); loadOnlineCollections(); },
+  metadata: () => {
+    loadSettings();
+    loadDiscogsStatus(); loadIgdbStatus(); loadSceneStatus(); loadSongdbStatus();
+    loadGameTitlesStatus(); loadDemozooStatus(); loadMdHvscStatus();
+    _syncGameTagStatus?.();
+  },
+  renderers: () => { loadRendererStatus(); loadSoundfonts(); loadSettings(); },
+  services: () => { loadServices(); _mountSystemChannels(); loadSettings(); _loadPublicAddress(); },
+  users: () => loadUsers(),
+  storage: () => {
+    loadDiskUsage(); loadConvCacheStats(); _startCacheStream(); loadSettings(); loadBackupStatus();
+  },
+  log: () => { loadSettings(); loadLogs(); },
+  about: () => loadAbout(),
+};
+
+/**
+ * Show ``page`` (a slug; anything pageOf reads): its rail entry selected
+ * (aria-current="page", the rail's Tab stop), its pane, its data read.
+ * ``keys``: walked to with the rail's keys (the data waits until they stop).
+ * ``scroll``: the page starts at its top (false: a deep link scrolls it).
+ */
+function _showPage(page, { keys = false, scroll = true } = {}) {
+  page = pageOf(page);
+  if (!page) return null;
+  if (!_isAdminUser() && !YOU_PAGES.has(page)) page = 'account';
+  const btn = _railButton(page);
+  const pane = _paneEl(page);
+  if (!pane) return null;
+  const changed = page !== _page;
+  _page = page;
+  // (a page picked while results are listed: the page shows in their place)
+  if (_searchInput && _searchInput.value) _clearSearch();
+  document.querySelectorAll('#settings-rail .admin-tab').forEach((t) => {
+    const on = t === btn;
+    t.classList.toggle('active', on);
+    if (on) t.setAttribute('aria-current', 'page'); else t.removeAttribute('aria-current');
+    t.tabIndex = on ? 0 : -1;
+  });
+  document.querySelectorAll('#admin-panel .admin-tab-pane').forEach((p) => p.classList.toggle('active', p === pane));
+  const sel = document.getElementById('settings-page-picker');
+  if (sel && sel.value !== page) sel.value = page;
+  if (changed && scroll) {
+    const body = document.getElementById('settings-body');
+    if (body) body.scrollTop = 0;
+  }
+  // (the conversion cache's live feed runs only while Storage is shown)
+  if (page !== 'storage') { try { _stopCacheStream(); } catch { /* defined later */ } }
+  clearTimeout(_pageLoadTimer);
+  const load = _PAGE_LOAD[page];
+  if (load && _isOpen) {
+    if (keys) _pageLoadTimer = setTimeout(() => { if (_isOpen && _page === page) load(); }, 150);
+    else load();
+  }
+  if (_isOpen) _setAddress(page);
+  return page;
+}
+
+// The address: #settings/<page>[/<anchor>] while Settings is open (replaceState:
+// no history entry), nothing once it closes.  A URL has one hash: the address
+// takes the place of the one there before (``#top``), which comes back on close.
+let _hashBefore = '';
+function _setAddress(page, anchor = null) {
+  _hashBefore = hashBefore(location, _hashBefore);
+  try { history.replaceState(history.state, '', urlWithSettings(page, anchor)); } catch { /* no history API */ }
+}
+function _clearAddress() {
+  const restore = _hashBefore;
+  _hashBefore = '';
+  if (!isSettingsHash(location.hash)) return;
+  try { history.replaceState(history.state, '', urlWithoutSettings(location, restore)); } catch { /* no history API */ }
+}
+
+// Focus the page navigation: the selected rail entry, or the picker when the
+// rail is folded into it (a narrow dialog).
+function _focusNav() {
+  const btn = _page && _railButton(_page);
+  if (btn && btn.offsetParent !== null) { btn.focus(); return; }
+  const sel = document.getElementById('settings-page-picker');
+  if (sel && sel.offsetParent !== null) { sel.focus(); return; }
+  document.getElementById('btn-admin-close')?.focus();
+}
+
+// An anchor on the page shown: scrolled into the body and focused once it is
+// there (the services list and Sign-in are drawn after their data arrives —
+// asked again every 100 ms for up to 6 s).  A fold around it opens, and so
+// does a form a button shows (Add user).  ``fallback``: an element to go to
+// instead when the anchor never shows (a list another module fills, a row
+// this server doesn't offer) — after 6 s for an anchor not drawn yet, after
+// 1.5 s for one that is there but hidden.  ``flash``: its row is outlined
+// for 2 s (a search result).
+function _goAnchor(anchor, { fallback = null, flash = false } = {}) {
+  const id = anchorId(anchor);
+  if (!id) return;
+  const seq = ++_anchorSeq;
+  const t0 = Date.now();
+  const land = (el) => {
+    const row = el.closest('.service-row, .admin-setting, .subsonic-card-row, .ext-source, .users-field') || el;
+    const focusEl = _landingFocus(el);
+    _scrollToLanding(row, focusEl);
+    try { focusEl.focus({ preventScroll: true }); } catch (_) {}
+    // (the ring shows where a link landed, by mouse too — until the focus moves on)
+    if (document.activeElement === focusEl && !focusEl.classList.contains('settings-landing')) {
+      focusEl.classList.add('settings-landing');
+      focusEl.addEventListener('blur', () => focusEl.classList.remove('settings-landing'), { once: true });
+    }
+    _keepInView(row, focusEl, seq, () => setTimeout(step, 100));
+    if (flash) {
+      row.classList.remove('settings-found');
+      void row.offsetWidth;
+      row.classList.add('settings-found');
+      setTimeout(() => row.classList.remove('settings-found'), 2000);
+    }
+  };
+  const step = () => {
+    if (!_isOpen || seq !== _anchorSeq) return;
+    const el = document.getElementById(id);
+    const mine = el && _pageOfElement(el) === _page;
+    if (mine) { _openFolds(el); _revealForm(el); }
+    if (mine && el.offsetParent !== null) { land(el); return; }
+    const wait = el ? 1500 : 6000;
+    if (Date.now() - t0 < wait) { setTimeout(step, 100); return; }
+    // (no fallback named: the anchor's page heading — a box hidden while it
+    // is empty, "Your share links" with none)
+    const fb = fallback ? document.getElementById(fallback)
+      : (el && mine ? el.closest('.admin-tab-pane')?.querySelector('.settings-page-title') : null);
+    if (fb && _pageOfElement(fb) === _page) {
+      _openFolds(fb);
+      // (the nearest of it that shows: a hidden section's page heading at worst)
+      let v = fb;
+      while (v && v.offsetParent === null && !v.classList.contains('admin-tab-pane')) v = v.parentElement;
+      if (v && v.classList.contains('admin-tab-pane')) v = v.querySelector('.settings-page-title') || v;
+      if (v) land(v);
+      // (a section shown only in some setups says why it isn't here)
+      // (only once its list was read and found nothing: data-none, set by its loader)
+      const box = el && el.offsetParent === null ? el.closest('[data-hidden-why]') : null;
+      if (box && box.dataset.none === '1') Toast.info?.(box.dataset.hiddenWhy);
+    }
+  };
+  step();
+}
+
+// [settings-landing:begin] — tests/js/settings_set5.test.mjs runs this region as is
+// What a landing focuses in ``el``: ``el`` when it is a control or a heading;
+// a fold (<details>: Sign-in) its summary, the same whether its contents are
+// drawn yet or not; in a section, its first setting (a field, a choice, a
+// button — never a help text's "More", a Settings link in a help text, a
+// link out of SoniqBoom or a list row's action), else its heading, else the
+// section itself.  An element focused only for this gets tabindex -1.
+const _FOCUSABLE = 'input:not([type="hidden"]), select, textarea, button, a[href], summary, [tabindex]:not([tabindex="-1"])';
+const _HEADING = 'h1, h2, h3, h4, h5, h6, legend, [role="heading"], .settings-page-title';
+function _landingFocus(el) {
+  // (checkVisibility: a closed fold's contents keep their boxes in Chromium, yet take no focus)
+  const shown = (c) => (typeof c.checkVisibility === 'function' ? c.checkVisibility({ visibilityProperty: true })
+    : (c.offsetParent !== null || c.getClientRects().length > 0));
+  const byMe = (c) => {
+    if (!c.matches(_FOCUSABLE)) { c.setAttribute('tabindex', '-1'); c.classList.add('settings-landing'); }
+    return c;
+  };
+  if (el.matches(_FOCUSABLE) || el.matches(_HEADING)) return byMe(el);
+  if (el.matches('details')) {
+    const sum = el.querySelector('summary');
+    if (sum && shown(sum)) return sum;
+  }
+  // (a list's rows — channels, links, keys, SoundFonts — hold actions, not the section's setting)
+  const inList = (c) => { const l = c.closest('[role="list"], ul, ol'); return !!l && (l === el || el.contains(l)); };
+  const ctl = [...el.querySelectorAll('input:not([type="hidden"]), select, textarea, button')]
+    .find((c) => shown(c) && !c.disabled && !c.matches('.setting-more, .settings-link') && !inList(c));
+  if (ctl) return ctl;
+  const head = [...el.querySelectorAll(`summary, ${_HEADING}`)].find(shown);
+  return byMe(head || el);
+}
+
+// A landing in view: a row in the middle of the body, a section taller than
+// the body from its start — and what is focused in it always shown (WCAG 2.4.11).
+function _scrollToLanding(row, focusEl) {
+  const body = document.getElementById('settings-body');
+  const tall = !!body && row.getBoundingClientRect().height > body.clientHeight * 0.8;
+  scrollIntoScroller(row, { block: tall ? 'start' : 'center' });
+  if (focusEl && focusEl !== row) scrollIntoScroller(focusEl, { block: 'nearest' });
+}
+// [settings-landing:end]
+
+// The page's data may still be arriving above a row _goAnchor landed on
+// (Renderers' list, a folder list): while the focus stays on ``focusEl`` and
+// nobody scrolls, the row is brought back into view as the page grows — for
+// 2 s.  When the page draws the control anew (``focusEl`` gone), ``again``
+// looks for it once more.
+function _keepInView(row, focusEl, seq, again) {
+  const body = document.getElementById('settings-body');
+  let moved = false;
+  const stop = () => { moved = true; };
+  body?.addEventListener('wheel', stop, { once: true, passive: true });
+  body?.addEventListener('pointerdown', stop, { once: true });
+  adminPanel?.addEventListener('keydown', stop, { once: true });
+  const done = () => {
+    body?.removeEventListener('wheel', stop);
+    body?.removeEventListener('pointerdown', stop);
+    adminPanel?.removeEventListener('keydown', stop);
+  };
+  const keep = (k) => setTimeout(() => {
+    if (moved || seq !== _anchorSeq || !_isOpen) { done(); return; }
+    // (the page drew the control again — Sign-in after its data — : land on the new one)
+    if (!focusEl.isConnected) { done(); again(); return; }
+    if (document.activeElement !== focusEl) { done(); return; }
+    const r = row.getBoundingClientRect();
+    const b = body ? body.getBoundingClientRect() : { top: 0, bottom: innerHeight };
+    const f = focusEl.getBoundingClientRect();
+    // (a row taller than the body: only its focused control has to show)
+    const tall = r.height > b.height * 0.8;
+    if ((!tall && (r.top < b.top || r.bottom > b.bottom)) || f.top < b.top || f.bottom > b.bottom) _scrollToLanding(row, focusEl);
+    if (k < 7) keep(k + 1); else done();
+  }, 250);
+  keep(0);
+}
+
+// A form a button shows and hides (aria-controls, aria-expanded: "Add user")
+// holding ``el`` is shown with its button.
+function _revealForm(el) {
+  const box = el.closest('[hidden]');
+  if (!box || !box.id || box.classList.contains('admin-tab-pane')) return;
+  const btn = document.querySelector(`#admin-panel [aria-controls="${CSS.escape(box.id)}"][aria-expanded="false"]`);
+  if (btn && btn.offsetParent !== null) btn.click();
+}
+
+// A fold (<details>: Sign-in, Advanced, all engines …) holding ``el`` opens.
+function _openFolds(el) {
+  for (let d = el && el.closest('details'); d; d = d.parentElement && d.parentElement.closest('details')) {
+    if (!d.open) d.open = true;
+  }
+}
+
+// The page a first open lands on: the last one shown; at the first open, an
+// admin with an empty library gets Music folders, everyone else Playback.
+function _defaultPage() {
+  if (_page) return _page;
+  if (_isAdminUser()) {
+    const txt = document.querySelector('#nav-library li[data-view="all"] .nav-count')?.textContent || '';
+    if (txt.trim() !== '' && Number(txt.replace(/\D/g, '')) === 0) return 'music-folders';
+  }
+  return 'playback';
+}
+// (the sidebar's count unknown at the first open: the server's says)
+async function _emptyLibraryCheck() {
+  try {
+    const s = await (await api('/admin/stats')).json();
+    if (_isOpen && !_navByUser && _page === 'playback' && Number(s.track_count) === 0) _showPage('music-folders');
+  } catch { /* the page stays */ }
+}
+
+/**
+ * Open Settings.  ``open()`` (the gear) opens it, or closes it when it is open.
+ * ``open({ page, anchor })`` opens it — or, open, goes — to that page (a slug,
+ * a pane id or an old tab id) and scrolls to and focuses ``anchor`` (an element
+ * id, or a short name: settings_link.js ANCHORS).  Not an admin, an admin page
+ * opens Account instead ("Only an admin can change this.").
+ */
+async function open(opts) {
+  const toggle = opts === undefined;
+  const { page = null, anchor = null } = opts || {};
+  if (_isOpen) {
+    if (toggle) { close(); return; }
+    if (page || anchor) _navigate({ page, anchor });
+    return;
+  }
+  // No signed-in user: Settings needs an account (the first admin is created
+  // out-of-band with ``soniqboom-setadm`` — there is no in-app credential prompt).
+  if (!Auth.user) {
+    Toast.error?.('Sign in to open Settings.');
+    return;
+  }
+  // (drawn for another account and the change not heard: drawn anew)
+  if (_drawnFor && _drawnFor !== _userKey(Auth.user)) _resetForUser();
+  _drawnFor = _userKey(Auth.user);
   _isOpen = true;
+  _navByUser = false;
   // Capture focus before the overlay grabs it.  Restored by close()
   // when the user dismisses the panel (Esc / Cancel / X / scrim).  Safari does
   // not focus a clicked <button>, so <body> means "the gear".
@@ -280,65 +750,76 @@ async function open() {
 
   // Reset all child dialogs to a clean state
   _hideAllDialogs();
-
-  // Multi-user path: the user is already signed in via the auth overlay.
-  // If they have role=admin, open the admin panel directly.  Otherwise
-  // refuse — non-admin users have no business inside the admin overlay
-  // (they manage their own scrobble tokens via System tab instead).
-  if (Auth.user) {
-    if (!Auth.isAdmin) {
-      // No admin panel for this account — but crossfade, the shuffle option and the
-      // theme are the LISTENER's own, stored in this browser, so the gear opens those.
-      _isOpen = false;
-      _openDevicePrefs();
-      return;
-    }
-    adminPanel.classList.remove('hidden');
-    overlay.classList.remove('hidden');
-    // A modal dialog (role=dialog aria-modal in index.html): focus moves in, to
-    // the selected tab, and Tab / Shift+Tab stay inside until close().
-    if (_adminTrapRelease) _adminTrapRelease();
-    _adminTrapRelease = trapFocus(adminPanel);
-    (adminPanel.querySelector('.admin-tab[aria-selected="true"]')
-      || document.getElementById('btn-admin-close'))?.focus();
-    loadStats();
-    loadDirs();
-    loadModlandStatus();
-    loadSettings();
-    loadServices();
-    loadRendererStatus();
-    loadSoundfonts();
+  _applyRole();
+  adminPanel.classList.remove('hidden');
+  overlay.classList.remove('hidden');
+  // A modal dialog (role=dialog aria-modal in index.html): focus moves in, to
+  // the selected page, and Tab / Shift+Tab stay inside until close().
+  if (_adminTrapRelease) _adminTrapRelease();
+  _adminTrapRelease = trapFocus(adminPanel);
+  const first = _firstOpen;
+  _firstOpen = false;
+  const asked = _resolveTarget(page, anchor);
+  const target = pageOf(asked.page || _defaultPage());
+  if (_isAdminUser()) {
+    // (the rail's badges: a restart pending — Services reads its list as it
+    // shows, so only once —, a scan running, an engine that needs attention,
+    // an update available)
+    if (target !== 'services') loadServices();
     startScanPoller();
-    loadLengthBackfill().catch(() => {});
-    _syncRepairStatus?.();
-    _syncGameTagStatus?.();
-    _showAdminOnlyTabs();
-    // If the Log tab is the active one when admin opens (e.g. it was the
-    // last-active tab in this session, or the panel was opened directly
-    // to it), kick the log fetch — the click handler at line ~218 only
-    // fires on an actual click, so without this the user sees the static
-    // placeholder forever.
-    if (document.querySelector('.admin-tab[data-tab="tab-log"][aria-selected="true"]')) {
-      loadLogs();
-    }
-    return;
+    if (target !== 'renderers') _checkRendererBadge();
+    import('./update_notice.js').then((m) => _paintUpdateBadge(m.updateOffered())).catch(() => {});
   }
+  _showPage(target, { scroll: !asked.anchor });
+  _focusNav();
+  if (asked.denied) Toast.info?.('Only an admin can change this.');
+  if (asked.anchor) { _setAddress(_page, asked.anchor); _goAnchor(asked.anchor); }
+  else if (first && !asked.page && _isAdminUser() && _page === 'playback') _emptyLibraryCheck();
+}
 
-  // No signed-in user: admin requires an admin account.  The first admin is
-  // created out-of-band with ``soniqboom-setadm`` — there is no in-app
-  // credential prompt (the legacy OS-credential path was removed).
-  _isOpen = false;
-  const { Toast } = await import('./utils.js');
-  Toast.error?.('Sign in as an admin to open settings.');
+// What a request names: its page (an anchor's own page when it has one) — an
+// admin page asked for by another account is Account, ``denied``.
+function _resolveTarget(page, anchor) {
+  let p = pageOf(page);
+  const id = anchorId(anchor);
+  const el = id ? document.getElementById(id) : null;
+  const ap = el ? _pageOfElement(el) : null;
+  if (ap) p = ap;
+  if (p && !_isAdminUser() && !YOU_PAGES.has(p)) return { page: 'account', anchor: null, denied: true };
+  return { page: p, anchor: id ? anchor : null, denied: false };
+}
+
+// Go to a page (and anchor) inside an open Settings.
+function _navigate({ page = null, anchor = null } = {}) {
+  _navByUser = true;
+  const asked = _resolveTarget(page, anchor);
+  if (asked.denied) Toast.info?.('Only an admin can change this.');
+  if (asked.page) _showPage(asked.page, { scroll: !asked.anchor });
+  if (asked.anchor) { _setAddress(_page, asked.anchor); _goAnchor(asked.anchor); }
 }
 
 function close() {
-  _isOpen = false;
   _flushSystemRows();              // a field still being typed in is saved, not dropped
+  // A grouped form with unsaved changes asks first (Keep editing / Discard /
+  // Save); "Keep editing" leaves Settings open.
+  if (_forms.anyDirty()) {
+    _resolveUnsaved('close').then((go) => { if (go && _isOpen) _closeNow(); },
+                                  (err) => console.warn('[settings] close', err));
+    return;
+  }
+  _closeNow();
+}
+
+function _closeNow() {
+  _isOpen = false;
+  _anchorSeq++;
+  clearTimeout(_pageLoadTimer);
   if (_adminTrapRelease) { _adminTrapRelease(); _adminTrapRelease = null; }
   _clearRevealedSecrets();         // a just-generated Subsonic password is shown once
   _hideAllDialogs();
   overlay.classList.add('hidden');
+  _clearAddress();
+  if (_searchInput && _searchInput.value) _clearSearch();
   stopScanPoller();
   clearTimeout(_lenbfPoll);
   clearTimeout(_mlPoll);
@@ -358,6 +839,20 @@ function close() {
 }
 
 document.getElementById('btn-admin-close').addEventListener('click', close);
+// The browser's Back while Settings is open closes it, as Back closes a modal:
+// through close(), so unsaved changes are asked about first.  Still open after
+// that ("Keep editing"), the address names Settings again.  Back and Forward
+// never open Settings (the address is read once, at boot).
+window.addEventListener('popstate', () => {
+  if (!_isOpen) return;
+  // (after every Back handler: library.js's sees Settings open, keeps its view
+  // and re-arms its browse entry)
+  setTimeout(() => {
+    if (!_isOpen) return;
+    close();
+    if (_isOpen) _setAddress(_page);
+  }, 0);
+});
 // Escape closes the admin overlay too — EQ and Track Info already
 // honoured Escape (trackinfo.js), but Admin (the biggest modal) didn't,
 // breaking modal-dismissal muscle memory (UX/UI #1 #6).
@@ -368,6 +863,11 @@ document.addEventListener('keydown', (e) => {
   // The old guard on ``_isOpen`` left the standalone confirm in an Escape
   // dead-zone (bug 4.3) — check the confirm first, regardless of admin state.
   if (!confirmDialog.classList.contains('hidden')) { _closeConfirmDialog(false); return; }
+  // A dialog over Settings (Change password, a user's password) closes on its
+  // own Escape; Settings stays open.
+  if (!_pwDialog.classList.contains('hidden')) return;
+  // (nor does Settings close behind the restart overlay — restart.js)
+  if (document.getElementById('restart-overlay')?.classList.contains('visible')) return;
   if (_isOpen && !overlay.classList.contains('hidden')) {
     close();
   }
@@ -379,71 +879,169 @@ overlay.addEventListener('click', (e) => {
   close();
 });
 
-// ── Tab switching ────────────────────────────────────────────────────────────
-// Wire role="tablist" / role="tab" / role="tabpanel" semantics so screen
-// readers announce "Selected, tab 2 of 5".  Mark every pane with role +
-// labelledby once at startup; the click handler keeps aria-selected synced.
-document.querySelectorAll('.admin-tab').forEach(tab => {
-  const paneEl = document.getElementById(tab.dataset.tab);
-  if (paneEl) {
-    paneEl.setAttribute('role', 'tabpanel');
-    paneEl.setAttribute('aria-labelledby', tab.id || tab.dataset.tab);
-    paneEl.tabIndex = 0;
+// The rail: a click shows the page; Up / Down / Home / End move to a page and
+// show it (one Tab stop — the selected entry).
+document.querySelectorAll('#settings-rail .admin-tab').forEach((btn) => {
+  btn.addEventListener('click', () => { _navByUser = true; _showPage(btn.dataset.page); });
+});
+document.getElementById('settings-rail')?.addEventListener('keydown', (e) => {
+  const cur = e.target instanceof Element ? e.target.closest('.admin-tab') : null;
+  if (!cur || e.altKey || e.ctrlKey || e.metaKey) return;
+  const list = _railButtons();
+  const i = list.indexOf(cur);
+  if (i < 0) return;
+  const j = railTarget(e.key, i, list.length);
+  if (j === null) return;
+  e.preventDefault();
+  _navByUser = true;
+  _showPage(list[j].dataset.page, { keys: true });
+  list[j].focus();
+});
+document.getElementById('settings-page-picker')?.addEventListener('change', (e) => {
+  _navByUser = true;
+  // (arrow keys on a closed select change it a step at a time: the data waits)
+  _showPage(e.currentTarget.value, { keys: true });
+});
+
+// ── Search ────────────────────────────────────────────────────────────────────
+// The field at the top of the rail (a combobox) lists what the words find in
+// place of the page: a listbox, its active entry followed with
+// aria-activedescendant, the count said politely.  Up / Down move, Enter (or
+// a click) opens the entry's page — its data loading as it shows —, opens
+// the folds around the control and focuses it.  Escape empties the field
+// (a second one closes Settings).  "/" goes to the field unless the focus is
+// in a field, a select or editable text.  The entries are static
+// (settings_search.js MANIFEST), so a page that has not loaded is found too;
+// not an admin, only the You pages' entries are listed.
+const _searchInput = document.getElementById('settings-search');
+const _searchPanel = document.getElementById('settings-search-panel');
+const _searchList = document.getElementById('settings-search-results');
+const _searchCount = document.getElementById('settings-search-count');
+let _searchHits = [];
+let _searchActive = -1;
+let _searchCountTimer = null;
+
+const _searchRole = () => (Auth.user && Auth.user.role) || 'readonly';
+
+function _searchOptionId(i) { return `settings-search-opt-${i}`; }
+
+function _paintSearch() {
+  if (!_searchInput || !_searchList) return;
+  const q = _searchInput.value;
+  const on = q.trim() !== '';
+  _searchHits = on ? searchSettings(q, { role: _searchRole() }) : [];
+  _searchActive = _searchHits.length ? 0 : -1;
+  _searchPanel.hidden = !on;
+  document.getElementById('settings-body')?.classList.toggle('is-searching', on);
+  _searchInput.setAttribute('aria-expanded', on && _searchHits.length ? 'true' : 'false');
+  _searchList.replaceChildren(..._searchHits.map((e, i) => {
+    const li = document.createElement('li');
+    li.id = _searchOptionId(i);
+    li.className = 'settings-search-hit';
+    li.setAttribute('role', 'option');
+    li.dataset.index = String(i);
+    const label = document.createElement('span');
+    label.className = 'settings-search-label';
+    let at = 0;
+    for (const [a, b] of matchRanges(e.label, q)) {
+      if (a > at) label.append(e.label.slice(at, a));
+      const m = document.createElement('mark');
+      m.textContent = e.label.slice(a, b);
+      label.append(m);
+      at = b;
+    }
+    if (at < e.label.length) label.append(e.label.slice(at));
+    const where = document.createElement('span');
+    where.className = 'settings-search-where';
+    where.textContent = `${PAGE_TITLES[e.page] || e.page} › ${e.section}`;
+    li.append(label, where);
+    return li;
+  }));
+  _paintSearchActive();
+  if (_searchCount) {
+    // (the live count waits for the typing to pause: one announcement, not one per key)
+    clearTimeout(_searchCountTimer);
+    const text = on ? countText(_searchHits.length) : '';
+    if (!on) _searchCount.textContent = '';
+    else _searchCountTimer = setTimeout(() => { _searchCount.textContent = text; }, 250);
+  }
+  if (on) {
+    const body = document.getElementById('settings-body');
+    if (body) body.scrollTop = 0;
+  }
+}
+
+function _paintSearchActive() {
+  const opts = _searchList ? [..._searchList.children] : [];
+  opts.forEach((li, i) => li.setAttribute('aria-selected', i === _searchActive ? 'true' : 'false'));
+  const cur = opts[_searchActive];
+  if (cur) {
+    _searchInput.setAttribute('aria-activedescendant', cur.id);
+    scrollIntoScroller(cur, { block: 'nearest' });
+  } else {
+    _searchInput.removeAttribute('aria-activedescendant');
+  }
+}
+
+// Clear the search: the page shows again.
+function _clearSearch() {
+  if (!_searchInput) return;
+  _searchInput.value = '';
+  _paintSearch();
+}
+
+// Go to a search result: its page, then its control.
+function _openSearchHit(i) {
+  const e = _searchHits[i];
+  if (!e) return;
+  _clearSearch();
+  _navByUser = true;
+  if (!_isAdminUser() && !YOU_PAGES.has(e.page)) return;
+  _showPage(e.page, { scroll: false });
+  _setAddress(_page, e.id);
+  _goAnchor(e.id, { fallback: e.within || e.id, flash: true });
+}
+
+// (typing a search is the user's own move: the empty-library check doesn't
+// take the page to Music folders under it)
+_searchInput?.addEventListener('input', () => { _navByUser = true; _paintSearch(); });
+_searchInput?.addEventListener('keydown', (e) => {
+  if (e.isComposing) return;
+  const n = _searchHits.length;
+  if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+    if (!n) return;
+    e.preventDefault();
+    _searchActive = e.key === 'ArrowDown' ? (_searchActive + 1) % n : (_searchActive - 1 + n) % n;
+    _paintSearchActive();
+  } else if (e.key === 'Enter') {
+    if (_searchActive < 0) return;
+    e.preventDefault();
+    _openSearchHit(_searchActive);
+  } else if (e.key === 'Escape') {
+    // (a field with words: Escape empties it and Settings stays open)
+    if (_searchInput.value === '') return;
+    e.preventDefault();
+    e.stopPropagation();
+    _clearSearch();
   }
 });
-
-document.querySelectorAll('.admin-tab').forEach(tab => {
-  tab.addEventListener('click', () => {
-    document.querySelectorAll('.admin-tab').forEach(t => {
-      t.classList.remove('active');
-      t.setAttribute('aria-selected', 'false');
-    });
-    document.querySelectorAll('.admin-tab-pane').forEach(p => p.classList.remove('active'));
-    tab.classList.add('active');
-    tab.setAttribute('aria-selected', 'true');
-    const pane = document.getElementById(tab.dataset.tab);
-    if (pane) pane.classList.add('active');
-    // Load tab-specific data on switch (the length-backfill poll stops off Library)
-    loadLengthBackfill().catch(() => {});
-    if (tab.dataset.tab === 'tab-collections') {
-      loadModlandStatus();
-      loadOnlineCollections();
-    } else if (tab.dataset.tab === 'tab-system') {
-      loadDiskUsage();
-      loadSettings();
-      _apiKeyRefreshers.forEach(r => r());   // "last used" moves on as apps sign in
-    } else if (tab.dataset.tab === 'tab-log') {
-      loadLogs();
-    } else if (tab.dataset.tab === 'tab-users') {
-      loadUsers();
-    } else if (tab.dataset.tab === 'tab-renderers') {
-      loadHvscStatus();
-      // Populates the SID fidelity + renderer-path fields (and the rest
-      // of the settings mirrors — cheap, idempotent).
-      loadSettings();
-    } else if (tab.dataset.tab === 'tab-metadata') {
-      loadDiscogsStatus();
-      loadIgdbStatus();
-      loadSceneStatus();
-      loadSongdbStatus();
-      loadGameTitlesStatus();
-      loadDemozooStatus();
-      loadMdHvscStatus();
-    } else if (tab.dataset.tab === 'tab-backup') {
-      loadBackupStatus();
-    }
-  });
+// (a click on a result; mousedown keeps the focus in the field until then)
+_searchList?.addEventListener('mousedown', (e) => {
+  if (e.target instanceof Element && e.target.closest('.settings-search-hit')) e.preventDefault();
 });
-
-// Hide / show admin-only tabs (currently just "Users") based on the
-// signed-in user's role.  The Users tab carries class .admin-tab-admin-only
-// and starts hidden in HTML; we flip it visible once we know the role.
-function _showAdminOnlyTabs() {
-  const isAdmin = !!Auth.isAdmin;
-  document.querySelectorAll('.admin-tab-admin-only').forEach(el => {
-    el.hidden = !isAdmin;
-  });
-}
+_searchList?.addEventListener('click', (e) => {
+  const li = e.target instanceof Element ? e.target.closest('.settings-search-hit') : null;
+  if (li) _openSearchHit(Number(li.dataset.index));
+});
+document.addEventListener('keydown', (e) => {
+  if (!_isOpen || !_searchInput || overlay.classList.contains('hidden')) return;
+  if (!confirmDialog.classList.contains('hidden') || !_pwDialog.classList.contains('hidden')) return;
+  if (!slashFocusesSearch(e, document.activeElement)) return;
+  if (_searchInput.offsetParent === null) return;
+  e.preventDefault();
+  _searchInput.focus();
+  _searchInput.select();
+});
 
 // ── API helper ────────────────────────────────────────────────────────────────
 
@@ -513,10 +1111,11 @@ async function loadDirs() {
       api('/admin/dirs'),
       api('/admin/scan/status'),
     ]);
-    const { dirs, removing = [] } = await dirsRes.json();
+    const { dirs, removing = [], suggest = null } = await dirsRes.json();
     const scanStatus = await statusRes.json().catch(() => ({}));
     const scanActive = !!(scanStatus.running || scanStatus.embedding);
     list.innerHTML = '';
+    _renderDirSuggestion(suggest);
     if (!dirs.length && !removing.length) {
       list.innerHTML = '<span style="color:var(--text2);font-size:12px">No folders added yet.</span>';
       // Still try to refresh the FTP pool section in case a recent
@@ -529,14 +1128,31 @@ async function loadDirs() {
     renderRemovals(removing, { quiet: true });   // (after the folders)
     // Refresh the FTP Connection Pools section alongside the dir list
     // so the user always sees current effective caps + detected values
-    // when they navigate to the Library tab.
+    // when they open Music folders.
     loadFtpPools().catch(() => {});
     // Same for the remote-freshness section — refreshes per-share
-    // last_check / next_check times whenever the Library tab opens.
+    // last_check / next_check times whenever Music folders opens.
     loadFreshness().catch(() => {});
   } catch {
     list.innerHTML = '<span style="color:#e55;font-size:12px">Failed to load.</span>';
   }
+}
+
+// In a container with nothing of one's own added yet, the server offers the
+// folder the music is mounted at (GET /admin/dirs → ``suggest``: "/music"):
+// one click adds it.
+function _renderDirSuggestion(suggest) {
+  const box = document.getElementById('admin-dir-suggest');
+  if (!box) return;
+  box.hidden = !suggest;
+  if (!suggest) return;
+  box.querySelector('code').textContent = suggest;
+  const btn = box.querySelector('button');
+  btn.textContent = `Add ${suggest}`;
+  btn.onclick = () => {
+    document.getElementById('admin-add-path').value = suggest;
+    _addLocalDir();
+  };
 }
 
 // ── FTP Connection Pools section ──────────────────────────────────────
@@ -557,13 +1173,10 @@ async function loadFtpPools() {
   let data;
   try {
     const res = await api('/admin/ftp-pool/status');
-    if (!res.ok) {
-      section.style.display = 'none';
-      return;
-    }
     data = await res.json();
   } catch {
-    section.style.display = 'none';
+    // (a card with unsaved changes stays in view through a failed read)
+    if (!_forms.dirtyKeys().some((k) => k.startsWith('ftp:'))) section.style.display = 'none';
     return;
   }
   // Backend now returns ``{servers: [...], detected_caps: {...}}`` —
@@ -572,14 +1185,52 @@ async function loadFtpPools() {
   // (e.g. transient roll-back) hide the section to avoid rendering
   // the wrong thing.
   const servers = (data && data.servers) || [];
+  section.dataset.none = servers.length ? '' : '1';    // (read, none: a search landing says why it's hidden)
   if (!servers.length) {
     section.style.display = 'none';
+    // (no FTP server left: its cards and their unsaved changes go too)
+    for (const key of [..._forms.forms.keys()]) if (key.startsWith('ftp:')) _forms.unregister(key);
+    list.replaceChildren();
     return;
   }
   section.style.display = '';
   _ensureAdminViz();
-  list.innerHTML = '';
-  servers.forEach(srv => list.appendChild(_renderFtpPoolCard(srv)));
+  // A card with unsaved slider changes stays as it is (_forms); the others
+  // are drawn again from the server's numbers.
+  const keep = new Map();
+  for (const card of list.querySelectorAll('.admin-ftp-pool-card')) {
+    const key = card.dataset.formKey;
+    if (key && _forms.isDirty(key)) keep.set(key, card);
+  }
+  const shown = new Set();
+  const cards = servers.map((srv) => {
+    const key = `ftp:${srv.label}`;
+    shown.add(key);
+    return keep.get(key) || _renderFtpPoolCard(srv);
+  });
+  // A card with unsaved changes whose server is listed under another label
+  // now (a share's host or port changed): its edit moves to the card of the
+  // server its shares use now (settings_forms.js movedPoolLabel), as unsaved
+  // changes over that server's numbers.
+  const moved = [];
+  const dirtyLabels = new Set([...keep.keys()].filter((k) => shown.has(k)).map((k) => k.slice(4)));
+  for (const [key, card] of keep) {
+    if (shown.has(key)) continue;
+    let ids = [];
+    try { ids = JSON.parse(card.dataset.shareIds || '[]'); } catch (_) { ids = []; }
+    const to = movedPoolLabel(ids, servers, dirtyLabels);
+    if (to === null) continue;
+    dirtyLabels.add(to);
+    moved.push([`ftp:${to}`, _forms.values(key)]);
+  }
+  for (const key of [..._forms.forms.keys()]) {
+    if (key.startsWith('ftp:') && !shown.has(key)) _forms.unregister(key);
+  }
+  list.replaceChildren(...cards);
+  for (const [key, vals] of moved) {
+    _forms.setValues(key, vals);
+    try { _forms.spec(key)?.afterRestore?.(); } catch (_) { /* the totals: drawn as they were */ }
+  }
 }
 
 
@@ -615,13 +1266,13 @@ async function loadFreshness() {
   let data;
   try {
     const res = await api('/admin/freshness/status');
-    if (!res.ok) { section.style.display = 'none'; return; }
     data = await res.json();
   } catch {
     section.style.display = 'none';
     return;
   }
   const shares = (data && data.shares) || [];
+  section.dataset.none = shares.length ? '' : '1';     // (read, none: a search landing says why it's hidden)
   if (!shares.length) {
     section.style.display = 'none';
     return;
@@ -664,7 +1315,7 @@ async function loadFreshness() {
 // GET /admin/length-backfill/status (core/partial_length.py get_status):
 // one line in Music Folders while the one-time length correction of
 // network-share MP3 / Ogg tracks runs, then its last result.  Re-polled every
-// 3 s only while a run is going, the panel is open on the Library tab and the
+// 3 s only while a run is going, Settings is open on Music folders and the
 // page is visible; textContent only (share names come from the server).
 let _lenbfPoll = null;
 let _lenbfSeq = 0;
@@ -672,8 +1323,7 @@ let _lenbfWasRunning = false;   // a failed poll mid-run tries again
 const _LENBF_POLL_MS = 3000;
 
 function _lenbfVisible() {
-  return _isOpen && !document.hidden
-    && !!document.querySelector('.admin-tab[data-tab="tab-library"][aria-selected="true"]');
+  return _isOpen && !document.hidden && _page === 'music-folders';
 }
 
 function _lenbfText(st) {
@@ -779,6 +1429,8 @@ function _renderFtpPoolCard(srv) {
   const card = document.createElement('div');
   card.className = 'admin-ftp-pool-card';
   card.dataset.label = srv.label;
+  // (the shares it lists: where an unsaved edit goes when the label changes)
+  card.dataset.shareIds = JSON.stringify((srv.shares || []).map((s) => s.share_id));
 
   const detected = srv.detected_cap;
   const isClamped = detected != null && srv.configured_total > srv.effective_max;
@@ -827,14 +1479,14 @@ function _renderFtpPoolCard(srv) {
     </div>
     <div class="pool-effective">
       Effective total: <b class="pool-total">${srv.effective_max}</b>
-      <span class="pool-total-hint" style="opacity:.7"></span>
+      <span class="pool-total-hint"></span>
     </div>
     <div class="pool-grow-row" style="margin:6px 0 8px;font-size:12px;color:var(--text2)">
       <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer">
         <input type="checkbox" class="pool-auto-grow" ${srv.auto_grow ? 'checked' : ''}>
         Auto-grow scan workers up to server cap
       </label>
-      <div style="margin-left:22px;opacity:.7;font-size:11px">
+      <div style="margin-left:22px;font-size:11px">
         Background probe tries +1 worker every 60 s while saturated; stops at the server cap.
         Saved scan slider creeps up so the gain survives restart.
       </div>
@@ -874,8 +1526,12 @@ function _renderFtpPoolCard(srv) {
 
   // Save → PUT /admin/ftp-pool with {host, port, scan, stream}.
   // The new canonical endpoint stores under conf.ftp_pools[host:port].
-  card.querySelector('.btn-pool-save').addEventListener('click', async (e) => {
-    const btn = e.currentTarget;
+  // The card is a form with unsaved changes of its own (_forms, key ftp:<label>).
+  const formKey = `ftp:${srv.label}`;
+  card.dataset.formKey = formKey;
+  const saveBtn = card.querySelector('.btn-pool-save');
+  const savePool = async () => {
+    const btn = saveBtn;
     btn.disabled = true;
     try {
       const sc = parseInt(scanInput.value, 10);
@@ -892,17 +1548,28 @@ function _renderFtpPoolCard(srv) {
       if (res.ok) {
         showMsg('admin-ftp-pool-msg',
                 `Saved: ${srv.label} scan=${sc}, stream=${st} (live pool resized).`, 'ok');
+        _forms.markClean(formKey);     // (saved: drawn again from the server below)
         loadFtpPools();
-      } else {
-        const d = await res.json().catch(() => ({}));
-        showMsg('admin-ftp-pool-msg', d.detail || 'Save failed.', 'err');
+        return true;
       }
+      const d = await res.json().catch(() => ({}));
+      showMsg('admin-ftp-pool-msg', d.detail || 'Save failed.', 'err');
+      return false;
     } catch {
       showMsg('admin-ftp-pool-msg', 'Network error.', 'err');
+      return false;
     } finally {
       btn.disabled = false;
     }
+  };
+  _forms.register(formKey, {
+    label: `FTP pool ${srv.label}`, tab: 'tab-music-folders',
+    fields: () => [scanInput, streamInput, card.querySelector('.pool-auto-grow')].filter(Boolean),
+    save: savePool,
+    barAfter: () => card.querySelector('.pool-actions'),
+    afterRestore: () => updateTotals(),
   });
+  saveBtn.addEventListener('click', () => _saveForm(formKey));
 
   // Probe / Reset still accept either share_id OR (host, port).  We
   // pass host+port since the card no longer has a single share_id.
@@ -1174,6 +1841,7 @@ async function pollScanStatus() {
 
     const hasQueue = (s.current_dirs || []).length > 0 || (s.queue_depth || 0) > 0;
     const active = s.running || s.embedding || hasQueue;
+    _setRailBadge('music-folders', 'scan', active ? 'scan running' : null);
     const now = Date.now();
     feedScan(_scanRate, active ? s : null, now);
 
@@ -1210,9 +1878,9 @@ async function pollScanStatus() {
       // the button doesn't linger on a stale section.
       const pauseBtn = document.getElementById('btn-scan-pause');
       if (pauseBtn) {
-        // (hidden while focused: focus goes to the tab, not <body>)
+        // (hidden while focused: focus goes to the rail, not <body>)
         if (!s.running && document.activeElement === pauseBtn) {
-          document.querySelector('#admin-panel [role="tab"][aria-selected="true"]')?.focus({ preventScroll: true });
+          document.querySelector('#settings-rail .admin-tab[aria-current="page"]')?.focus({ preventScroll: true });
         }
         pauseBtn.style.display = s.running ? '' : 'none';
         pauseBtn.textContent = s.paused ? 'Resume' : 'Pause';
@@ -1282,9 +1950,9 @@ async function pollScanStatus() {
       // Scan finished
       if (section) {
         // Focus inside it (Stop, Pause) would drop to <body> as it hides:
-        // hand it to the selected Settings tab first.
+        // hand it to the selected rail entry first.
         if (section.contains(document.activeElement) && section.style.display !== 'none') {
-          document.querySelector('#admin-panel [role="tab"][aria-selected="true"]')?.focus({ preventScroll: true });
+          document.querySelector('#settings-rail .admin-tab[aria-current="page"]')?.focus({ preventScroll: true });
         }
         section.style.display = 'none';
       }
@@ -1398,10 +2066,8 @@ async function pollRemovals() {
   if (!list || !list.isConnected || !list.querySelector('.admin-dir-removing')) return;
   try {
     const res = await api('/admin/dirs');
-    if (res.ok) {
-      renderRemovals((await res.json()).removing || []);
-      return;
-    }
+    renderRemovals((await res.json()).removing || []);
+    return;
   } catch { /* the next round tries again */ }
   clearTimeout(_rmPoll);
   _rmPoll = setTimeout(pollRemovals, 1500);
@@ -1410,18 +2076,19 @@ async function pollRemovals() {
 async function undoRemoval(path, btn) {
   btn.disabled = true;
   try {
-    const res = await api('/admin/dirs/undo', { method: 'POST', body: JSON.stringify({ path }) });
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok) {
-      showMsg('admin-dir-msg', data.detail || 'Could not undo.', 'err');
-      pollRemovals();
-      return;
-    }
-    showMsg('admin-dir-msg', `Restored: ${path}.`, 'ok');
-    document.dispatchEvent(new CustomEvent('soniqboom:dirs-changed'));
-    await loadDirs();
-    await loadStats();
-  } catch { showMsg('admin-dir-msg', 'Network error.', 'err'); btn.disabled = false; }
+    await api('/admin/dirs/undo', { method: 'POST', body: JSON.stringify({ path }) });
+  } catch (e) {
+    // The server's reason ("Too late to undo: it is being removed."), or
+    // "Network error." when it wasn't reached.
+    showMsg('admin-dir-msg', _apiErrText(e), 'err');
+    btn.disabled = false;
+    if (e && e.status) pollRemovals();            // (the row follows the server)
+    return;
+  }
+  showMsg('admin-dir-msg', `Restored: ${path}.`, 'ok');
+  document.dispatchEvent(new CustomEvent('soniqboom:dirs-changed'));
+  await loadDirs();
+  await loadStats();
 }
 
 /** Turn ``row`` into a removing row at once; the request runs behind it.  On
@@ -1772,7 +2439,7 @@ function _ocCard(s) {
     `<option value="${_esc(v)}">${_esc(l)}</option>`).join('');
   const site = s.site ? ` &mdash; from <a href="${_esc(s.site)}" target="_blank" rel="noopener noreferrer">${_esc(new URL(s.site).host)}</a>` : '';
   el.innerHTML = `
-    <h3>&#127760; ${_esc(s.label)}</h3>
+    <h3>${_esc(s.label)}</h3>
     <div class="admin-setting ext-source-head">
       <label for="setting-${id}">Show ${_esc(s.label)} in the library</label>
       <input id="setting-${id}" type="checkbox" aria-describedby="${id}-about ${id}-status">
@@ -1780,7 +2447,8 @@ function _ocCard(s) {
     <p class="admin-hint" id="${id}-about">${_esc(s.description)}${site}, in the folder &ldquo;${_esc(s.label)}&rdquo;. ${_esc(s.how || '')} Thanks to the collection and its maintainers.</p>
     <div class="ext-source-options" id="${id}-options">${opts}
       <div class="admin-setting">
-        <label for="setting-${id}-subsonic">Show its tunes to Subsonic apps<span class="sr-only"> (${_esc(s.label)})</span> <span class="setting-info" tabindex="0" role="img" aria-label="Info" data-tip="Off: Subsonic and DLNA apps don't see this collection. Apps that sync or cache a whole library for offline use would download all of it.">&#9432;</span></label>
+        <label for="setting-${id}-subsonic">Show its tunes to Subsonic apps<span class="sr-only"> (${_esc(s.label)})</span></label>
+        <p class="setting-desc">On, Subsonic and DLNA apps list this collection too: an app that syncs or caches a whole library for offline use would download all of it. Off, they don't see it.</p>
         <input id="setting-${id}-subsonic" type="checkbox">
       </div>
     </div>
@@ -1792,6 +2460,7 @@ function _ocCard(s) {
     </div>
     <div id="${id}-msg" class="admin-msg" style="display:none"></div>`;
   document.getElementById('online-collections-list')?.appendChild(el);
+  mountRowHelp(el);
   const post = async (body) => {
     _ocSaving[k] = true;
     try {
@@ -1929,37 +2598,149 @@ async function removeShare(shareId, path, row, byKey = false) {
   }), byKey);
 }
 
-document.getElementById('btn-admin-add-dir').addEventListener('click', async () => {
+async function _addLocalDir() {
   const addBtn = document.getElementById('btn-admin-add-dir');
   const path = document.getElementById('admin-add-path').value.trim();
-  if (!path) return;
-  // Guard against double-clicks
+  if (!path || addBtn.disabled) return;
+  // Guard against double-clicks (and Enter pressed again)
   addBtn.disabled = true;
   showMsg('admin-dir-msg', '');
   try {
     const scanZips = document.getElementById('admin-scan-zips')?.checked ?? true;
     const alias = document.getElementById('admin-add-alias')?.value?.trim() || '';
-    const res = await api('/admin/dirs', {
+    await api('/admin/dirs', {
       method: 'POST',
       body: JSON.stringify({ path, scan_zips: scanZips, alias }),
     });
-    const data = await res.json();
-    if (!res.ok) { showMsg('admin-dir-msg', data.detail || 'Error', 'err'); addBtn.disabled = false; return; }
-    document.getElementById('admin-add-path').value = '';
-    if (document.getElementById('admin-add-alias')) document.getElementById('admin-add-alias').value = '';
-    showMsg('admin-dir-msg', `Folder added: ${path}`, 'ok');
-    document.dispatchEvent(new CustomEvent('soniqboom:dirs-changed'));
+  } catch (e) {
+    // The server's reason ("Directory not found: …"), or "Network error."
+    // when it wasn't reached.
+    showMsg('admin-dir-msg', _apiErrText(e), 'err');
+    addBtn.disabled = false;
+    return;
+  }
+  document.getElementById('admin-add-path').value = '';
+  if (document.getElementById('admin-add-alias')) document.getElementById('admin-add-alias').value = '';
+  _closeDirBrowser();
+  showMsg('admin-dir-msg', `Folder added: ${path}`, 'ok');
+  document.dispatchEvent(new CustomEvent('soniqboom:dirs-changed'));
+  try {
     await loadDirs();
     await loadStats();
+  } finally {
     addBtn.disabled = false;
-    // Start progress poller — it will refresh when done
-    pollScanDone(() => {
-      document.dispatchEvent(new CustomEvent('soniqboom:dirs-changed'));
-      loadDirs();
-      loadStats();
-    });
-  } catch { showMsg('admin-dir-msg', 'Network error.', 'err'); addBtn.disabled = false; }
+  }
+  // Start progress poller — it will refresh when done
+  pollScanDone(() => {
+    document.dispatchEvent(new CustomEvent('soniqboom:dirs-changed'));
+    loadDirs();
+    loadStats();
+  });
+}
+
+document.getElementById('btn-admin-add-dir').addEventListener('click', () => _addLocalDir());
+// Enter in the path or alias field adds the folder.
+for (const id of ['admin-add-path', 'admin-add-alias']) {
+  document.getElementById(id)?.addEventListener('keydown', (e) => {
+    if (e.key !== 'Enter' || e.isComposing) return;
+    e.preventDefault();
+    _addLocalDir();
+  });
+}
+
+// ── Browse… (the server's folders, GET /admin/dirs/browse) ─────────────────
+// One folder at a time: its sub-folders (hidden ones left out), Up, and
+// "Use this folder", which puts the path in the field.  Admin-only on the
+// server too — never open before the first administrator exists.
+let _browseGen = 0;
+
+function _closeDirBrowser() {
+  const box = document.getElementById('admin-dir-browse');
+  if (!box || box.hidden) return;
+  box.hidden = true;
+  _browseGen++;
+  document.getElementById('btn-admin-browse-dir')?.setAttribute('aria-expanded', 'false');
+}
+
+async function _browseDir(path, focusFirst = false, notice = '') {
+  const box = document.getElementById('admin-dir-browse');
+  if (!box) return;
+  const gen = ++_browseGen;
+  const listEl = box.querySelector('.admin-browse-list');
+  const cur = box.querySelector('.admin-browse-path');
+  const up = box.querySelector('.admin-browse-up');
+  const use = box.querySelector('.admin-browse-use');
+  const note = box.querySelector('.admin-browse-note');
+  box.hidden = false;
+  document.getElementById('btn-admin-browse-dir')?.setAttribute('aria-expanded', 'true');
+  listEl.setAttribute('aria-busy', 'true');
+  let data;
+  try {
+    const res = await api(`/admin/dirs/browse?path=${encodeURIComponent(path || '')}`);
+    data = await res.json();
+  } catch (e) {
+    if (gen !== _browseGen) return;
+    listEl.removeAttribute('aria-busy');
+    if (path && e && e.status && e.status !== 403 && !notice) {
+      // (a typed path that isn't a folder: start from the server's default,
+      // saying why)
+      _browseDir('', focusFirst, _apiErrText(e));
+      return;
+    }
+    note.hidden = false;
+    note.textContent = _apiErrText(e);
+    if (!box.dataset.path) {                        // (nothing shown yet: nothing to use)
+      use.disabled = true;
+      up.disabled = true;
+    }
+    return;
+  }
+  if (gen !== _browseGen) return;
+  listEl.removeAttribute('aria-busy');
+  box.dataset.path = data.path;
+  cur.textContent = data.path;
+  up.disabled = !data.parent;
+  up.onclick = () => data.parent && _browseDir(data.parent, true);
+  use.disabled = false;
+  use.onclick = () => {
+    const input = document.getElementById('admin-add-path');
+    input.value = data.path;
+    _closeDirBrowser();
+    input.focus();
+  };
+  const odd = data.unreadable || 0;
+  const lines = [notice,
+    data.truncated ? `Showing the first ${data.dirs.length} folders.`
+      : (data.dirs.length || odd ? '' : 'No folders in here.'),
+    odd ? (odd === 1 ? '1 folder is left out: its name isn\u2019t valid UTF-8.'
+      : `${odd} folders are left out: their names aren\u2019t valid UTF-8.`) : '',
+  ].filter(Boolean);
+  note.hidden = !lines.length;
+  note.textContent = lines.join(' ');
+  listEl.innerHTML = '';
+  for (const d of data.dirs) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'admin-browse-item';
+    b.textContent = `${d.link ? '↪ ' : '📁 '}${d.name}`;
+    b.title = d.path;
+    b.addEventListener('click', () => _browseDir(d.path, true));
+    listEl.appendChild(b);
+  }
+  if (focusFirst) (listEl.querySelector('button') || use).focus();
+}
+
+document.getElementById('btn-admin-browse-dir')?.addEventListener('click', () => {
+  const box = document.getElementById('admin-dir-browse');
+  if (box && !box.hidden) { _closeDirBrowser(); return; }
+  const typed = document.getElementById('admin-add-path').value.trim();
+  _browseDir(typed.startsWith('/') || typed.startsWith('~') ? typed : '', true);
 });
+document.querySelector('#admin-dir-browse .admin-browse-close')
+  ?.addEventListener('click', () => {
+    _closeDirBrowser();
+    document.getElementById('btn-admin-browse-dir')?.focus();
+  });
 
 // Busy, but still focused: ``disabled`` on the focused button would drop
 // keyboard focus to <body>.  aria-disabled (app.css: no pointer events) plus
@@ -2051,7 +2832,7 @@ document.getElementById('btn-admin-reindex').addEventListener('click', async () 
   const ok = await styledConfirm(
     `Re-read ${what}? This can take a long time on network shares. `
     + 'The library stays usable while it runs.',
-    { title: 'Rebuild Index', okLabel: 'Rebuild', dangerColor: false });
+    { title: 'Rebuild index', okLabel: 'Rebuild', dangerColor: false });
   if (!ok) return;
   btn.textContent = 'Rebuilding...';
   btn.disabled = true;
@@ -2072,10 +2853,7 @@ document.getElementById('btn-admin-reindex').addEventListener('click', async () 
       // Scroll the Scan Progress section into view so the user can
       // actually see the file count / current-file feedback while the
       // multi-share scan runs in parallel.
-      const scanSection = document.getElementById('admin-scan-section');
-      if (scanSection) {
-        scanSection.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-      }
+      scrollIntoScroller(document.getElementById('admin-scan-section'), { smooth: true });
       pollScanDone((finalStatus) => {
         _reindexActive = false;
         btn.textContent = '\u21B5 Rebuild Index';
@@ -2214,7 +2992,7 @@ let _syncRepairStatus = null;   // set by setupRepairControls; open() calls it f
 
   function renderProgress(p) {
     if (!p) return;
-    // A game-name run (Metadata tab) shares the task: it only holds this
+    // A game-name run (Metadata) shares the task: it only holds this
     // section's Repair back while it runs — its progress is shown there.
     if (p.kind === 'game-names') {
       gameNamesRunning = !!p.running;
@@ -2224,7 +3002,7 @@ let _syncRepairStatus = null;   // set by setupRepairControls; open() calls it f
       // The waiting note never covers a Scan result shown meanwhile.
       const ours = statusEl.dataset.gameNames === '1';
       if (p.running && (ours || statusEl.style.display === 'none')) {
-        showStatus('Game names are being read (Metadata tab) \u2014 Repair can start when that has finished.', 'info');
+        showStatus('Game names are being read (Settings › Metadata) \u2014 Repair can start when that has finished.', 'info');
         statusEl.dataset.gameNames = '1';
       } else if (!p.running && ours) {
         statusEl.style.display = 'none';
@@ -2305,11 +3083,12 @@ let _syncRepairStatus = null;   // set by setupRepairControls; open() calls it f
   });
 
   btnStart.addEventListener('click', async () => {
-    if (!confirm(
+    if (!(await styledConfirm(
       `Re-extract metadata for ${lastScanCount} track(s)?\n\n`
       + 'Local files extract instantly. Remote (FTP/SMB) files re-download '
-      + 'on the scan lane — this can take a while if many are on a slow share.'
-    )) return;
+      + 'on the scan lane — this can take a while if many are on a slow share.',
+      { title: 'Repair garbled metadata', okLabel: 'Re-extract', dangerColor: false, cancelFirst: true },
+    ))) return;
     btnStart.disabled = true;
     showStatus('Starting…', 'info');
     try {
@@ -2348,7 +3127,7 @@ let _syncRepairStatus = null;   // set by setupRepairControls; open() calls it f
   // started in another tab / by another admin, so the controls correctly
   // disable themselves and show progress.  Cheap (one GET; the endpoint is
   // in-memory).  Admins only: the endpoint is admin-only, and a listener's
-  // 401 would put the sign-in screen over their Preferences.
+  // 401 would put the sign-in screen over their Settings.
   _syncRepairStatus = fetchStatus;
 })();
 
@@ -2407,7 +3186,7 @@ document.getElementById('admin-import-file').addEventListener('change', async (e
   if (!file) return;
   const ok = await styledConfirm(
     `Import "${file.name}"? This will overwrite existing data.`,
-    { title: 'Import Backup', okLabel: 'Import' }
+    { title: 'Import backup', okLabel: 'Import' }
   );
   if (!ok) return;
 
@@ -2462,10 +3241,7 @@ async function _paintSkipShortCoverage(refetch = true) {
     b.type = 'button';
     b.className = 'link-btn';
     b.textContent = 'set the HVSC folder under Renderers';
-    b.addEventListener('click', () => {
-      document.querySelector('.admin-tab[data-tab="tab-renderers"]')?.click();
-      setTimeout(() => document.getElementById('hvsc-section')?.scrollIntoView({ block: 'start', behavior: 'smooth' }), 60);
-    });
+    b.addEventListener('click', () => _navigate({ page: 'renderers', anchor: 'setting-hvsc-path' }));
     el.append(b, '.');
     return;
   }
@@ -2479,11 +3255,7 @@ document.getElementById('setting-skip-short-tunes')?.addEventListener('change', 
 // ── Renderer Status ──────────────────────────────────────────────────────────
 
 async function loadRendererStatus() {
-  // The conversion-cache panel lives in the same admin tab as renderer
-  // status, so every load of this section refreshes both — covers the
-  // "user opened admin and the Renderers tab is already active" case
-  // that MutationObserver-on-aria-selected misses (no transition fires).
-  try { loadConvCacheStats(); } catch (_) { /* defined later */ }
+  // (the Modland index line shares the renderer list's probe)
   try { loadSceneStatus(); } catch (_) { /* defined later */ }
   const names = ['ffmpeg', 'sidplayfp', 'fluidsynth', 'openmpt123',
                  'uade123', 'hvl2wav', 'gme', 'adplay',
@@ -2557,6 +3329,7 @@ async function loadRendererStatus() {
         iconEl.title = (info && info.path) || 'Not found';
       }
     });
+    _paintRendererSummary(data, names);
     // ffmpeg-specific banner: show a refetch CTA when the running binary
     // is incomplete (missing encoders / demuxers).  This addresses the
     // user-reported "Amperfy DSF \u2192 silence" pattern: Homebrew ffmpeg
@@ -2577,12 +3350,54 @@ async function loadRendererStatus() {
       }
     });
     console.warn('loadRendererStatus failed:', err);
+    const sum = document.getElementById('renderer-summary');
+    if (sum) sum.textContent = 'Couldn’t check the engines. Check again.';
   }
+}
+
+// Renderers' status line ("24 engines: 21 ready, 1 needs attention, 2 not
+// installed"), the list of those that need attention, and the rail's "needs
+// attention" badge — lit only for what the admin should act on (an optional
+// engine that is not installed is not one: settings_status.js).
+function _paintRendererSummary(data, names = RENDERER_NAMES) {
+  _rendererBadgeAt = Date.now();
+  const problems = rendererProblems(data, names);
+  const missing = rendererMissing(data, names);
+  _setRailBadge('renderers', 'attention', problems.length ? 'needs attention' : null);
+  const sum = document.getElementById('renderer-summary');
+  if (sum) {
+    sum.textContent = rendererSummary(names.length, problems.length, missing.length);
+    sum.classList.toggle('is-warn', problems.length > 0);
+  }
+  const list = document.getElementById('renderer-problems');
+  if (list) {
+    list.replaceChildren(...problems.map(([n, why]) => {
+      const li = document.createElement('li');
+      const name = document.createElement('strong');
+      name.textContent = document.querySelector(`#renderer-${n} .renderer-name`)?.textContent || n;
+      li.append(name, ` \u2014 ${why}`);
+      return li;
+    }));
+    list.hidden = problems.length === 0;
+  }
+}
+
+// The badge without visiting Renderers: read at an admin's open of Settings
+// (each check runs every engine's --version), at most once in 5 minutes; the
+// page's own check repaints it and counts as one.
+let _rendererBadgeAt = 0;
+async function _checkRendererBadge() {
+  if (!_isAdminUser() || Date.now() - _rendererBadgeAt < 300000) return;
+  _rendererBadgeAt = Date.now();
+  try {
+    const data = await (await api('/admin/renderers')).json();
+    if (_page !== 'renderers') _paintRendererSummary(data);
+  } catch { /* the page's own check says why */ }
 }
 
 // Wire the refresh button so the `!` tooltip's "click refresh" advice is
 // actually actionable.  Defensive guard \u2014 the element only exists once
-// the admin panel template renders.
+// the Settings template renders.
 document.getElementById('btn-renderer-refresh')?.addEventListener(
   'click', () => loadRendererStatus(),
 );
@@ -2653,13 +3468,14 @@ async function _fetchFfmpeg(btn, banner) {
   // subsequent transcodes pick up the new binary without restart.
   // Confirm because a refetch is a ~60 MB download and overwrites the
   // currently-installed binary.
-  const ok = window.confirm(
+  const ok = await styledConfirm(
     'Download the bundled ffmpeg (~60 MB)?\n\n' +
     'This installs a static build with full DSD demuxer support ' +
     '(dsf / dff / wsd) plus libmp3lame, libvorbis, and libopus encoders ' +
     'into the SoniqBoom data directory.\n\n' +
     'Existing transcoded plays will continue; new requests will use the ' +
-    'new binary immediately.'
+    'new binary immediately.',
+    { title: 'Download ffmpeg', okLabel: 'Download', dangerColor: false, cancelFirst: true },
   );
   if (!ok) return;
   btn.disabled = true;
@@ -2758,35 +3574,58 @@ document.getElementById('btn-cache-refresh')?.addEventListener(
   'click', loadConvCacheStats,
 );
 
-// Generic inline cross-tab links: any element with [data-tab-target="..."]
-// switches the admin panel to the referenced tab; with [data-scroll-target="id"]
-// it also scrolls that element into view and focuses it (the HVSC folder
-// field sits far down the Renderers tab — a bare tab switch left it unseen).
+// Links between Settings' pages: [data-page-target="<page>"] (or an old
+// [data-tab-target="tab-…"], mapped by settings_link.js OLD_TABS) shows that
+// page; with [data-scroll-target="<id>"] it also scrolls that element into
+// view in the page and focuses it — the element's own page wins.  Only the
+// body scrolls: the header and its close button stay put.
 document.addEventListener('click', (e) => {
-  const el = (e.target instanceof HTMLElement) && e.target.closest('[data-tab-target]');
-  if (!el) return;
+  const el = (e.target instanceof HTMLElement) && e.target.closest('[data-page-target], [data-tab-target]');
+  if (!el || !_isOpen) return;
   e.preventDefault();
-  const target = el.getAttribute('data-tab-target');
-  const tab = document.querySelector(`.admin-tab[data-tab="${target}"]`);
-  if (tab instanceof HTMLElement) tab.click();
-  const dest = document.getElementById(el.getAttribute('data-scroll-target') || '');
-  if (dest) {
-    requestAnimationFrame(() => {
-      dest.scrollIntoView({ block: 'center', behavior: 'smooth' });
-      try { dest.focus({ preventScroll: true }); } catch (_) {}
-    });
-  }
+  _navigate({
+    page: el.getAttribute('data-page-target') || el.getAttribute('data-tab-target'),
+    anchor: el.getAttribute('data-scroll-target') || null,
+  });
 });
 
-document.getElementById('btn-conv-cache-apply')?.addEventListener(
-  'click', async () => {
+// Lowering a cache's size deletes its oldest files at once: asked first,
+// naming how much goes (``usedBytes`` null: not known).  Raising never asks.
+const _MiB = 1024 * 1024;
+async function _confirmCacheLower(name, curBytes, newMb, usedBytes, again) {
+  const newBytes = newMb * _MiB;
+  const low = cacheLowering(curBytes, newBytes, usedBytes);
+  if (!low) return true;
+  const freed = low.freed;
+  const what = freed == null
+    ? 'Files over the new size are deleted at once.'
+    : freed > 0
+      ? `It holds ${_fmtBytes(usedBytes)} now, so about ${_fmtBytes(freed)} of its oldest files are deleted at once. ${again}`
+      : `It holds ${_fmtBytes(usedBytes)} now, so nothing is deleted yet.`;
+  return styledConfirm(`Lower the ${name} from ${_fmtBytes(curBytes)} to ${_fmtBytes(newBytes)}?\n\n${what}`, {
+    title: `Lower the ${name}`,
+    okLabel: freed > 0 ? `Lower and free ${_fmtBytes(freed)}` : 'Lower',
+    dangerColor: freed !== 0,
+  });
+}
+
+async function _applyConvCacheSize() {
     const input = document.getElementById('setting-conv-cache-mb');
-    if (!input) return;
+    if (!input) return false;
     const raw = parseInt(input.value, 10);
     if (!Number.isFinite(raw) || raw < 256 || raw > 102400) {
       Toast.error('Cache size must be between 256 MB and 100 GB.');
-      return;
+      return false;
     }
+    let used = null, cur = null;
+    try {
+      const st = await (await api('/admin/cache/conversion')).json();
+      if (typeof st.total_bytes === 'number') used = st.total_bytes;
+      if (typeof st.max_bytes === 'number') cur = st.max_bytes;
+    } catch { /* not known: asked without the amount */ }
+    if (cur == null) cur = (Number(_forms.baseline('convcache')?.[0]) || 0) * _MiB;
+    if (!(await _confirmCacheLower('conversion cache', cur, raw, used,
+      'They are rendered again when they next play.'))) return false;
     try {
       const res = await api('/admin/settings', {
         method: 'PUT',
@@ -2794,15 +3633,49 @@ document.getElementById('btn-conv-cache-apply')?.addEventListener(
         body: JSON.stringify({ conversion_cache_max_mb: raw }),
       });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      Toast.info(`Cache budget set to ${raw} MB.  Eviction runs immediately if you lowered it.`);
+      Toast.info(`Conversion cache size set to ${raw} MB.`);
       // Re-fetch stats so the fill bar reflects the new max and any
       // post-shrink byte count.
       loadConvCacheStats();
+      return true;
     } catch (e) {
       Toast.error(`Couldn't update cache size: ${e.message || e}`);
+      return false;
     }
-  },
-);
+}
+
+// Storage & backup › Remote cache: Apply, as the conversion cache's.
+async function _applyRemoteCacheSize() {
+  const input = document.getElementById('setting-remote-cache-mb');
+  if (!input) return false;
+  const raw = parseInt(input.value, 10);
+  if (!Number.isFinite(raw) || raw < 100 || raw > 50000) {
+    Toast.error('Remote cache size must be between 100 MB and 50000 MB.');
+    return false;
+  }
+  let used = null, cur = null;
+  try {
+    const d = await (await api('/admin/disk-usage')).json();
+    if (typeof d.remote_cache === 'number' && d.remote_cache >= 0) used = d.remote_cache;
+    if (typeof d.remote_cache_max_mb === 'number') cur = d.remote_cache_max_mb * _MiB;
+  } catch { /* not known: asked without the amount */ }
+  if (cur == null) cur = (Number(_forms.baseline('remotecache')?.[0]) || 0) * _MiB;
+  if (!(await _confirmCacheLower('remote cache', cur, raw, used,
+    'They are downloaded again when they next play.'))) return false;
+  try {
+    await _putSettings({ remote_cache_max_mb: raw });
+    Toast.info(`Remote cache size set to ${raw} MB.`);
+    loadDiskUsage();
+    return true;
+  } catch (e) {
+    Toast.error(`Couldn't update the remote cache size: ${e.message || e}`);
+    return false;
+  }
+}
+document.getElementById('btn-remote-cache-apply')?.addEventListener('click', () => _saveForm('remotecache'));
+document.getElementById('btn-watchtower-save')?.addEventListener('click', () => _saveForm('watchtower'));
+import('./update_notice.js').then((m) => m.setWatchtowerFill((fn) => _forms.fill('watchtower', fn))).catch(() => {});
+document.getElementById('btn-conv-cache-apply')?.addEventListener('click', () => _saveForm('convcache'));
 
 document.getElementById('btn-cache-clear-transcoded')?.addEventListener(
   'click', async () => {
@@ -2837,7 +3710,7 @@ document.getElementById('btn-cache-clear-all')?.addEventListener(
 );
 
 // ── Live SSE feed for the cache fill panel ──────────────────────────────
-// Keep a single EventSource alive while the Renderers tab is visible and
+// Keep a single EventSource alive while Storage & backup is shown and
 // the admin overlay is open.  Watching the bar fill in real time as a
 // playlist warms the cache is the kind of "I see the system working"
 // feedback that turns a passive status display into a live system.
@@ -2914,30 +3787,9 @@ function _stopCacheStream() {
 // (or a regression test) can poke it.
 window.loadConvCacheStats = loadConvCacheStats;
 
-// Refresh on tab activation too — fires when the user clicks the
-// Renderers tab while the admin overlay is already open.  Re-probes
-// both the cache panel and the renderer-status grid so installing a
-// renderer (sidplayfp, fluidsynth) and clicking the tab actually
-// reflects the new state without closing the panel.  Also opens the
-// live SSE stream so the fill bar animates as the cache changes.
-document.querySelectorAll('.admin-tab[data-tab="tab-renderers"]').forEach(t => {
-  t.addEventListener('click', () => {
-    setTimeout(loadConvCacheStats, 0);
-    setTimeout(loadRendererStatus, 0);
-    _startCacheStream();
-  });
-});
-
-// Close the stream when leaving the Renderers tab — every other tab
-// click switches us away.  Polling for the active tab on each click is
-// cheaper than wiring a MutationObserver here.
-document.querySelectorAll('.admin-tab:not([data-tab="tab-renderers"])').forEach(t => {
-  t.addEventListener('click', _stopCacheStream);
-});
-
-// Close the stream when the admin overlay closes — otherwise it pins
-// an open server-side connection indefinitely.
-document.getElementById('btn-admin-close')?.addEventListener('click', _stopCacheStream);
+// The live SSE feed of the conversion cache runs while Settings › Storage &
+// backup is shown: _PAGE_LOAD.storage opens it, _showPage (another page) and
+// _closeNow (every way out of Settings) close it.
 
 // ── Soundfont Management ─────────────────────────────────────────────────────
 
@@ -3136,7 +3988,7 @@ async function deleteSoundfont(name, isActive = false) {
   const prompt = isActive
     ? `Delete the active soundfont "${name}"?\n\nMIDI playback will be unavailable until another soundfont is selected.`
     : `Delete soundfont "${name}"?`;
-  const ok = await styledConfirm(prompt, { title: 'Delete Soundfont', okLabel: 'Delete' });
+  const ok = await styledConfirm(prompt, { title: 'Delete soundfont', okLabel: 'Delete' });
   if (!ok) return;
   showMsg('admin-sf-msg', '');
   try {
@@ -3169,7 +4021,7 @@ async function uploadSoundfont(file) {
       if (soundfonts.some(s => (s.name || '').toLowerCase() === uploadName)) {
         const ok = await styledConfirm(
           `A soundfont named "${file.name}" already exists.  Replace it?`,
-          { title: 'Replace Soundfont', okLabel: 'Replace' },
+          { title: 'Replace soundfont', okLabel: 'Replace' },
         );
         if (!ok) return;
       }
@@ -3276,7 +4128,8 @@ document.getElementById('btn-alias-save').addEventListener('click', (e) => {
 });
 aliasInput.addEventListener('keydown', (e) => {
   if (e.key === 'Enter') saveAlias();
-  if (e.key === 'Escape') closeAliasDialog();
+  // (stopped here: the document's Escape would close Settings as well)
+  if (e.key === 'Escape') { e.stopPropagation(); closeAliasDialog(); }
 });
 
 async function saveAlias() {
@@ -3347,7 +4200,7 @@ async function loadDiskUsage() {
 document.getElementById('btn-clear-art-cache')?.addEventListener('click', async () => {
   const ok = await styledConfirm(
     'Clear all cached artwork? Thumbnails will be regenerated on demand.',
-    { title: 'Clear Art Cache', okLabel: 'Clear' }
+    { title: 'Clear art cache', okLabel: 'Clear' }
   );
   if (!ok) return;
   showMsg('admin-cache-msg', 'Clearing art cache...', 'info');
@@ -3374,7 +4227,7 @@ document.getElementById('btn-clear-art-cache')?.addEventListener('click', async 
 document.getElementById('btn-clear-waveforms')?.addEventListener('click', async () => {
   const ok = await styledConfirm(
     'Clear all waveform data? Waveforms will be regenerated on next scan.',
-    { title: 'Clear Waveforms', okLabel: 'Clear' }
+    { title: 'Clear waveforms', okLabel: 'Clear' }
   );
   if (!ok) return;
   showMsg('admin-cache-msg', 'Clearing waveforms...', 'info');
@@ -3396,7 +4249,7 @@ document.getElementById('btn-clear-agg-cache')?.addEventListener('click', async 
 document.getElementById('btn-clear-remote-cache')?.addEventListener('click', async () => {
   const ok = await styledConfirm(
     'Clear all cached remote audio files? Playback of remote tracks will require re-downloading.',
-    { title: 'Clear Remote Cache', okLabel: 'Clear' }
+    { title: 'Clear remote cache', okLabel: 'Clear' }
   );
   if (!ok) return;
   showMsg('admin-cache-msg', 'Clearing remote cache...', 'info');
@@ -3436,7 +4289,7 @@ document.getElementById('btn-clear-lyrics-cache')?.addEventListener('click', asy
   } catch { showMsg('admin-cache-msg', 'Error clearing lyrics cache.', 'err'); }
 });
 
-// "Save fetched lyrics to files" lives on the Metadata tab and saves on toggle
+// "Save fetched lyrics to files" lives on the Metadata page and saves on toggle
 // (no separate Save button there), so persist immediately on change.
 document.getElementById('setting-lyrics-writeback')?.addEventListener('change', async (e) => {
   try {
@@ -3452,7 +4305,7 @@ document.getElementById('setting-lyrics-writeback')?.addEventListener('change', 
   }
 });
 
-// ── Discogs token (Metadata tab) ─────────────────────────────────────────────
+// ── Discogs token (Metadata) ─────────────────────────────────────────────
 // The server never sends the token back: the status line says whether one is
 // saved (and its last four characters).  Test checks the typed token, else
 // the saved one, with Discogs.
@@ -3510,19 +4363,27 @@ async function loadDiscogsStatus() {
   }
 }
 
-document.getElementById('btn-discogs-save')?.addEventListener('click', (ev) => _discogsRun(ev.currentTarget, async () => {
-  const input = document.getElementById('setting-discogs-token');
-  const token = (input?.value || '').trim();
-  if (!token) { showMsg('md-discogs-msg', 'Paste a token first.', 'err'); return; }
-  try {
-    const res = await api('/admin/discogs', { method: 'PUT', body: JSON.stringify({ token }) });
-    _showDiscogsState(await res.json());
-    if (input) input.value = '';
-    showMsg('md-discogs-msg', 'Saved — Discogs is asked first for the covers of songs not found yet.', 'ok');
-  } catch (e) {
-    showMsg('md-discogs-msg', _apiErrText(e, 'Could not save the token.'), 'err');
-  }
-}));
+// Save the typed Discogs token: true when the server took it (the field
+// empties; the status line shows its last four characters).
+async function _saveDiscogs() {
+  let ok = false;
+  await _discogsRun(document.getElementById('btn-discogs-save'), async () => {
+    const input = document.getElementById('setting-discogs-token');
+    const token = (input?.value || '').trim();
+    if (!token) { showMsg('md-discogs-msg', 'Paste a token first.', 'err'); return; }
+    try {
+      const res = await api('/admin/discogs', { method: 'PUT', body: JSON.stringify({ token }) });
+      _showDiscogsState(await res.json());
+      if (input) input.value = '';
+      showMsg('md-discogs-msg', 'Saved — Discogs is asked first for the covers of songs not found yet.', 'ok');
+      ok = true;
+    } catch (e) {
+      showMsg('md-discogs-msg', _apiErrText(e, 'Could not save the token.'), 'err');
+    }
+  });
+  return ok;
+}
+document.getElementById('btn-discogs-save')?.addEventListener('click', () => _saveForm('discogs'));
 
 document.getElementById('btn-discogs-remove')?.addEventListener('click', (ev) => _discogsRun(ev.currentTarget, async () => {
   try {
@@ -3554,7 +4415,7 @@ document.getElementById('btn-discogs-test')?.addEventListener('click', (ev) => _
   }
 }));
 
-// ── IGDB credentials (Metadata tab) ──────────────────────────────────────────
+// ── IGDB credentials (Metadata) ──────────────────────────────────────────
 // A Twitch application's client id and secret; the server sends the id back,
 // never the secret.  Test asks Twitch for a token with the typed pair, else
 // the saved one.
@@ -3594,19 +4455,26 @@ function _igdbTyped() {
   };
 }
 
-document.getElementById('btn-igdb-save')?.addEventListener('click', (ev) => _discogsRun(ev.currentTarget, async () => {
-  const typed = _igdbTyped();
-  if (!typed.client_id || !typed.client_secret) { showMsg('md-igdb-msg', 'Paste the client id and a client secret first.', 'err'); return; }
-  try {
-    const res = await api('/admin/igdb', { method: 'PUT', body: JSON.stringify(typed) });
-    _showIgdbState(await res.json());
-    const sec = document.getElementById('setting-igdb-client-secret');
-    if (sec) sec.value = '';
-    showMsg('md-igdb-msg', 'Saved — game covers are looked up from the next play or Track Info.', 'ok');
-  } catch (e) {
-    showMsg('md-igdb-msg', _apiErrText(e, 'Could not save the credentials.'), 'err');
-  }
-}));
+// Save the typed IGDB client id and secret: true when the server took them.
+async function _saveIgdb() {
+  let ok = false;
+  await _discogsRun(document.getElementById('btn-igdb-save'), async () => {
+    const typed = _igdbTyped();
+    if (!typed.client_id || !typed.client_secret) { showMsg('md-igdb-msg', 'Paste the client id and a client secret first.', 'err'); return; }
+    try {
+      const res = await api('/admin/igdb', { method: 'PUT', body: JSON.stringify(typed) });
+      _showIgdbState(await res.json());
+      const sec = document.getElementById('setting-igdb-client-secret');
+      if (sec) sec.value = '';
+      showMsg('md-igdb-msg', 'Saved — game covers are looked up from the next play or Track Info.', 'ok');
+      ok = true;
+    } catch (e) {
+      showMsg('md-igdb-msg', _apiErrText(e, 'Could not save the credentials.'), 'err');
+    }
+  });
+  return ok;
+}
+document.getElementById('btn-igdb-save')?.addEventListener('click', () => _saveForm('igdb'));
 
 document.getElementById('btn-igdb-remove')?.addEventListener('click', (ev) => _discogsRun(ev.currentTarget, async () => {
   try {
@@ -3696,7 +4564,7 @@ function _bindServerToggle(id, key, msgId, { describe, pending, done } = {}) {
   });
 }
 const _fmtCount = v => Number(v || 0).toLocaleString();
-// Metadata tab — the retro-album options.  The server acts on a change at once:
+// Metadata — the retro-album options.  The server acts on a change at once:
 // ON fills empty albums now, OFF removes only the albums that option added
 // (never a tag or a hand edit).
 _bindServerToggle('setting-retro-album-folder', 'retro_album_from_folder', 'md-retro-album-msg', {
@@ -3736,7 +4604,7 @@ _bindServerToggle('setting-genre-names', 'genre_names_in_genres', 'md-genre-name
     ? `${on ? 'On' : 'Off'} \u2014 genres of ${_fmtCount(r.genre_tracks_updated)} retro track(s) updated.`
     : (on ? 'On.' : 'Off.'),
 });
-// Renderers tab — Playback preparation.
+// Renderers — Playback preparation.
 _bindServerToggle('setting-render-prewarm', 'render_prewarm', 'admin-playprep-msg', {
   describe: on => on
     ? 'On \u2014 the next retro or Amiga track is prepared while the current one plays.'
@@ -3747,14 +4615,14 @@ _bindServerToggle('setting-uade-vu-meters', 'uade_vu_meters', 'admin-playprep-ms
     ? 'On \u2014 new Amiga tracks get per-voice meters shortly after they start.'
     : 'Off \u2014 new Amiga tracks show the spectrum meter.',
 });
-// System tab — Subsonic card.
+// Services — Subsonic options.
 _bindServerToggle('setting-subsonic-folder-albums', 'subsonic_folder_albums', 'subsonic-folder-albums-msg', {
   describe: on => on
     ? 'On \u2014 Subsonic apps list album-less tracks as albums named after their folder.'
     : 'Off \u2014 album-less tracks are reached by browsing folders in Subsonic apps.',
 });
 
-// Metadata tab — re-read the game name from SPC / NSF / GBS / VGM headers into
+// Metadata — re-read the game name from SPC / NSF / GBS / VGM headers into
 // the album, and the GAME tag of other music files into the game
 // (POST /admin/metadata/backfill-game-albums).  It runs on the shared repair
 // task (progress ``kind: "game-names"``): progress arrives as
@@ -3892,7 +4760,33 @@ const _SERVICE_HINTS = {
 };
 
 
-let _servicesDirty = false;
+// The confirm before a service that lets people without an account in is
+// turned on.
+const _SERVICE_EXPOSURE = {
+  sharing: {
+    title: 'Turn on public share links?',
+    text: 'Public share links play the tracks they name to anyone who has the '
+      + 'link — no account needed — until the link expires or is revoked.',
+  },
+  channels: {
+    title: 'Turn on channels?',
+    text: 'A channel plays its playlist to anyone who has its URL — no account '
+      + 'needed — until the URL is revoked. Each playing channel runs an '
+      + 'encoder on this server.',
+  },
+  dlna_server: {
+    title: 'Turn on the DLNA Media Server?',
+    text: 'The DLNA Media Server exposes your entire library to anyone on this '
+      + 'Wi-Fi / LAN — there is no per-device authentication in the DLNA protocol.',
+  },
+};
+
+// Restart pending: a restart-bound service whose saved switch differs from
+// how it runs now (GET /admin/services ``running`` — its state when the server
+// started).  Kept per service from the last list and every switch since, so
+// the banner shows exactly while something is pending, again after Settings
+// is reopened, and goes when a switch is set back.
+let _svcState = new Map();      // name → { label, enabled, running, live }
 
 async function loadServices() {
   const root = document.getElementById('services-list');
@@ -3954,15 +4848,36 @@ document.getElementById(_CAST_CAP_ID)?.addEventListener('change', async (e) => {
   }
 });
 
+// A row's "restart pending" badge, and the banner over the list: both say
+// what the saved switches would change at a restart, and nothing else.
+function _svcPending(s) {
+  return !!s && !s.live && typeof s.running === 'boolean' && s.enabled !== s.running;
+}
+function _paintServicePending(row, s) {
+  const status = row.querySelector('.service-status');
+  let pending = row.querySelector('.service-pending');
+  // (Retro: the state lamp is green only for a service that runs as switched)
+  row.classList.toggle('is-pending', _svcPending(s));
+  if (_svcPending(s) && !pending) {
+    pending = document.createElement('span');
+    pending.className = 'service-pending';
+    pending.textContent = 'restart pending';
+    status?.insertAdjacentElement('afterend', pending);
+  } else if (!_svcPending(s) && pending) {
+    pending.remove();
+  }
+}
+
 function _renderServices(root, services) {
   root.innerHTML = '';
+  _svcState = new Map();
   for (const s of services) {
+    // (a server without ``running`` — older — shows nothing pending until a
+    // switch here changes: the state listed counts as the running one)
+    if (typeof s.running !== 'boolean') s.running = s.enabled;
+    _svcState.set(s.name, s);
     const row = document.createElement('div');
     row.className = 'service-row' + (s.enabled ? '' : ' is-disabled');
-    // Snapshot the at-load state so we can distinguish "row has pending
-    // change" (UX-2 P0: don't bake "restart required" into the status
-    // pill — only show it when the row actually differs from load).
-    row.dataset.enabledAtLoad = s.enabled ? '1' : '0';
 
     // Stable per-row id so the <input> has an explicit <label for=...>
     // association — UX-2 P0 a11y fix.  ``role="switch"`` + aria-checked
@@ -4021,40 +4936,16 @@ function _renderServices(root, services) {
       // ON exposes the library to anyone on the LAN.  Match Synology /
       // QNAP DLNA toggles.  Skip the confirm if the user already opted
       // in via the cli on a previous session.
-      if (s.name === 'sharing' && wantOn && !s.enabled) {
-        const ok = window.confirm(
-          'Public share links play the tracks they name to anyone who has the ' +
-          'link — no account needed — until the link expires or is revoked.\n\nTurn sharing on?'
-        );
-        if (!ok) {
-          cb.checked = false;
-          cb.disabled = false;
-          return;
-        }
-      }
-      if (s.name === 'channels' && wantOn && !s.enabled) {
-        const ok = window.confirm(
-          'A channel plays its playlist to anyone who has its URL — no account ' +
-          'needed — until the URL is revoked. Each playing channel runs an ' +
-          'encoder on this server.\n\nTurn channels on?'
-        );
-        if (!ok) {
-          cb.checked = false;
-          cb.disabled = false;
-          return;
-        }
-      }
-      if (s.name === 'dlna_server' && wantOn && !s.enabled) {
-        const ok = window.confirm(
-          'Enabling the DLNA Media Server exposes your entire library to ' +
-          'anyone on this Wi-Fi / LAN — there is no per-device authentication ' +
-          'in the DLNA protocol.\n\nContinue?'
-        );
-        if (!ok) {
-          cb.checked = false;
-          cb.disabled = false;
-          return;
-        }
+      // Turning on a service that lets people without an account in (share
+      // links, channels, the DLNA Media Server) asks first.
+      const ask = wantOn && !s.enabled && _SERVICE_EXPOSURE[s.name];
+      if (ask) {
+        const yes = await styledConfirm(ask.text, { title: ask.title, okLabel: 'Turn on', dangerColor: false, cancelFirst: true });
+        // (the switch was disabled while the confirm was up: the focus goes back to it)
+        cb.disabled = false;
+        cb.focus({ preventScroll: true });
+        if (!yes) { cb.checked = false; return; }
+        cb.disabled = true;
       }
       try {
         await api('/admin/services/' + encodeURIComponent(s.name), {
@@ -4068,31 +4959,18 @@ function _renderServices(root, services) {
         const status = row.querySelector('.service-status');
         status.classList.toggle('is-on',  wantOn);
         status.classList.toggle('is-off', !wantOn);
-        // UX-2 P0: status pill shows current state ONLY.  Per-row
-        // "restart pending" is added next to it only when this row's
-        // state differs from the at-load snapshot.
-        const loadedOn = row.dataset.enabledAtLoad === '1';
-        // (a service that applies at once — sharing — has nothing pending)
-        const dirty    = !s.live && (wantOn ? '1' : '0') !== row.dataset.enabledAtLoad;
         if (s.name === 'sharing') setSharingOn(wantOn);
         if (s.name === 'channels') {
           if (window.__sbConfig) window.__sbConfig = { ...window.__sbConfig, channels: wantOn };
           document.dispatchEvent(new CustomEvent('sb:channels-changed'));
         }
         status.textContent = wantOn ? 'On' : 'Off';
-        // Per-row "restart pending" badge (sits next to status pill,
-        // only present for actually-modified rows).
-        let pending = row.querySelector('.service-pending');
-        if (dirty && !pending) {
-          pending = document.createElement('span');
-          pending.className = 'service-pending';
-          pending.textContent = 'restart pending';
-          status.insertAdjacentElement('afterend', pending);
-        } else if (!dirty && pending) {
-          pending.remove();
-        }
-        _servicesDirty = _servicesDirty || dirty;
-        if (_servicesDirty) _showRestartBanner();
+        // UX-2 P0: the status pill shows the switch ONLY; "restart pending"
+        // sits next to it while the switch differs from how the service runs
+        // (a service that applies at once — sharing — has nothing pending).
+        if (s.live) s.running = wantOn;
+        _paintServicePending(row, s);
+        _paintRestartBanner();
         // Update title for the new state.
         const tog = row.querySelector('.service-toggle');
         if (tog) tog.title = (wantOn ? 'Disable ' : 'Enable ') + (s.label || s.name);
@@ -4117,49 +4995,60 @@ function _renderServices(root, services) {
       }
     });
 
+    _paintServicePending(row, s);
     root.appendChild(row);
   }
+  _paintRestartBanner();
 }
 
-function _showRestartBanner() {
-  // UX-2 P1: the banner is now permanent informational ("Service changes
-  // apply on next restart") AT THE TOP of the services panel, planted by
-  // the static section markup.  This function only marks it ACTIVE +
-  // attaches the action button when there are unsaved-to-runtime changes.
-  // Nielsen H1 (visibility of system status) + H5 (error prevention) —
-  // user sees the restart requirement BEFORE they toggle anything.
+// The banner over the services list: there only while a restart is pending,
+// naming what it would change, with "Restart now".
+function _paintRestartBanner() {
   const banner = document.querySelector('#services-section .services-restart-banner');
   if (!banner) return;
-  banner.classList.add('is-active');
-  // Add a "Restart Now" affordance — clicking it POSTs /admin/restart
-  // (graceful restart endpoint that already exists for ScanZips toggle).
-  if (banner.querySelector('.services-restart-btn')) return;
+  const pending = [..._svcState.values()].filter(_svcPending);
+  _setRailBadge('services', 'restart', pending.length ? 'restart pending' : null);
+  banner.hidden = !pending.length;
+  banner.classList.toggle('is-active', pending.length > 0);
+  const msg = banner.querySelector('.services-restart-msg');
+  if (msg) {
+    msg.textContent = pending.length
+      ? `Restart SoniqBoom to apply: ${pending.map((s) => `${s.label || s.name} (${s.enabled ? 'on' : 'off'})`).join(', ')}.`
+      : '';
+  }
+  if (!pending.length || banner.querySelector('.services-restart-btn')) return;
+  // "Restart now" — POSTs /admin/restart (the graceful restart endpoint);
+  // unsaved Settings forms are asked about first.
   const btn = document.createElement('button');
   btn.type = 'button';
   btn.className = 'services-restart-btn';
   btn.textContent = 'Restart now';
   btn.addEventListener('click', async () => {
+    if (!(await _resolveUnsaved('restart'))) return;
+    if (restartFlowBusy()) return;                 // (a restart is under way)
     btn.disabled = true;
     btn.textContent = 'Restarting…';
+    const reset = () => { btn.disabled = false; btn.textContent = 'Restart now'; };
+    // The reply carries the run's ``started`` and its start time: the
+    // overlay (restart.js) waits for the NEW run — the old one keeps
+    // answering while it stops — then the page reloads with the services'
+    // new state.  No reply (the connection dropped): the overlay goes by
+    // the server being seen down.
+    let reply = null;
     try {
-      // /admin/restart is allowNonOK because the connection drops mid-call
-      // by design (the server exits before sending a response).
-      await api('/admin/restart', { method: 'POST', allowNonOK: true });
-    } catch {
-      // Expected — the connection drops as the server restarts.
-    }
-    // Show a "reconnecting" state; the page will hard-reload when the
-    // server comes back.
+      const res = await api('/admin/restart', { method: 'POST', allowNonOK: true });
+      if (!res.ok) {
+        reset();
+        Toast.error(`The restart was refused (HTTP ${res.status}).`);
+        return;
+      }
+      reply = await res.json().catch(() => null);
+    } catch { /* the connection dropped — the restart may be under way */ }
     btn.textContent = 'Reconnecting…';
-    const ping = setInterval(async () => {
-      try {
-        const r = await fetch('/api/admin/stats', { credentials: 'same-origin' });
-        if (r.ok || r.status === 401) {
-          clearInterval(ping);
-          window.location.reload();
-        }
-      } catch { /* still down — keep pinging */ }
-    }, 1000);
+    const back = await runRestartFlow({ since: reply?.started ?? null,
+                                        expectMs: reply?.last_start_ms ?? null, resume: false });
+    if (back) window.location.reload();
+    else reset();
   });
   banner.appendChild(btn);
 }
@@ -4175,174 +5064,21 @@ function _prefValue(key) {
   const v = parseFloat(localStorage.getItem(key));
   return Number.isFinite(v) ? v : _PREF_DEFAULTS[key];
 }
-// Read a number field: blank / unreadable keeps the stored value (never silently
-// 0), out of range is clamped — and either way ``notes`` says so.
-function _readNumPref(el, key, lo, hi, name, notes) {
-  const v = parseFloat(el?.value);
-  if (!Number.isFinite(v)) { notes.push(`${name} was left unchanged.`); return _prefValue(key); }
-  const c = Math.max(lo, Math.min(hi, v));
-  if (c !== v) notes.push(`${name} was set to ${c} (${lo}\u2013${hi} allowed).`);
-  return c;
-}
-
-// ── Preferences for non-admin users (this browser only) ──────────────────────
-// Same localStorage keys the admin Settings grid edits; nothing here touches the
-// server.  Built on the shared pl-modal styles.
-function _openDevicePrefs() {
-  const open_ = document.getElementById('device-prefs');
-  if (open_) { open_._close?.(); return; }         // the gear toggles, like the admin panel
-  const backdrop = document.createElement('div');
-  backdrop.className = 'pl-modal-backdrop';
-  backdrop.id = 'device-prefs';
-  const dialog = document.createElement('div');
-  dialog.className = 'pl-modal-dialog';
-  dialog.style.width = 'min(380px, 92vw)';      // (the shared modal is 300 px: long labels wrapped into their hints)
-  dialog.setAttribute('role', 'dialog');
-  dialog.setAttribute('aria-modal', 'true');
-  dialog.setAttribute('aria-labelledby', 'device-prefs-title');
-  const row = 'display:flex;align-items:center;justify-content:space-between;gap:16px;margin:10px 0 0;font-size:13px;line-height:1.35';
-  const hint = 'color:var(--text2,#bbb);font-size:12px;margin:2px 0 8px';
-  dialog.innerHTML = `
-    <div class="pl-modal-title" id="device-prefs-title">Preferences</div>
-    <div style="color:var(--text2,#bbb);font-size:12px;margin:2px 0 12px">These preferences are saved in this browser only.</div>
-    <label style="${row}" for="dp-crossfade">Crossfade (seconds)
-      <input id="dp-crossfade" aria-describedby="dp-crossfade-hint" class="pl-modal-input" type="number" min="0" max="12" step="0.5" style="width:80px;margin:0"></label>
-    <div id="dp-crossfade-hint" style="${hint}">Overlap between one track and the next. 0 = off.</div>
-    <label style="${row}" for="dp-quality">Streaming quality
-      <select id="dp-quality" aria-describedby="dp-quality-hint" class="pl-modal-input" style="width:150px;margin:0"><option value="">Original</option><option value="320">High (320 kbps)</option><option value="192">Normal (192 kbps)</option><option value="128">Low (128 kbps)</option><option value="96">Data saver (96 kbps)</option></select></label>
-    <div id="dp-quality-hint" style="${hint}">Lower uses less data — handy on mobile data. Music files above the chosen rate are converted; files at or below it, retro tunes and internet radio play as they are. From the next track.</div>
-    <label style="${row}" for="dp-preload">Preload buffer (seconds)
-      <input id="dp-preload" aria-describedby="dp-preload-hint" class="pl-modal-input" type="number" min="0" max="30" step="1" style="width:80px;margin:0"></label>
-    <div id="dp-preload-hint" style="${hint}">Wait until this much audio is buffered before starting. 0 = off.</div>
-    <label style="${row}" for="dp-delay">\u201cConverting\u2026\u201d notice delay (ms)
-      <input id="dp-delay" aria-describedby="dp-delay-hint" class="pl-modal-input" type="number" min="0" max="30000" step="100" style="width:80px;margin:0"></label>
-    <div id="dp-delay-hint" style="${hint}">How long a slow conversion (formats your browser can\u2019t play directly, such as DSD or ALAC) may take before the \u201cConverting\u2026\u201d notice appears. Retro and Amiga tracks show \u201cRendering\u2026\u201d after 1 second instead.</div>
-    <label style="${row}" for="dp-stereo-width">Stereo width of retro tunes
-      <select id="dp-stereo-width" aria-describedby="dp-stereo-width-hint" class="pl-modal-input" style="width:150px;margin:0"><option value="">Same as server</option><option value="0">Mono (0 %)</option><option value="25">25 %</option><option value="50">50 %</option><option value="60">Headphones (60 %)</option><option value="75">75 %</option><option value="100">As rendered (100 %)</option><option value="125">Wider (125 %)</option><option value="150">Wider (150 %)</option></select></label>
-    <div id="dp-stereo-width-hint" style="${hint}">Narrows the hard-panned stereo of chip, tracker and Amiga tunes — Headphones is easier on the ears. Applies at once.</div>
-    <div id="dp-logic-tracks-row" hidden>
-    <label style="${row}" for="dp-logic-tracks">Logic Pro export: audio tracks
-      <select id="dp-logic-tracks" aria-describedby="dp-logic-tracks-hint" class="pl-modal-input" style="width:220px;flex:none;margin:0"><option value="channel">Per channel</option><option value="instrument">Per channel and instrument</option></select></label>
-    <div id="dp-logic-tracks-hint" style="${hint}">A tracker module’s audio tracks in a Logic Pro project: one per channel, or one for each instrument a channel plays. The MIDI tracks are always per channel and instrument.</div>
-    </div>
-    <label style="${row}" for="dp-endless">Play looping tunes endlessly
-      <input id="dp-endless" aria-describedby="dp-endless-hint" type="checkbox"></label>
-    <div id="dp-endless-hint" style="color:var(--text2,#bbb);font-size:12px;margin:2px 0 10px">Tracker, console and Amiga tunes go on through their own loop until you skip. Repeat-One does this for the tune it repeats either way.</div>
-    <label style="${row}" for="dp-shuffle-replay">Let shuffle repeat tracks you’ve heard
-      <input id="dp-shuffle-replay" aria-describedby="dp-shuffle-replay-hint" type="checkbox"></label>
-    <div id="dp-shuffle-replay-hint" style="color:var(--text2,#bbb);font-size:12px;margin:2px 0 10px">Off: a shuffle plays each track once before anything repeats. Takes effect the next time you turn shuffle on.</div>
-    <div id="dp-queue-sync-row"${Player.queueSyncSupported === false ? ' hidden' : ''}>
-    <label style="${row}" for="dp-queue-sync">Sync the play queue across devices
-      <input id="dp-queue-sync" aria-describedby="dp-queue-sync-hint" type="checkbox"></label>
-    <div id="dp-queue-sync-hint" style="color:var(--text2,#bbb);font-size:12px;margin:2px 0 10px">Keeps this browser’s queue on the server for your other devices and Subsonic apps, and offers to resume a newer queue saved elsewhere.</div>
-    </div>
-    <label style="${row}" for="dp-viz-enabled">Visualizations
-      <input id="dp-viz-enabled" aria-describedby="dp-viz-enabled-hint" type="checkbox"></label>
-    <div id="dp-viz-enabled-hint" style="color:var(--text2,#bbb);font-size:12px;margin:2px 0 10px">Master switch for every animated visualization.</div>
-    <label style="${row}" for="dp-viz-nowplaying">Now-playing visualizations
-      <input id="dp-viz-nowplaying" aria-describedby="dp-viz-nowplaying-hint" type="checkbox"></label>
-    <div id="dp-viz-nowplaying-hint" style="color:var(--text2,#bbb);font-size:12px;margin:2px 0 10px">Decode signal-chain, CRT oscilloscope mode and the VU meter skin on the player screen.</div>
-    <label style="${row}" for="dp-viz-vustyle">VU meter style
-      <select id="dp-viz-vustyle" class="pl-modal-input" style="width:120px;margin:0"><option value="bars">Bars</option><option value="circuit">Circuit board</option></select></label>
-    <label style="${row}" for="dp-sid-wasm">Play SID in browser (experimental)
-      <input id="dp-sid-wasm" aria-describedby="dp-sid-wasm-hint" type="checkbox"></label>
-    <div id="dp-sid-wasm-hint" style="color:var(--text2,#bbb);font-size:12px;margin:2px 0 10px">Also renders C64 SID tunes in this browser to drive the per-voice VU meter. Playback still streams from the server.</div>
-    <label style="${row}" for="dp-theme">Theme
-      <select id="dp-theme" class="pl-modal-input" style="width:120px;margin:0"><option value="dark">Dark</option><option value="light">Light</option></select></label>
-    <label style="${row}" for="dp-ui-style">Style
-      <select id="dp-ui-style" aria-describedby="dp-ui-style-hint" class="pl-modal-input" style="width:120px;margin:0"><option value="retro">Retro hi-fi</option><option value="modern">Modern</option></select></label>
-    <div id="dp-ui-style-hint" style="${hint}">The look of the player bar, equalizer, Stations, playlists, the queue, Track Info, lyrics, the visualizer and the top bar and sidebar.</div>
-    <div style="border-top:1px solid var(--glass-border,rgba(255,255,255,.12));margin:14px 0 0;padding-top:10px">
-      <div style="color:var(--text2,#bbb);font-size:12px;margin:0 0 8px">Your account (saved on the server):</div>
-      <div id="dp-sspw" style="font-size:13px"></div>
-      <div id="dp-apikeys" style="font-size:13px;margin-top:14px"></div>
-      <div id="dp-shares" style="font-size:13px;margin-top:14px" hidden></div>
-      <div id="dp-channels" style="font-size:13px;margin-top:14px" hidden></div>
-    </div>
-    <div class="pl-modal-actions">
-      <button class="pl-modal-btn pl-modal-cancel" type="button">Cancel</button>
-      <button class="pl-modal-btn pl-modal-ok" type="button">Save</button>
-    </div>`;
-  backdrop.appendChild(dialog);
-  document.body.appendChild(backdrop);
-  const $ = (id) => dialog.querySelector('#' + id);
-  $('dp-crossfade').value = _prefValue('sb_crossfade');
-  $('dp-quality').value = Player.streamQuality;
-  $('dp-preload').value = _prefValue('sb_preload_buffer');
-  $('dp-delay').value = _prefValue('sb_convert_delay');
-  $('dp-shuffle-replay').checked = localStorage.getItem('sb_shuffle_replay') === '1';
-  _fillWidthSelect($('dp-stereo-width'), Player.stereoWidthOwn);
-  $('dp-logic-tracks').value = logicTracks();
-  // (offered while the server offers Logic Pro exports — exportOptions().logic)
-  exportOptions().then((o) => { if (o && o.logic === true && $('dp-logic-tracks-row')) $('dp-logic-tracks-row').hidden = false; });
-  $('dp-endless').checked = Player.endlessPref;
-  $('dp-queue-sync').checked = Player.queueSync;
-  $('dp-theme').value = localStorage.getItem('sb_theme') || 'dark';
-  $('dp-ui-style').value = $('dp-ui-style').dataset.loaded = getUiStyle();
-  const viz = getVizSettings();
-  $('dp-viz-enabled').checked = viz.enabled !== false;
-  $('dp-viz-nowplaying').checked = viz.nowPlaying !== false;
-  $('dp-viz-vustyle').value = viz.vuStyle === 'circuit' ? 'circuit' : 'bars';
-  $('dp-sid-wasm').checked = sidWasmPlaybackEnabled();
-  // Safari does not focus a <button> on click, so activeElement would be <body>.
-  const opener = document.getElementById('btn-admin') || document.activeElement;
-  const close = () => { backdrop.remove(); _clearRevealedSecrets(); try { opener?.focus?.(); } catch (_) {} };
-  backdrop._close = close;
-  _mountSubsonicPassword($('dp-sspw'), 'dp');
-  _mountApiKeys($('dp-apikeys'), 'dp');
-  _mountShares($('dp-shares'));
-  _mountChannels($('dp-channels'));
-  dialog.querySelector('.pl-modal-cancel').addEventListener('click', close);
-  backdrop.addEventListener('click', (e) => { if (e.target === backdrop) close(); });
-  // A modal: Escape closes, Enter saves, and Tab stays inside it (the page behind
-  // is neither inert nor hidden from assistive tech, so focus must not wander out).
-  dialog.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape') { e.stopPropagation(); close(); return; }
-    // (Enter on a button or a link is that button's or link's own)
-    if (e.key === 'Enter' && e.target.tagName !== 'BUTTON' && e.target.tagName !== 'A') { e.preventDefault(); dialog.querySelector('.pl-modal-ok').click(); return; }
-    if (e.key !== 'Tab') return;
-    const f = [...dialog.querySelectorAll('input, select, button, a[href]')].filter((x) => !x.disabled && x.offsetParent !== null);
-    const first = f[0], last = f[f.length - 1];
-    if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
-    else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
-  });
-  dialog.querySelector('.pl-modal-ok').addEventListener('click', async () => {
-    // A blank / unreadable field keeps the stored value; out of range is clamped.
-    const notes = [];
-    localStorage.setItem('sb_crossfade', String(_readNumPref($('dp-crossfade'), 'sb_crossfade', 0, 12, 'Crossfade', notes)));
-    localStorage.setItem('sb_preload_buffer', String(_readNumPref($('dp-preload'), 'sb_preload_buffer', 0, 30, 'Preload buffer', notes)));
-    localStorage.setItem('sb_convert_delay', String(Math.round(_readNumPref($('dp-delay'), 'sb_convert_delay', 0, 30000, '\u201cConverting\u2026\u201d notice delay', notes))));
-    localStorage.setItem('sb_shuffle_replay', $('dp-shuffle-replay').checked ? '1' : '0');
-    Player.setStereoWidth($('dp-stereo-width').value === '' ? null : Number($('dp-stereo-width').value));
-    if (!$('dp-logic-tracks-row').hidden && $('dp-logic-tracks').value !== logicTracks()) setLogicTracks($('dp-logic-tracks').value);
-    Player.setEndlessPref($('dp-endless').checked);
-    Player.setStreamQuality($('dp-quality').value);
-    Player.setQueueSync($('dp-queue-sync').checked);
-    const theme = $('dp-theme').value === 'light' ? 'light' : 'dark';
-    localStorage.setItem('sb_theme', theme);
-    if (theme === 'light') document.documentElement.setAttribute('data-theme', 'light');
-    else document.documentElement.removeAttribute('data-theme');
-    if ($('dp-ui-style').value !== $('dp-ui-style').dataset.loaded) setUiStyle($('dp-ui-style').value);
-    // Visualization preferences (localStorage, applied live like the admin grid's).
-    const vuStyle = $('dp-viz-vustyle').value === 'circuit' ? 'circuit' : 'bars';
-    setVizSettings({ enabled: $('dp-viz-enabled').checked, nowPlaying: $('dp-viz-nowplaying').checked, vuStyle });
-    _applyVuStyleLive(vuStyle);
-    setSidWasmPlayback($('dp-sid-wasm').checked);
-    close();
-    try { (await import('./utils.js')).Toast.ok(['Preferences saved for this browser.', ...notes].join(' ')); } catch (_) {}
-  });
-  $('dp-crossfade').focus();
-}
-
-// This browser's Logic Pro layout changed (Settings › System, or Preferences):
-// the other one shows it too.
+// This browser's Logic Pro layout changed elsewhere (the Voices tab):
+// Settings › Playback shows it too.
 globalThis.addEventListener?.('sb:logic-tracks', () => {
   const v = logicTracks();
   const grid = document.getElementById('setting-logic-tracks');
   if (grid && grid.value !== v) { grid.value = v; grid.dataset.saved = v; }
-  const dp = document.getElementById('dp-logic-tracks');
-  if (dp && dp.value !== v) dp.value = v;
 });
+// Settings › Playback's "Logic Pro export: audio tracks": shown while the
+// server offers Logic Pro exports (Library options › Offer Logic Pro and MIDI
+// exports).
+function _paintLogicRow() {
+  const row = document.getElementById('setting-logic-tracks-row');
+  if (!row) return;
+  exportOptions().then((o) => { row.hidden = !(o && o.logic === true); }).catch(() => {});
+}
 
 // Server toggles that save on change (see _bindServerToggle): filled — and only
 // then enabled — from the server's settings.
@@ -4357,15 +5093,14 @@ const _SAVE_ON_CHANGE_TOGGLES = [
 ];
 
 // The player learns whether the server keeps a play queue a few seconds after
-// load; Settings or Preferences may already be open by then.
+// load; Settings may already be open by then.
 Player.on('queuesync', ({ supported }) => {
-  for (const id of ['setting-queue-sync-row', 'dp-queue-sync-row']) {
-    const el = document.getElementById(id);
-    if (el) el.hidden = supported === false;
-  }
+  const el = document.getElementById('setting-queue-sync-row');
+  if (el) el.hidden = supported === false;
 });
 
-async function loadSettings() {
+// Settings › Playback and Appearance: this browser's preferences (no request).
+function _fillLocalPrefs() {
   const xfadeEl   = document.getElementById('setting-crossfade');
   const preloadEl = document.getElementById('setting-preload-buffer');
   const delayEl   = document.getElementById('setting-convert-delay');
@@ -4392,8 +5127,12 @@ async function loadSettings() {
   // Visualization preference controls (client-side, applies live).
   _initVizSettingsUI();
   _markSystemRowsSaved(false);
-  // Populate the About panel each time settings load (cheap, idempotent)
-  loadAbout();
+}
+
+// Every row's value (this browser's, then the server's: admins).
+async function loadSettings() {
+  _fillLocalPrefs();
+  if (!_isAdminUser()) return;
   try {
     await _sysPut;                 // (a row's save still on its way lands first — _putSettings)
     const res = await api('/admin/settings');
@@ -4404,6 +5143,8 @@ async function loadSettings() {
     if (remoteZipEl) remoteZipEl.checked = s.scan_remote_zips !== false;
     const reconcileEl = document.getElementById('setting-startup-reconcile-scan');
     if (reconcileEl) reconcileEl.checked = s.startup_reconcile_scan !== false;
+    const logoEl = document.getElementById('setting-display-startup-logo');
+    if (logoEl) logoEl.checked = s.display_startup_logo !== false;
     // Keep the add-dir form checkbox in sync with the global setting
     const addZipEl = document.getElementById('admin-scan-zips');
     if (addZipEl) addZipEl.checked = s.scan_zips !== false;
@@ -4454,51 +5195,59 @@ async function loadSettings() {
     if (logLevelEl) logLevelEl.value = s.log_level || 'normal';
     const accessLogEl = document.getElementById('setting-access-log');
     if (accessLogEl) accessLogEl.value = s.access_log || 'problems';
-    const rcMbEl = document.getElementById('setting-remote-cache-mb');
-    if (rcMbEl) rcMbEl.value = s.remote_cache_max_mb || 2048;
-    const ccMbEl = document.getElementById('setting-conv-cache-mb');
-    if (ccMbEl) ccMbEl.value = s.conversion_cache_max_mb || 4096;
-    // SID fidelity controls (Renderers tab)
+    _forms.fill('remotecache', () => {
+      const rcMbEl = document.getElementById('setting-remote-cache-mb');
+      if (rcMbEl) rcMbEl.value = s.remote_cache_max_mb || 2048;
+    });
+    // The grouped forms (their own Save button) are filled only while they
+    // hold no unsaved changes (_forms: a tab switch re-runs this).
+    _forms.fill('convcache', () => {
+      const ccMbEl = document.getElementById('setting-conv-cache-mb');
+      if (ccMbEl) ccMbEl.value = s.conversion_cache_max_mb || 4096;
+    });
+    // SID fidelity controls (Renderers)
     const r = s.renderers || {};
-    const sidModelEl = document.getElementById('setting-sid-model');
-    if (sidModelEl) sidModelEl.value = r.sid_model || 'auto';
-    const sidForceEl = document.getElementById('setting-sid-model-force');
-    if (sidForceEl) sidForceEl.checked = !!r.sid_model_force;
-    const sidFilterEl = document.getElementById('setting-sid-filter');
-    if (sidFilterEl) sidFilterEl.checked = r.sid_filter !== false;
-    const sidCurveEl = document.getElementById('setting-sid-fcurve');
-    // -1 is the backend's "engine default" sentinel — shown as empty.
-    if (sidCurveEl) {
-      const c = r.sid_filter_curve;
-      sidCurveEl.value = (typeof c === 'number' && c >= 0) ? String(c) : '';
-    }
-    const sidBoostEl = document.getElementById('setting-sid-digiboost');
-    if (sidBoostEl) sidBoostEl.checked = !!r.sid_digiboost;
-    // Amiga resampler, stereo width, loops / endings (Renderers tab)
-    _fillRenderOptions(r);
-    // MIDI synths (Renderers tab)
-    const midiSynthEl = document.getElementById('setting-midi-synth');
-    if (midiSynthEl) midiSynthEl.value = r.midi_synth || 'soundfont';
-    const gameSynthEl = document.getElementById('setting-game-midi-synth');
-    if (gameSynthEl) gameSynthEl.value = r.game_midi_synth || 'opl3';
-    const mt32DirEl = document.getElementById('setting-mt32-rom-dir');
-    if (mt32DirEl) {
-      mt32DirEl.value = r.mt32_rom_dir || '';
-      loadMt32State();
-    }
-    // Renderer binary paths (Renderers tab)
-    for (const name of ['uade123', 'gme', 'adplay', 'psgplay', 'sc68',
-                        'zxtune123', 'kssrender', 'dsfrender',
-                      'milkyrender', 'mlrender', 'mdxrender',
-                 'gt2reloc', 'sunvoxrender', 'furnace', 'xmprender', 'sawteethrender',
-                 'soundmonrender', 'midirender']) {
-      const el = document.getElementById(`setting-path-${name}`);
-      if (el) el.value = r[`${name}_path`] || '';
-    }
+    _forms.fill('sid', () => {
+      const sidModelEl = document.getElementById('setting-sid-model');
+      if (sidModelEl) sidModelEl.value = r.sid_model || 'auto';
+      const sidForceEl = document.getElementById('setting-sid-model-force');
+      if (sidForceEl) sidForceEl.checked = !!r.sid_model_force;
+      const sidFilterEl = document.getElementById('setting-sid-filter');
+      if (sidFilterEl) sidFilterEl.checked = r.sid_filter !== false;
+      const sidCurveEl = document.getElementById('setting-sid-fcurve');
+      // -1 is the backend's "engine default" sentinel — shown as empty.
+      if (sidCurveEl) {
+        const c = r.sid_filter_curve;
+        sidCurveEl.value = (typeof c === 'number' && c >= 0) ? String(c) : '';
+      }
+      const sidBoostEl = document.getElementById('setting-sid-digiboost');
+      if (sidBoostEl) sidBoostEl.checked = !!r.sid_digiboost;
+    });
+    // Amiga resampler, stereo width, loops / endings (Renderers)
+    _forms.fill('render', () => _fillRenderOptions(r));
+    // MIDI synths (Renderers)
+    _forms.fill('midi', () => {
+      const midiSynthEl = document.getElementById('setting-midi-synth');
+      if (midiSynthEl) midiSynthEl.value = r.midi_synth || 'soundfont';
+      const gameSynthEl = document.getElementById('setting-game-midi-synth');
+      if (gameSynthEl) gameSynthEl.value = r.game_midi_synth || 'opl3';
+      const mt32DirEl = document.getElementById('setting-mt32-rom-dir');
+      if (mt32DirEl) {
+        mt32DirEl.value = r.mt32_rom_dir || '';
+        loadMt32State();
+      }
+    });
+    // Renderer binary paths (Renderers)
+    _forms.fill('paths', () => {
+      for (const name of _RENDERER_PATH_NAMES) {
+        const el = document.getElementById(`setting-path-${name}`);
+        if (el) el.value = r[`${name}_path`] || '';
+      }
+    });
     _markSystemRowsSaved(true);
   } catch { /* non-fatal */ }
-  // Refresh the HVSC hint on the SID-duration field so opening the
-  // System tab reflects whether HVSC is in charge of per-tune lengths.
+  // Refresh the HVSC hint on the SID-duration field (Renderers) so it says
+  // whether HVSC is in charge of per-tune lengths.
   loadHvscStatus();
 }
 
@@ -4533,7 +5282,7 @@ async function loadAbout() {
   import('./update_notice.js').then((m) => m.loadUpdatePanel()).catch(() => {});
 }
 
-// ── Settings › System: every row saves as it changes ────────────────────────
+// ── Settings' rows (Playback, Appearance, Library options, …): every row saves as it changes ────────────────────────
 // No Save button (it used to be the only place these rows were stored, and
 // closing the panel dropped what it hadn't stored).  A row of this browser's
 // preferences applies and stores at once; a server row sends only its own key —
@@ -4615,6 +5364,7 @@ const _SYSTEM_ROWS = {
   }, note: 'From the next scan.' },
   'setting-scan-remote-zips': { body: el => ({ scan_remote_zips: el.checked }), note: 'From the next scan.' },
   'setting-startup-reconcile-scan': { body: el => ({ startup_reconcile_scan: el.checked }), note: 'From the next start.' },
+  'setting-display-startup-logo': { body: el => ({ display_startup_logo: el.checked }), note: 'From the next time a page opens.' },
   'setting-filter-duplicates': { body: el => ({ filter_duplicates: el.checked }), after: _refreshTree },
   'setting-dedup-folders':   { body: el => ({ dedup_folders: el.checked }), after: async () => {
     // A folder open behind this panel lists by it — redrawn in place.
@@ -4633,8 +5383,6 @@ const _SYSTEM_ROWS = {
   'setting-csdb-lookup':     { body: el => ({ csdb_lookup: el.checked }) },
   'setting-sid-duration':    { body: (el, notes) => ({ renderers: {
     sid_default_duration: _sysNum(el, 30, 600, Number(el.dataset.saved) || 180, notes, true) } }) },
-  'setting-remote-cache-mb': { body: (el, notes) => ({
-    remote_cache_max_mb: _sysNum(el, 100, 50000, Number(el.dataset.saved) || 2048, notes, true) }) },
   'setting-log-level':       { body: el => ({ log_level: el.value }) },
   'setting-access-log':      { body: el => ({ access_log: el.value }) },
 };
@@ -4702,6 +5450,15 @@ async function _saveSystemRow(el) {
 for (const id of Object.keys(_SYSTEM_ROWS)) {
   document.getElementById(id)?.addEventListener('change', (e) => _saveSystemRow(e.currentTarget));
 }
+// Another account signed in: a field still being edited goes back to the value
+// the server has (never saved for the new account).
+function _dropSystemRowEdits() {
+  for (const id of Object.keys(_SYSTEM_ROWS)) {
+    const el = document.getElementById(id);
+    if (!el || el.dataset.saved === undefined || _sysVal(el) === el.dataset.saved) continue;
+    if (el.type === 'checkbox') el.checked = el.dataset.saved === 'true'; else el.value = el.dataset.saved;
+  }
+}
 // close(): a number / text field still being edited (no ``change`` yet) is saved.
 function _flushSystemRows() {
   for (const id of Object.keys(_SYSTEM_ROWS)) {
@@ -4738,18 +5495,20 @@ function _updateNetFormForProtocol() {
   // host/share/path.
   const isWebDav = proto === 'webdav' || proto === 'webdavs' || proto === 'httpindex';
   if (webdavRow) webdavRow.style.display = isWebDav ? '' : 'none';
-  hostInput.style.display  = isWebDav ? 'none' : '';
-  shareInput.style.display = isWebDav ? 'none' : (proto === 'ftp' ? 'none' : '');
-  pathInput.style.display  = isWebDav ? 'none' : '';
+  // (a field goes with its label)
+  const field = (el) => el.closest('.net-field') || el;
+  field(hostInput).style.display  = isWebDav ? 'none' : '';
+  field(shareInput).style.display = isWebDav ? 'none' : (proto === 'ftp' ? 'none' : '');
+  field(pathInput).style.display  = isWebDav ? 'none' : '';
   if (proto === 'ftp') {
-    pathInput.placeholder = 'Remote path (e.g. /music)';
+    pathInput.placeholder = '/music';
     anonText.textContent = 'Anonymous';
     if (!anonBox._userToggled) anonBox.checked = true;
   } else if (isWebDav) {
     anonText.textContent = 'Public (no auth)';
     if (!anonBox._userToggled) anonBox.checked = false;
   } else {
-    pathInput.placeholder = 'Path';
+    pathInput.placeholder = '/';
     anonText.textContent = 'Guest access';
     if (!anonBox._userToggled) anonBox.checked = false;
   }
@@ -4916,10 +5675,12 @@ async function loadLogs() {
   // Without this, a slow / failing fetch left the static placeholder text
   // showing, which looked identical to "the button does nothing".
   const wasAtBottom = viewer.scrollHeight - viewer.scrollTop - viewer.clientHeight < 40;
-  viewer.textContent = 'Loading…';
+  // (a refresh keeps the lines shown — and the filter's view — until the new ones come)
+  if (!_logLines) viewer.textContent = 'Loading…';
   try {
     const res = await api(`/admin/logs?lines=${lines}`);
     if (!res.ok) {
+      _logLines = null;
       viewer.textContent =
         `Couldn't load logs — HTTP ${res.status} ${res.statusText || ''}\n\n` +
         `Tip: this can happen if your browser cached an older admin.js — ` +
@@ -4927,14 +5688,45 @@ async function loadLogs() {
       return;
     }
     const d = await res.json();
-    viewer.textContent = (d.lines || []).join('\n') || 'No log lines yet.';
-    if (wasAtBottom) viewer.scrollTop = viewer.scrollHeight;
+    _logLines = Array.isArray(d.lines) ? d.lines : [];
+    _paintLog(wasAtBottom);
   } catch (e) {
+    _logLines = null;
     viewer.textContent =
       `Couldn't load logs — ${e && e.message ? e.message : 'network error'}\n\n` +
       `Tip: hard-reload (Cmd+Shift+R) if you recently updated SoniqBoom.`;
   }
 }
+
+// The lines last read, and what Show / Filter leave of them.
+let _logLines = null;
+let _logShown = [];
+function _paintLog(stickBottom = false) {
+  const viewer = document.getElementById('admin-log-viewer');
+  if (!viewer || !_logLines) return;
+  const show = document.getElementById('log-show')?.value || 'all';
+  const text = document.getElementById('log-filter')?.value || '';
+  _logShown = filterLogLines(_logLines, { show, text });
+  const narrowed = show !== 'all' || text.trim() !== '';
+  viewer.textContent = _logShown.join('\n')
+    || (_logLines.length ? 'No line matches.' : 'No log lines yet.');
+  if (stickBottom) viewer.scrollTop = viewer.scrollHeight;
+  const count = document.getElementById('log-count');
+  const said = narrowed ? `${_logShown.length} of ${_logLines.length} lines` : `${_logLines.length} lines`;
+  if (count && count.textContent !== said) count.textContent = said;   // (aria-live: only a change)
+}
+document.getElementById('log-show')?.addEventListener('change', () => _paintLog(true));
+document.getElementById('log-filter')?.addEventListener('input', () => _paintLog(true));
+// Copy: the lines shown (Show and Filter applied).  Called straight from the
+// click so the plain-http fallback still counts as a user gesture.
+document.getElementById('btn-copy-logs')?.addEventListener('click', () => {
+  const lines = _logLines ? _logShown : [];
+  if (!lines.length) { Toast.info?.('No lines to copy.'); return; }
+  copyText(lines.join('\n')).then((ok) => {
+    if (ok) Toast.info?.(`Copied ${lines.length} line${lines.length === 1 ? '' : 's'}.`);
+    else Toast.error?.('Couldn’t copy. Select the lines and copy them instead.');
+  });
+});
 
 function _startLogAutoRefresh() {
   _stopLogAutoRefresh();
@@ -4957,9 +5749,15 @@ document.getElementById('btn-restart-app')?.addEventListener('click', async () =
   const ok = await styledConfirm(
     'Restart SoniqBoom? Playback will continue from the buffer if possible, '
     + 'otherwise it fades out and resumes automatically once the server is back.',
-    { title: 'Restart Server', okLabel: 'Restart' }
+    { title: 'Restart server', okLabel: 'Restart' }
   );
   if (!ok) return;
+  // (unsaved forms are asked about once the restart is wanted)
+  if (!(await _resolveUnsaved('restart'))) return;
+  if (restartFlowBusy()) {
+    showMsg('admin-restart-msg', 'A restart is already under way.', 'info');
+    return;
+  }
   showMsg('admin-restart-msg', 'Sending restart request…', 'info');
   try {
     const res = await api('/admin/restart', { method: 'POST' });
@@ -4972,10 +5770,13 @@ document.getElementById('btn-restart-app')?.addEventListener('click', async () =
     );
     // Kick off the overlay + reconnect flow.  Don't await — the request's
     // reply arrives before the server actually exits, so the overlay owns
-    // the user-facing loop from here.
-    runRestartFlow().then(() => {
-      showMsg('admin-restart-msg', 'Server is back online.', 'ok');
-    });
+    // the user-facing loop from here.  ``since``: an answer from the old
+    // run (it keeps answering while it stops) never counts as "back".
+    runRestartFlow({ since: data.started ?? null, expectMs: data.last_start_ms ?? null })
+      .then((back) => {
+        if (back) showMsg('admin-restart-msg', 'Server is back online.', 'ok');
+        else showMsg('admin-restart-msg', "The server didn't restart.", 'err');
+      });
   } catch (err) {
     showMsg('admin-restart-msg', `Error: ${err.message || err}`, 'err');
   }
@@ -5117,7 +5918,7 @@ document.addEventListener('keydown', (e) => {
 });
 window.__sbPasswordDialog = styledPasswordDialog;
 
-// ── Subsonic connection card (System tab) ──────────────────────────────
+// ── Subsonic connection card (Account) ──────────────────────────────
 
 (function _wireSubsonicCard() {
   const urlEl = document.getElementById('subsonic-server-url');
@@ -5146,7 +5947,7 @@ window.__sbPasswordDialog = styledPasswordDialog;
   });
 })();
 
-// ── HVSC integration (Renderers tab) ─────────────────────────────────────
+// ── HVSC integration (Renderers) ─────────────────────────────────────
 
 // The card's source choice: "online" (downloaded, core/hvsc_download) or
 // "local" (the DOCUMENTS folder field).
@@ -5181,7 +5982,8 @@ function _hvscDate(sec) {
 function _hvscDownloadLine(s) {
   const d = s.download || {};
   if (s.source_setting !== 'online') return '';
-  if (d.by_collection) return 'Kept up to date by the HVSC online collection (Settings → Online collections).';
+  if (d.by_collection) return ['Kept up to date by the HVSC online collection (',
+    { text: 'Settings › Online collections', page: 'online-collections', anchor: 'setting-online-hvsc' }, ').'];
   const p = d.progress || {};
   if (d.running || _HVSC_ACTIVE.has(p.phase)) return '';
   if (d.offline && !d.checked_at) return p.phase === 'offline' ? '' : 'Offline mode is on — nothing is downloaded.';
@@ -5485,27 +6287,28 @@ async function loadHvscStatus() {
   _hvscLost = 0;
   try {
     if (seq !== _hvscSeq) return;              // a newer poll took over
-    // (the field keeps what is being typed while a job is polled)
-    if (document.activeElement !== pathEl) pathEl.value = s.local_path ?? s.docs_path ?? '';
     const src = s.source_setting === 'online' ? 'online' : 'local';
-    const first = !_hvscRadioSet;
-    _hvscRadioSet = true;
     _hvscSaved = { src, byCollection: !!(s.download || {}).by_collection };
-    // (a choice clicked but not saved yet stays while a job is polled)
-    if (first || !_hvscRadioDirty) {
+    // The folder and source are a form with its own Save: what was typed or
+    // clicked and not saved yet stays while a job is polled (_forms).
+    _forms.fill('hvsc', () => {
+      if (document.activeElement !== pathEl) pathEl.value = s.local_path ?? s.docs_path ?? '';
       const radio = document.getElementById(`hvsc-source-${src}`);
       if (radio) radio.checked = true;
-    }
+      _hvscRadioDirty = false;
+    });
     const info = document.getElementById('hvsc-download-info');
     if (info) {
       const line = _hvscDownloadLine(s);
-      info.textContent = line;
+      // (words, or words with a Settings link: settings_open.js)
+      if (Array.isArray(line)) fillWithSettingsLinks(info, line, { isAdmin: true });
+      else info.textContent = line;
       info.style.display = line ? '' : 'none';
     }
     _hvscShowSource(_hvscRadioDirty ? _hvscSourceChoice() : src);
     const active = _hvscRenderJob(s);
     // While a job runs: look again every second — only while the card is
-    // on screen (the Renderers tab opening, or the page coming back, looks
+    // on screen (Renderers opening, or the page coming back, looks
     // again).  A minute's grace after Save for the first download to begin.
     clearTimeout(_hvscPoll);
     _hvscPoll = null;
@@ -5525,7 +6328,7 @@ async function loadHvscStatus() {
         : (s.source_setting === 'online' ? 'downloaded' : 'from the online HVSC collection');
       statusEl.textContent = `${from} · ${s.songlengths.toLocaleString()} song lengths · ${s.stil.toLocaleString()} STIL entries`;
       // Surface the "fallback only" semantics on the SID-duration field
-      // in the System tab so users understand HVSC is in charge.
+      // under Renderers so users understand HVSC is in charge.
       if (sidHint) {
         sidHint.textContent =
           `Fallback only — ${s.songlengths.toLocaleString()} tunes use their exact HVSC length instead.`;
@@ -5566,7 +6369,6 @@ document.addEventListener('visibilitychange', () => {
   }
 });
 
-let _hvscRadioSet = false;
 let _hvscRadioDirty = false;      // a source clicked, not saved yet
 document.querySelectorAll('input[name="hvsc-source"]').forEach(r =>
   r.addEventListener('change', () => {
@@ -5614,7 +6416,7 @@ document.getElementById('btn-hvsc-retry')?.addEventListener('click', async (e) =
   else await _hvscCheckNow();
 });
 
-document.getElementById('btn-save-hvsc')?.addEventListener('click', async () => {
+async function _saveHvscSource() {
   const path = (document.getElementById('setting-hvsc-path')?.value || '').trim();
   const source = _hvscSourceChoice();
   try {
@@ -5625,9 +6427,10 @@ document.getElementById('btn-save-hvsc')?.addEventListener('click', async () => 
     if (!res.ok) {
       const data = await res.json().catch(() => ({}));
       showMsg('admin-hvsc-msg', `Failed: ${data.detail || res.status}`, 'err');
-      return;
+      return false;
     }
     _hvscRadioDirty = false;
+    _forms.markClean('hvsc');          // (saved: the status read below fills it again)
     showMsg('admin-hvsc-msg', '');
     const s = (await loadHvscStatus()) || {};
     const d = s.download || {};
@@ -5648,10 +6451,13 @@ document.getElementById('btn-save-hvsc')?.addEventListener('click', async () => 
         + `${_hvscWhen(d.next_at)} — or click Check now.`, 'info');
     }
     // (else the job box below says what happens now)
+    return true;
   } catch (err) {
     showMsg('admin-hvsc-msg', `Network error: ${err.message}`, 'err');
+    return false;
   }
-});
+}
+document.getElementById('btn-save-hvsc')?.addEventListener('click', () => _saveForm('hvsc'));
 
 // Re-extract SID metadata: the pass runs while the request is open; the job
 // box shows its progress meanwhile and its result after.
@@ -5704,7 +6510,7 @@ document.getElementById('btn-hvsc-cleanup')?.addEventListener('click', async () 
   }
 });
 
-// ── Amiga resampler, stereo width, loops / endings (Renderers tab) ──────────
+// ── Amiga resampler, stereo width, loops / endings (Renderers) ──────────
 // core/render_options.py — the server validates every value; a width saved
 // outside the presets (SoniqBoom.conf) is shown as its own option.
 function _fillWidthSelect(el, value) {
@@ -5742,7 +6548,7 @@ function _fillRenderOptions(r) {
   _fillSelect('setting-sid-fade', Number(r.sid_fade) || 0);
 }
 
-document.getElementById('btn-save-render-options')?.addEventListener('click', async () => {
+async function _saveRenderOptions() {
   const val = (id) => document.getElementById(id)?.value;
   const renderers = {
     amiga_resampler: val('setting-amiga-resampler') || 'auto',
@@ -5765,14 +6571,17 @@ document.getElementById('btn-save-render-options')?.addEventListener('click', as
     showMsg('admin-render-options-msg',
             'Saved. Tunes are rendered with these options from their next play; '
             + 'the stereo width applies at once.', 'ok');
+    return true;
   } catch (err) {
     showMsg('admin-render-options-msg', `Save failed: ${err.message}`, 'err');
+    return false;
   }
-});
+}
+document.getElementById('btn-save-render-options')?.addEventListener('click', () => _saveForm('render'));
 
-// ── SID fidelity (Renderers tab) ─────────────────────────────────────────────
+// ── SID fidelity (Renderers) ─────────────────────────────────────────────
 
-document.getElementById('btn-save-sidfid')?.addEventListener('click', async () => {
+async function _saveSidOptions() {
   const modelEl = document.getElementById('setting-sid-model');
   const forceEl = document.getElementById('setting-sid-model-force');
   const filterEl = document.getElementById('setting-sid-filter');
@@ -5788,7 +6597,7 @@ document.getElementById('btn-save-sidfid')?.addEventListener('click', async () =
     showMsg('admin-sidfid-msg',
             'Filter curve must be between 0.0 and 1.0 (or empty for the '
             + 'engine default) — nothing was saved.', 'err');
-    return;
+    return false;
   }
   try {
     // api() throws on non-2xx with the backend detail in err.message.
@@ -5806,12 +6615,15 @@ document.getElementById('btn-save-sidfid')?.addEventListener('click', async () =
     showMsg('admin-sidfid-msg',
             'Saved. New renders use these options; cached tunes keep their '
             + 'old sound until the SID cache is cleared.', 'ok');
+    return true;
   } catch (err) {
     showMsg('admin-sidfid-msg', `Save failed: ${err.message}`, 'err');
+    return false;
   }
-});
+}
+document.getElementById('btn-save-sidfid')?.addEventListener('click', () => _saveForm('sid'));
 
-// ── MIDI synths (Renderers tab) ──────────────────────────────────────────────
+// ── MIDI synths (Renderers) ──────────────────────────────────────────────
 
 // The MT-32 ROM folder's state line: "not set", what libmt32emu found in it,
 // or why it can't be used (``GET /admin/mt32``; ``path``: a typed folder,
@@ -5848,7 +6660,7 @@ document.getElementById('btn-check-mt32')?.addEventListener('click', () => {
   loadMt32State((el?.value || '').trim());
 });
 
-document.getElementById('btn-save-midi-synths')?.addEventListener('click', async () => {
+async function _saveMidiSynths() {
   const midi = document.getElementById('setting-midi-synth')?.value || 'soundfont';
   const game = document.getElementById('setting-game-midi-synth')?.value || 'opl3';
   const dir = (document.getElementById('setting-mt32-rom-dir')?.value || '').trim();
@@ -5866,20 +6678,19 @@ document.getElementById('btn-save-midi-synths')?.addEventListener('click', async
                            + 'you choose the ROM folder.'
                          : 'Saved. Songs play on the new synth from their next play.', 'ok');
     loadMt32State();
+    return true;
   } catch (err) {
     showMsg('admin-midisynth-msg', `Save failed: ${err.message}`, 'err');
+    return false;
   }
-});
+}
+document.getElementById('btn-save-midi-synths')?.addEventListener('click', () => _saveForm('midi'));
 
-// ── Renderer binary paths (Renderers tab) ────────────────────────────────────
+// ── Renderer binary paths (Renderers) ────────────────────────────────────
 
-document.getElementById('btn-save-renderer-paths')?.addEventListener('click', async () => {
+async function _saveRendererPaths() {
   const renderers = {};
-  for (const name of ['uade123', 'gme', 'adplay', 'psgplay', 'sc68',
-                      'zxtune123', 'kssrender', 'dsfrender',
-                      'milkyrender', 'mlrender', 'mdxrender',
-                 'gt2reloc', 'sunvoxrender', 'furnace', 'xmprender', 'sawteethrender',
-                 'soundmonrender', 'midirender']) {
+  for (const name of _RENDERER_PATH_NAMES) {
     const el = document.getElementById(`setting-path-${name}`);
     if (el) renderers[`${name}_path`] = el.value.trim();
   }
@@ -5892,10 +6703,13 @@ document.getElementById('btn-save-renderer-paths')?.addEventListener('click', as
     });
     showMsg('admin-rpaths-msg', 'Saved — re-checking renderer status…', 'info');
     loadRendererStatus();   // reflect the new paths in the chips above
+    return true;
   } catch (err) {
     showMsg('admin-rpaths-msg', `Save failed: ${err.message}`, 'err');
+    return false;
   }
-});
+}
+document.getElementById('btn-save-renderer-paths')?.addEventListener('click', () => _saveForm('paths'));
 
 // ── Scene metadata (Modland) ─────────────────────────────────────────────────
 
@@ -5976,7 +6790,7 @@ document.getElementById('btn-scene-apply')?.addEventListener('click', async (e) 
   }
 });
 
-// ── Metadata tab: game names from archive names (game-title lists) ───────────
+// ── Metadata: game names from archive names (game-title lists) ───────────
 
 const _GT_NAMES = { tosec: 'TOSEC', redump: 'Redump' };
 const _GT_FILES = { tosec: 'pack', redump: 'lists' };   // what its kept files are called
@@ -6189,7 +7003,7 @@ document.querySelectorAll('[data-gt-delete]').forEach(btn => btn.addEventListene
   }
 }));
 
-// ── Metadata tab: UADE song database (audacious-uade-tools) ──────────────────
+// ── Metadata: UADE song database (audacious-uade-tools) ──────────────────
 
 function _renderSongdbStatus(s) {
   const line = document.getElementById('md-songdb-status');
@@ -6286,13 +7100,15 @@ document.getElementById('md-songdb-apply')?.addEventListener('click', async (e) 
 });
 
 document.getElementById('md-songdb-reset')?.addEventListener('click', async (e) => {
-  if (!confirm(
+  const btn = e.currentTarget;   // (read before the await: it is null after)
+  if (!(await styledConfirm(
         'Remove the song database enrichment from your library?\n\n'
         + '• Artists, labels, albums and years it filled are cleared\n'
         + '• Song lengths stay (a track is re-measured when it is played)\n\n'
         + 'Your own edits are kept. This also turns OFF auto-apply after '
-        + 'scans, so it stays reset until you click Apply (or re-enable the toggle).')) return;
-  const btn = e.currentTarget; btn.disabled = true;
+        + 'scans, so it stays reset until you click Apply (or re-enable the toggle).',
+        { title: 'Reset song database enrichment', okLabel: 'Reset' }))) return;
+  btn.disabled = true;
   try {
     const res = await api('/admin/songdb/reset', { method: 'POST' });
     const s = await res.json().catch(() => null);
@@ -6310,7 +7126,7 @@ document.getElementById('md-songdb-reset')?.addEventListener('click', async (e) 
   } finally { btn.disabled = false; }
 });
 
-// ── Metadata tab: Demozoo scene groups + HVSC status/rescan ───────────────────
+// ── Metadata: Demozoo scene groups + HVSC status/rescan ───────────────────
 
 // (a build under way — this page's or the automatic one after an update — is
 // followed every 3 s until it ends)
@@ -6405,14 +7221,16 @@ document.getElementById('md-demozoo-apply')?.addEventListener('click', async (e)
 });
 
 document.getElementById('md-demozoo-reset')?.addEventListener('click', async (e) => {
-  if (!confirm(
+  const btn = e.currentTarget;   // (read before the await: it is null after)
+  if (!(await styledConfirm(
         'Remove ALL Demozoo enrichment from your library?\n\n'
         + '• Release years filled from Demozoo (reverted to the file’s own)\n'
         + '• Scene groups\n'
         + '• Auto-filled composers on scene modules\n\n'
         + 'Your own tag edits are kept. This also turns OFF auto-apply after '
-        + 'scans, so it stays reset until you click Apply (or re-enable the toggle).')) return;
-  const btn = e.currentTarget; btn.disabled = true;
+        + 'scans, so it stays reset until you click Apply (or re-enable the toggle).',
+        { title: 'Reset Demozoo enrichment', okLabel: 'Reset' }))) return;
+  btn.disabled = true;
   try {
     const res = await api('/admin/demozoo/reset', { method: 'POST' });
     const s = await res.json().catch(() => null);
@@ -6430,7 +7248,7 @@ document.getElementById('md-demozoo-reset')?.addEventListener('click', async (e)
   } finally { btn.disabled = false; }
 });
 
-// HVSC status/rescan mirrored into the Metadata tab (path setting stays in Renderers).
+// HVSC status/rescan mirrored into Metadata (path setting stays in Renderers).
 async function loadMdHvscStatus() {
   const line = document.getElementById('md-hvsc-status');
   if (!line) return;
@@ -6456,7 +7274,76 @@ document.getElementById('md-hvsc-rescan')?.addEventListener('click', async (e) =
   } finally { btn.disabled = false; }
 });
 
-// ── My Account (every signed-in user) ───────────────────────────────────────
+// ── Account (every signed-in user) ───────────────────────────────────────
+
+// ── Account: scrobble tokens ─────────────────────────────────────────────
+// The server never sends a token back, only whether one is saved
+// (``listenbrainz_token`` / ``lastfm_session_key`` booleans): each field's
+// placeholder and the line under it say so, read again after every save.
+const _TOKENS = [
+  { key: 'listenbrainz_token', input: 'setting-lb-token', state: 'setting-lb-token-state',
+    remove: 'btn-remove-lb-token', name: 'ListenBrainz token', service: 'ListenBrainz',
+    empty: 'Paste token to enable scrobbling' },
+  { key: 'lastfm_session_key', input: 'setting-lastfm-sk', state: 'setting-lastfm-sk-state',
+    remove: 'btn-remove-lastfm-sk', name: 'last.fm session key', service: 'last.fm',
+    empty: 'Paste session key to enable scrobbling' },
+];
+function _paintTokenState(u) {
+  for (const t of _TOKENS) {
+    const set = !!(u && u[t.key]);
+    const input = document.getElementById(t.input);
+    if (input) input.placeholder = set ? '(currently set — type to change)' : t.empty;
+    const box = document.getElementById(t.state);
+    const line = box?.querySelector('.token-state');
+    if (line) line.textContent = set ? 'Saved.' : 'Not set.';
+    const rm = document.getElementById(t.remove);
+    if (rm) {
+      rm.hidden = !set;
+      rm.setAttribute('aria-label', `Remove ${t.name}`);
+    }
+  }
+}
+// PUT /me/tokens with exactly ``body``'s fields; the reply's account (what is
+// saved now) repaints the fields and goes into Auth.user.
+async function _putTokens(body) {
+  const res = await api('/me/tokens', { method: 'PUT', body: JSON.stringify(body) });
+  const data = await res.json().catch(() => ({}));
+  const u = data && data.user;
+  if (u) {
+    if (Auth.user) {
+      Auth.user.listenbrainz_token = !!u.listenbrainz_token;
+      Auth.user.lastfm_session_key = !!u.lastfm_session_key;
+    }
+    _paintTokenState(u);
+  }
+  return u;
+}
+async function _saveTokens() {
+  const body = {};
+  for (const t of _TOKENS) {
+    const v = (document.getElementById(t.input)?.value || '').trim();
+    if (v) body[t.key] = v;
+  }
+  if (!Object.keys(body).length) {
+    const blanks = _TOKENS.map((t) => document.getElementById(t.input)).filter((el) => el && el.value);
+    if (blanks.length) {          // (only spaces typed: nothing to save, the fields are cleared)
+      blanks.forEach((el) => { el.value = ''; });
+      return true;
+    }
+    showMsg('admin-account-msg', 'Paste a token first.', 'err');
+    return false;
+  }
+  try {
+    await _putTokens(body);
+    for (const t of _TOKENS) { const el = document.getElementById(t.input); if (el) el.value = ''; }
+    const names = _TOKENS.filter((t) => t.key in body).map((t) => t.name);
+    showMsg('admin-account-msg', `Saved: ${names.join(' and ')}.`, 'ok');
+    return true;
+  } catch (err) {
+    showMsg('admin-account-msg', `Failed: ${err.message}`, 'err');
+    return false;
+  }
+}
 
 (function _wireAccount() {
   const info  = document.getElementById('my-account-info');
@@ -6473,40 +7360,34 @@ document.getElementById('md-hvsc-rescan')?.addEventListener('click', async (e) =
     // name containing markup would render (stored-XSS).
     const safeName = _esc(u.display_name || u.username);
     const safeRole = _esc(u.role);
-    info.innerHTML = `Signed in as <strong>${safeName}</strong> · role <code>${safeRole}</code>.  ` +
-      'Tokens are stored per-user and used to forward your plays to last.fm and/or ListenBrainz.';
-    // ``listenbrainz_token`` and ``lastfm_session_key`` come back as
-    // booleans from the API (presence flag, not the value), so we only
-    // show a placeholder hint when one is set.
-    lbEl.placeholder = u.listenbrainz_token ? '(currently set — type to change)'
-                                            : 'Paste token to enable scrobbling';
-    fmEl.placeholder = u.lastfm_session_key ? '(currently set — type to change)'
-                                            : 'Paste session key to enable scrobbling';
+    info.innerHTML = `Signed in as <strong>${safeName}</strong> · role <code>${safeRole}</code>.`;
+    _paintTokenState(u);
   }
 
-  save?.addEventListener('click', async () => {
-    const lb = lbEl.value.trim();
-    const fm = fmEl.value.trim();
-    try {
-      const res = await api('/me/tokens', {
-        method: 'PUT',
-        body: JSON.stringify({
-          listenbrainz_token: lb,
-          lastfm_session_key: fm,
-        }),
-      });
-      if (!res.ok) {
-        const data = await res.json().catch(() => ({}));
-        showMsg('admin-account-msg', `Failed: ${data.detail || res.status}`, 'err');
-        return;
+  // Save sends only the tokens typed: a blank field leaves its saved token as
+  // it is (PUT /me/tokens changes only the fields it is sent).  Remove is its
+  // own button.
+  save?.addEventListener('click', () => _saveForm('tokens'));
+  for (const t of _TOKENS) {
+    document.getElementById(t.remove)?.addEventListener('click', async (e) => {
+      const btn = e.currentTarget;
+      const ok = await styledConfirm(
+        `Remove your ${t.name}? Your plays stop going to ${t.service} until you paste a new one.`,
+        { title: `Remove ${t.name}`, okLabel: 'Remove' });
+      if (!ok) return;
+      btn.disabled = true;
+      try {
+        await _putTokens({ [t.key]: '' });
+        showMsg('admin-account-msg', `Removed the ${t.name}.`, 'ok');
+        // (Remove is hidden now: the focus goes to the token's field)
+        if (btn.hidden) document.getElementById(t.input)?.focus({ preventScroll: true });
+      } catch (err) {
+        showMsg('admin-account-msg', `Not removed: ${err.message}`, 'err');
+      } finally {
+        btn.disabled = false;
       }
-      showMsg('admin-account-msg', 'Scrobble tokens saved.', 'ok');
-      lbEl.value = '';
-      fmEl.value = '';
-    } catch (err) {
-      showMsg('admin-account-msg', `Network error: ${err.message}`, 'err');
-    }
-  });
+    });
+  }
 
   cpw?.addEventListener('click', async () => {
     const r = await styledPasswordDialog({
@@ -6518,22 +7399,63 @@ document.getElementById('md-hvsc-rescan')?.addEventListener('click', async (e) =
     if (!r) return;
     try {
       await Auth.changePassword(r.current, r.password);
-      showMsg('admin-account-msg', 'Password updated.', 'ok');
+      showMsg('account-password-msg', 'Password updated.', 'ok');
       _afterOwnPasswordChange();
     } catch (err) {
-      showMsg('admin-account-msg', `Failed: ${err.message}`, 'err');
+      showMsg('account-password-msg', `Failed: ${err.message}`, 'err');
     }
   });
 })();
 
-// ── Subsonic app password (My Account, and the non-admin Preferences dialog) ──
+// Settings › Account: who is signed in, whether a password can be changed
+// here, the scrobble tokens' state, and whether the Subsonic service is on
+// (/api/ui-config ``subsonic`` — the boot's answer, app.js __sbConfigP).
+function _paintAccount() {
+  const u = Auth.user;
+  if (!u) return;
+  // (who is signed in: drawn again each time — another account may have signed in on this page)
+  const info = document.getElementById('my-account-info');
+  if (info) info.innerHTML = `Signed in as <strong>${_esc(u.display_name || u.username)}</strong> · role <code>${_esc(u.role)}</code>.`;
+  const usr = document.getElementById('subsonic-username');
+  if (usr) usr.textContent = u.username;
+  const note = accountPasswordNote(u, { passwordHidden: Auth.passwordHidden });
+  const row = document.getElementById('account-password-row');
+  const noteEl = document.getElementById('account-password-note');
+  if (row) row.hidden = !!note;
+  if (noteEl) { noteEl.hidden = !note; noteEl.textContent = note || ''; }
+  // (the Subsonic card: no SoniqBoom password here → an app password or a key)
+  const kind = document.getElementById('subsonic-password-kind');
+  if (kind) kind.textContent = note ? 'an app password or an API key (below)' : 'your SoniqBoom password';
+  const hint = document.getElementById('subsonic-password-hint');
+  if (hint) hint.hidden = !!note;
+  _paintTokenState(u);
+  const off = document.getElementById('account-subsonic-off');
+  Promise.resolve(window.__sbConfigP)
+    .then((c) => { if (off) off.hidden = !(c && c.subsonic === false); })
+    .catch(() => {});
+}
+
+// Settings › Services › Public address: what Users › Sign-in holds (read-only
+// here; "Edit" goes there).
+async function _loadPublicAddress() {
+  const el = document.getElementById('services-public-address-value');
+  if (!el) return;
+  try {
+    const d = await (await api('/auth/sso/settings')).json();
+    el.textContent = d.public_base_url || 'Not set: links start with the address SoniqBoom was opened at.';
+    el.classList.toggle('is-unset', !d.public_base_url);
+  } catch (err) {
+    el.textContent = `Couldn't read it: ${err.message}`;
+  }
+}
+
+// ── Subsonic app password (Settings › Account) ───────────────────────────────
 // Subsonic apps that sign in with a token (``t = md5(password + salt)``) cannot
 // use the scrypt-hashed login password, so each user may set a separate Subsonic
 // app password (PUT /api/me/subsonic-password; the server only ever reports
 // WHETHER one is set).  We generate a random one here and show it once, with
-// Copy; the revealed value is wiped when the panel or dialog closes.  Replacing
-// or removing one takes a second click within a few seconds (no modal, so this
-// works inside the Preferences dialog too).
+// Copy; the revealed value is wiped when Settings closes.  Replacing or
+// removing one takes a second click within a few seconds (no modal).
 const _subsonicPwReveals = new Set();
 const _pwGates = new Set();              // the "your password" rows (_pwGate)
 function _clearRevealedSecrets() {
@@ -6579,7 +7501,7 @@ function _randomSubsonicPassword(len = 24) {
 // Making an app password or an API key asks for the SoniqBoom password again
 // (the server refuses without it, so a browser left signed in can't make a
 // credential that outlives the session).  An inline row after ``after`` — no
-// modal, so it works inside the Preferences dialog too.  open() shows it;
+// modal.  open() shows it;
 // OK / Enter runs ``submit(password)``, which answers true (done: the row
 // closes) or an error text (shown in the block's message line; the row stays).
 // Cancel / Escape closes it, and the typed value is wiped whenever it closes.
@@ -6631,10 +7553,10 @@ function _pwGate(after, msgId, okLabel, cancelLabel, submit) {
   const gate = {
     open(from) {
       opener = from || null;
-      // An account single sign-on created has no password anyone knows: the
-      // server takes a recent sign-in at the provider instead (api/users.py
-      // _verify_own_password).
-      if (['oidc', 'proxy'].includes(Auth.user?.auth_source)) {
+      // An account single sign-on created has no password anyone knows
+      // (until an administrator sets one): the server takes a recent sign-in
+      // at the provider instead (api/users.py _verify_own_password).
+      if (ssoOnlyAccount(Auth.user)) {
         if (busy) return;
         busy = true;
         Promise.resolve(submit('')).catch((err) => err?.message || String(err))
@@ -6794,7 +7716,7 @@ _mountSubsonicPassword(document.getElementById('my-subsonic-password'), 'acct');
 // Per-user keys an app sends as ``apiKey=`` instead of a username + password
 // (/api/me/api-keys).  A new key is shown once, with Copy — the server keeps only
 // its hash — and wiped with the other revealed secrets; revoking one signs that
-// app out.  The list is read when the block mounts and each time the System tab
+// app out.  The list is read when the block mounts and each time Account
 // is shown again; a server without key support hides the block.
 const _apiKeyRefreshers = [];
 function _fmtWhen(sec) {
@@ -6951,7 +7873,7 @@ function _mountApiKeys(host, idPrefix) {
 }
 
 // Public share links (share_dialog.js, loaded on first use): the user's own
-// under My Account and Preferences, everyone's under Users (admins).  Hidden
+// under Account, everyone's under Users (admins).  Hidden
 // while sharing is off (the list answers 404).
 function _mountShares(host, opts = {}) {
   if (!host) return;
@@ -6971,8 +7893,8 @@ function _mountShares(host, opts = {}) {
 _mountShares(document.getElementById('my-shares'));
 
 // Channels (channels.js, loaded on first use): the user's own under My
-// Account and Preferences, everyone's under Users (admins).  Hidden while
-// there is nothing to show.
+// Account (hidden while there is nothing to show), everyone's under
+// Services › Channels (admins; _mountSystemChannels below).
 function _mountChannels(host, opts = {}) {
   if (!host) return;
   import('./channels.js')
@@ -6981,14 +7903,37 @@ function _mountChannels(host, opts = {}) {
 }
 _mountChannels(document.getElementById('my-channels'));
 
-// ── Users tab (admin-only) ───────────────────────────────────────────────────
+// Settings › Services › Channels (admins): every account's channels, shown even
+// with none, what plays looked at again every 5 s while Services is on
+// screen (mountChannelsList's poll skips a hidden list: another tab, Settings
+// closed).  Mounted on first open, then refreshed on each.
+function _mountSystemChannels() {
+  const host = document.getElementById('system-channels');
+  if (!host) return;
+  if (!host.dataset.mounted) {
+    host.dataset.mounted = '1';
+    _mountChannels(host, { all: true, keep: true, pollMs: 5000 });
+  } else {
+    document.dispatchEvent(new CustomEvent('sb:channels-changed'));
+  }
+}
+
+// ── Users (admin-only) ───────────────────────────────────────────────────────
 
 async function loadUsers() {
   loadAccountSettings();
-  // Settings › Users › Sign-in (proxy header, OpenID Connect)
-  import('./sso_settings.js')
-    .then((m) => m.loadSsoSettings(document.getElementById('sso-settings'), { api, showMsg }))
-    .catch(() => {});
+  // Settings › Users › Sign-in (proxy header, OpenID Connect): drawn again
+  // only while it holds no unsaved changes (_forms); each drawing — the load,
+  // a save — is its baseline.
+  if (!_forms.isDirty('sso')) {
+    import('./sso_settings.js')
+      .then((m) => m.loadSsoSettings(document.getElementById('sso-settings'), {
+        api, showMsg, onRender: () => {
+          mountRowHelp(document.getElementById('sso-settings'));
+          _forms.markClean('sso');
+        } }))
+      .catch(() => {});
+  }
   {
     const host = document.getElementById('all-shares');
     const sect = document.getElementById('all-shares-section');
@@ -6998,17 +7943,6 @@ async function loadUsers() {
       _mountShares(host, { all: true, section: sect });
     } else if (host) {
       document.dispatchEvent(new CustomEvent('sb:shares-changed'));
-    }
-  }
-  {
-    const host = document.getElementById('all-channels');
-    const sect = document.getElementById('all-channels-section');
-    if (host && !host.dataset.mounted) {
-      host.dataset.mounted = '1';
-      host.hidden = true;
-      _mountChannels(host, { all: true, section: sect });
-    } else if (host) {
-      document.dispatchEvent(new CustomEvent('sb:channels-changed'));
     }
   }
   const list = document.getElementById('users-list');
@@ -7436,6 +8370,20 @@ function _renderUserRow(u) {
   return tr;
 }
 
+// Users › Accounts › "Add user": opens the form in place, above the list.
+function _setAddUserOpen(on, { focus = true } = {}) {
+  const btn = document.getElementById('btn-users-add');
+  const form = document.getElementById('users-new-form');
+  if (!btn || !form) return;
+  form.hidden = !on;
+  btn.setAttribute('aria-expanded', on ? 'true' : 'false');
+  if (!focus) return;
+  try { (on ? document.getElementById('users-new-username') : btn).focus(); } catch (_) {}
+}
+document.getElementById('btn-users-add')?.addEventListener('click', (e) => {
+  _setAddUserOpen(e.currentTarget.getAttribute('aria-expanded') !== 'true');
+});
+
 document.getElementById('users-new-form')?.addEventListener('submit', async (e) => {
   e.preventDefault();
   const submit   = document.getElementById('users-new-submit');
@@ -7459,6 +8407,7 @@ document.getElementById('users-new-form')?.addEventListener('submit', async (e) 
     for (const id of ['users-new-username', 'users-new-password', 'users-new-display']) {
       document.getElementById(id).value = '';
     }
+    _setAddUserOpen(false);
     loadUsers();
   } catch (err) {
     showMsg('users-new-msg', `Couldn't add the user: ${_apiErrText(err)}`, 'err');
@@ -7516,5 +8465,234 @@ function _passwordError(err) {
   if (m) return _httpStatusError(parseInt(m[1], 10), err.message);
   return err?.message || 'Password update failed.';
 }
+
+// ── Unsaved changes in grouped forms ────────────────────────────────────────
+// The forms with their own Save button (settings_forms.js FormGuard).  One
+// with unsaved changes is never refilled from the server (a tab switch, a
+// poll), shows "Unsaved changes · Save · Discard" under its Save button, and
+// puts a dot on its page's rail entry ("unsaved changes").  Closing Settings, Restart now, an upgrade and
+// signing out ask first ("Keep editing" / "Discard" / "Save"); leaving the
+// page asks the browser's own question.
+
+// Renderers › Advanced: engine paths: the engines whose path can be set.
+const _RENDERER_PATH_NAMES = ['uade123', 'gme', 'adplay', 'psgplay', 'sc68',
+  'zxtune123', 'kssrender', 'dsfrender', 'milkyrender', 'mlrender', 'mdxrender',
+  'gt2reloc', 'sunvoxrender', 'furnace', 'xmprender', 'sawteethrender',
+  'soundmonrender', 'midirender'];
+
+const _byIds = (...ids) => () => ids.map((id) => document.getElementById(id)).filter(Boolean);
+const _barAfter = (id) => () => document.getElementById(id)?.parentElement || null;
+const _rowOf = (id) => () => document.getElementById(id)?.closest('.admin-setting') || null;
+
+// key → { label (in the close question), tab, fields, save, barAfter, afterRestore }
+const _FORM_SPECS = {
+  hvsc: { label: 'HVSC song lengths', tab: 'tab-renderers',
+    fields: _byIds('hvsc-source-local', 'hvsc-source-online', 'setting-hvsc-path'),
+    save: () => _saveHvscSource(), barAfter: _barAfter('btn-save-hvsc'),
+    afterRestore: () => { _hvscRadioDirty = false; _hvscShowSource(_hvscSourceChoice()); } },
+  sid: { label: 'SID fidelity', tab: 'tab-renderers',
+    fields: _byIds('setting-sid-model', 'setting-sid-model-force', 'setting-sid-filter',
+                   'setting-sid-fcurve', 'setting-sid-digiboost'),
+    save: () => _saveSidOptions(), barAfter: _barAfter('btn-save-sidfid') },
+  render: { label: 'Amiga, stereo and endings', tab: 'tab-renderers',
+    fields: _byIds('setting-amiga-resampler', 'setting-stereo-width', 'setting-tracker-loops',
+                   'setting-tracker-fade', 'setting-chip-loops', 'setting-chip-fade', 'setting-sid-fade'),
+    save: () => _saveRenderOptions(), barAfter: _barAfter('btn-save-render-options') },
+  midi: { label: 'MIDI synths', tab: 'tab-renderers',
+    fields: _byIds('setting-midi-synth', 'setting-game-midi-synth', 'setting-mt32-rom-dir'),
+    save: () => _saveMidiSynths(), barAfter: _barAfter('btn-save-midi-synths'),
+    afterRestore: () => loadMt32State() },   // (the ROM line: the saved folder's again)
+  paths: { label: 'Engine paths', tab: 'tab-renderers',
+    fields: () => _RENDERER_PATH_NAMES.map((n) => document.getElementById(`setting-path-${n}`)).filter(Boolean),
+    save: () => _saveRendererPaths(), barAfter: _barAfter('btn-save-renderer-paths') },
+  convcache: { label: 'Conversion cache size', tab: 'tab-storage',
+    fields: _byIds('setting-conv-cache-mb'),
+    save: () => _applyConvCacheSize(), barAfter: _rowOf('btn-conv-cache-apply') },
+  remotecache: { label: 'Remote cache size', tab: 'tab-storage',
+    fields: _byIds('setting-remote-cache-mb'),
+    save: () => _applyRemoteCacheSize(), barAfter: _rowOf('btn-remote-cache-apply') },
+  tokens: { label: 'Scrobble tokens', tab: 'tab-account',
+    fields: _byIds('setting-lb-token', 'setting-lastfm-sk'),
+    save: () => _saveTokens(), barAfter: _barAfter('btn-save-account') },
+  discogs: { label: 'Discogs token', tab: 'tab-metadata',
+    fields: _byIds('setting-discogs-token'),
+    save: () => _saveDiscogs(), barAfter: _barAfter('btn-discogs-save') },
+  igdb: { label: 'IGDB credentials', tab: 'tab-metadata',
+    fields: _byIds('setting-igdb-client-id', 'setting-igdb-client-secret'),
+    save: () => _saveIgdb(), barAfter: _barAfter('btn-igdb-save') },
+  watchtower: { label: 'Watchtower', tab: 'tab-about',
+    fields: _byIds('setting-watchtower-url', 'setting-watchtower-token'),
+    save: async () => (await import('./update_notice.js')).saveWatchtower(),
+    barAfter: _barAfter('btn-watchtower-save') },
+  sso: { label: 'Sign-in', tab: 'tab-users',
+    // (the per-account email fields save as they change: not part of it)
+    fields: () => [...(document.getElementById('sso-settings')?.querySelectorAll(
+      '.sso-grid input, .sso-grid select') || [])],
+    save: async () => (await import('./sso_settings.js')).saveSsoSettings(),
+    barAfter: () => document.getElementById('sso-save')?.parentElement || null },
+};
+for (const [key, spec] of Object.entries(_FORM_SPECS)) {
+  // (Sign-in is drawn when Users opens: its first drawing is its baseline)
+  _forms.register(key, spec, { baseline: key !== 'sso' });
+}
+
+// Save a form through its own save; saved, its fields are the new baseline
+// but for one typed in meanwhile (FormGuard.save — a Discard meanwhile waits
+// for the answer).
+async function _saveForm(key) {
+  const spec = _forms.spec(key);
+  if (!spec) return false;
+  return _forms.save(key, () => spec.save());
+}
+
+function _formBar(key, spec) {
+  if (spec._bar && spec._bar.isConnected) return spec._bar;
+  const after = spec.barAfter?.();
+  if (!after) return null;
+  const bar = document.createElement('div');
+  bar.className = 'form-unsaved-bar';
+  bar.setAttribute('role', 'group');
+  bar.setAttribute('aria-label', `${spec.label}: unsaved changes`);
+  bar.hidden = true;
+  const txt = document.createElement('span');
+  txt.className = 'form-unsaved-text';
+  txt.textContent = 'Unsaved changes';
+  const saveBtn = document.createElement('button');
+  saveBtn.type = 'button';
+  saveBtn.className = 'form-unsaved-save';
+  saveBtn.textContent = 'Save';
+  saveBtn.addEventListener('click', async () => {
+    saveBtn.disabled = true;
+    try { await _saveForm(key); } finally { saveBtn.disabled = false; }
+  });
+  const discard = document.createElement('button');
+  discard.type = 'button';
+  discard.className = 'btn-secondary form-unsaved-discard';
+  discard.textContent = 'Discard';
+  discard.addEventListener('click', () => _forms.restore(key));
+  bar.append(txt, saveBtn, discard);
+  after.insertAdjacentElement('afterend', bar);
+  spec._bar = bar;
+  return bar;
+}
+
+function _paintUnsaved(key, dirty, spec) {
+  const bar = _formBar(key, spec);
+  if (bar) {
+    // (focus on a button of the bar that goes moves to the form's first field)
+    if (!dirty && bar.contains(document.activeElement)) {
+      let first = null;
+      try { first = (spec.fields() || []).find((el) => el && el.offsetParent !== null) || null; } catch (_) { /* none */ }
+      try { (first || adminPanel).focus({ preventScroll: true }); } catch (_) {}
+    }
+    bar.hidden = !dirty;
+  }
+  _paintRailDots();
+}
+
+// A dot on the rail entry of each page holding a form with unsaved changes.
+function _paintRailDots() {
+  const dirty = new Set();
+  for (const [, f] of _forms.forms) if (f.dirty && f.spec.tab) dirty.add(pageOf(f.spec.tab));
+  for (const [page] of PAGES) _setRailBadge(page, 'unsaved', dirty.has(page) ? 'unsaved changes' : null);
+}
+
+// Typing and choosing re-check the form the field belongs to.
+function _onFormEdit(e) {
+  const t = e.target;
+  if (!(t instanceof Element) || !t.matches('input, select, textarea')) return;
+  for (const [key, f] of _forms.forms) {
+    let els = [];
+    try { els = f.spec.fields(); } catch (_) { /* none */ }
+    if (els.includes(t)) { _forms.noteEdit(key, t); _forms.check(key); }
+  }
+}
+adminPanel?.addEventListener('input', _onFormEdit);
+adminPanel?.addEventListener('change', _onFormEdit);
+
+// Show a form: its page, and its bar scrolled into view in the body.
+function _showForm(key) {
+  const spec = _forms.spec(key);
+  if (!spec) return;
+  if (pageOf(spec.tab) !== _page) _showPage(spec.tab, { scroll: false });
+  _openFolds(spec.barAfter?.());
+  requestAnimationFrame(() => {
+    scrollIntoScroller(spec._bar && !spec._bar.hidden ? spec._bar : spec.barAfter?.(), { block: 'center' });
+    // (the focus goes to what was changed — back inside the panel)
+    const el = _forms.firstChanged(key);
+    try { (el && el.offsetParent !== null ? el : spec._bar?.querySelector('.form-unsaved-save'))?.focus({ preventScroll: true }); } catch (_) {}
+  });
+}
+
+// Before Settings closes, the server restarts or the account signs out:
+// unsaved forms are saved, discarded, or kept (the answer false: stay).
+// Before a restart or a sign-out, a save already under way is waited for
+// first (its request would otherwise reach the server after the restart's or
+// the sign-out's — or be refused by it): the question is then about what is
+// still unsaved, and a Discard is done before the restart or sign-out goes
+// out (the fields and the server agree on the values from before it).  A
+// wait longer than a moment says so (a toast); a save still under way after
+// _LEAVE_SAVE_WAIT_MS stops the restart or sign-out (the answer false, a
+// toast says why) — its request would reach the server after it.  (A second
+// restart or sign-out asked for during that wait — no dialog is up then — is
+// not done twice: its answer is false.)
+const _LEAVE_SAVE_WAIT_MS = 10000;
+let _unsavedAsking = null;
+let _leaveWaiting = false;
+async function _leaveAfterSaves() {
+  _leaveWaiting = true;
+  const note = setTimeout(() => { try { Toast.info('Waiting for a settings save to finish…'); } catch (_) {} }, 400);
+  try {
+    if (await _forms.whenSaved(_LEAVE_SAVE_WAIT_MS)) return true;
+  } finally { clearTimeout(note); _leaveWaiting = false; }
+  try { Toast.error('A settings save is still under way — try again in a moment.'); } catch (_) {}
+  return false;
+}
+function _resolveUnsaved(action = 'close') {
+  const leaving = action === 'restart' || action === 'sign-out';
+  if (leaving && _leaveWaiting) return Promise.resolve(false);
+  if (!_forms.anyDirty() && !(leaving && _forms.anySaving())) return Promise.resolve(true);
+  if (_unsavedAsking) return _unsavedAsking;         // one question at a time
+  _unsavedAsking = (async () => {
+    if (leaving) {
+      if (!(await _leaveAfterSaves())) return false;
+      if (!_forms.anyDirty()) return true;
+    }
+    const keys = _forms.dirtyKeys();
+    const names = keys.map((k) => _forms.spec(k).label);
+    const after = action === 'restart' ? ' before the restart'
+      : action === 'sign-out' ? ' before you sign out' : '';
+    const choice = await styledChoice(
+      `These settings have changes that are not saved: ${names.join(', ')}.\n\nSave them${after}, or discard them?`,
+      { title: 'Unsaved changes', okLabel: 'Save', altLabel: 'Discard', cancelLabel: 'Keep editing' });
+    if (choice === 'cancel') { if (_isOpen) _showForm(keys[0]); return false; }
+    if (choice === 'alt') {
+      keys.forEach((k) => _forms.restore(k));
+      // (a Discard of a form whose save is still under way is done when it
+      // answers — before the restart or sign-out goes out)
+      // (only after the save the Discard waited for answered — the
+      // restart's and the sign-out's request go out after it)
+      if (leaving && !(await _leaveAfterSaves())) return false;
+      return true;
+    }
+    for (const k of keys) {
+      let saved = false;
+      try { saved = await _saveForm(k); } catch (err) { console.warn('[settings] save failed', k, err); }
+      if (!saved) { if (_isOpen) _showForm(k); return false; }
+    }
+    return true;
+  })();
+  return _unsavedAsking.finally(() => { _unsavedAsking = null; });
+}
+// (auth.js's sign-out and update_notice.js's upgrade ask through this)
+window.__sbSettingsLeave = (action) => _resolveUnsaved(action);
+// (library.js's Back keeps its view while Settings is open: Back closes Settings)
+window.__sbSettingsOpen = () => _isOpen;
+
+window.addEventListener('beforeunload', (e) => {
+  if (!_forms.anyDirty()) return;
+  e.preventDefault();
+  e.returnValue = '';
+});
 
 export const Admin = { open };

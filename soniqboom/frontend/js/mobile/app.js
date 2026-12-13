@@ -57,6 +57,20 @@ import { mountRadio }      from './views/radio.js';
 import { mountQueue }      from './views/queue.js';
 import { mountNowPlaying } from './views/nowplaying.js';
 import { mountSettings }   from './views/settings.js';
+import { viewStep, adoptViewEntry, keepScreenOn, KEEP_SCREEN_KEY } from './nav.js';
+import { castOn, paintCastEntries } from '../cast_entry.js';
+import { registerPhoneWorker, OfflineBanner } from './offline_shell.js';
+
+// [m-config] The page's one /api/ui-config answer, asked for once signed in:
+// ``window.__sbConfigP`` resolves to it (rejects when the request failed).
+// It is promised here, before the first await, so cast_picker.js (a deferred
+// classic script that runs while this module waits for the sign-in) finds it
+// and asks for no Cast session while this run has Cast off (ui-config
+// ``cast``) — nor while signed out (a 401); share_link.js reads the sharing
+// flag from it.  (The desktop page's app.js does the same.)
+let _cfgSettle = null;
+window.__sbConfigP = new Promise((res, rej) => { _cfgSettle = { res, rej }; });
+window.__sbConfigP.catch(() => {});
 
 // ── DOM refs ──────────────────────────────────────────────────────────────
 const tabs        = document.querySelectorAll('.m-tab');
@@ -76,6 +90,7 @@ const sheetBg     = document.getElementById('m-sheet-backdrop');
 const sheetTitle  = document.getElementById('m-sheet-title');
 const sheetList   = document.getElementById('m-sheet-actions');
 const sheetCancel = document.getElementById('m-sheet-cancel');
+const sheetText   = document.getElementById('m-sheet-text');
 
 
 // ── View routing ──────────────────────────────────────────────────────────
@@ -95,12 +110,55 @@ if (settingsBtn) settingsBtn.addEventListener('click', () => activate('settings'
 const _mounted = {};
 let _current = null;
 
-function activate(viewName) {
+// [m-view-history] Opening Now Playing or Settings from another view puts one
+// entry in the history, so the system Back returns there (nav.js viewStep —
+// the rules).  ``_navToken``: this page load's (an entry left by an earlier
+// load is not ours); ``_viewConsume``: a Back this page started to go over its
+// own entry (the view it leads to is already shown) — that popstate is no
+// one's to act on; ``_viewBackWanted``: that Back waits for the action
+// sheet's own Back to end; ``_viewThen``: what runs once it has.  A switch
+// asked while the sheet's Back is under way waits for it (``_navDeferred``).
+// Every popstate answered here carries ``sbView``, so the Library's handler
+// (views/library.js) leaves it alone.
+const _navToken = Math.random().toString(36).slice(2, 10);
+let _viewConsume = false, _viewBackWanted = false, _viewThen = null, _viewThenTimer = 0;
+let _navDeferred = null;
+
+function _runThen(fn) {
+  if (typeof fn !== 'function') return;
+  try { fn(); } catch (err) { console.error(err); }
+}
+
+// ``push``: false for a switch the history made (Back / Forward); ``then``:
+// runs once the history is settled (a view that opens something in another
+// — the Now Playing sheet's "Go to artist").
+function activate(viewName, { push = true, then = null, late = false } = {}) {
   const v = VIEWS[viewName];
   if (!v) return;
+  // (the action sheet is taking its own entry out: after that — or a moment,
+  // should its Back not come)
+  if (push && _sheetBack && !late) {
+    const d = _navDeferred = { viewName, then };
+    setTimeout(() => { if (_navDeferred === d) { _navDeferred = null; activate(d.viewName, { then: d.then, late: true }); } }, 1500);
+    return;
+  }
+  const prev = _current;
   // The shown view's key pressed again (the Library: back to the top of its list).
   const again = _current === viewName && !!_mounted[viewName];
   _current = viewName;
+
+  // The history first (a view's own entries — the Library's — follow it).
+  let step = { op: 'replace' };
+  if (location.hash !== `#${viewName}`) {
+    step = viewStep({ prev, next: viewName, state: history.state, token: _navToken, push });
+    try {
+      if (step.op === 'push') history.pushState(step.state, '', `#${viewName}`);
+      else if (step.op === 'back') {
+        _viewConsume = true;
+        if (_sheetBack) _viewBackWanted = true; else history.back();
+      } else history.replaceState(history.state, '', `#${viewName}`);
+    } catch (_) { step = { op: 'replace' }; _viewConsume = false; _viewBackWanted = false; }
+  }
 
   views.forEach(el => el.classList.toggle('active', el === v.el));
   tabs.forEach(t => {
@@ -116,23 +174,43 @@ function activate(viewName) {
     if (viewName === 'settings') settingsBtn.setAttribute('aria-current', 'page'); else settingsBtn.removeAttribute('aria-current');
   }
 
+  // Notify view it's been re-shown — useful for queue/nowplaying refresh.
+  // (After a Back over a view's entry, once it is over: the Library puts in
+  // or takes out its own entry then — before, it would stack one on the
+  // entry being left.)
+  let notify = null;
   if (!_mounted[viewName]) {
     v.mount(v.el, { showSheet, hideSheet, sheetOpen: () => !sheet.classList.contains('hidden'),
-                    toast: showToast, navigate: activate });
+                    toast: showToast, navigate: (name, then) => activate(name, { then }) });
     _mounted[viewName] = true;
+    // (the Library, mounted while the entry it goes back to was not the
+    // current one yet — a reload on Now Playing, then its tab: it looks at
+    // its entry again once there, and takes out one of its own left over)
+    if (step.op === 'back' && viewName === 'library') notify = () => v.el.dispatchEvent(new CustomEvent('viewactive'));
   } else {
-    // Notify view it's been re-shown — useful for queue/nowplaying refresh
-    v.el.dispatchEvent(new CustomEvent('viewactive'));
-    if (again) v.el.dispatchEvent(new CustomEvent('viewreselect'));
+    notify = () => {
+      v.el.dispatchEvent(new CustomEvent('viewactive'));
+      if (again) v.el.dispatchEvent(new CustomEvent('viewreselect'));
+    };
   }
+  // The screen stays on while music plays only as Settings › Playback says
+  // (by default while Now Playing shows): asked again at every switch.
+  try { Player.refreshWake?.(); } catch (_) { /* older player */ }
 
-  // Sync URL hash for deep-linking / back button.  The entry's state stays:
-  // the Library keeps one there while a folder or a group is open (so the
-  // system Back goes up a level — views/library.js).
-  if (location.hash !== `#${viewName}`) {
-    history.replaceState(history.state, '', `#${viewName}`);
-  }
+  if (step.op === 'back') {
+    // (after the Back went over the entry — or a moment, should it not come)
+    clearTimeout(_viewThenTimer);
+    _viewThen = () => { _runThen(notify); _runThen(then); };
+    _viewThenTimer = setTimeout(() => { const t = _viewThen; _viewThen = null; _viewConsume = false; _viewBackWanted = false; _runThen(t); }, 1500);
+  } else { _runThen(notify); _runThen(then); }
 }
+
+// Settings › Playback "Keep the screen on" (nav.js keepScreenOn).
+Player.setWakePolicy?.(() => {
+  let choice = null;
+  try { choice = localStorage.getItem(KEEP_SCREEN_KEY); } catch (_) { /* storage off: the default */ }
+  return keepScreenOn(choice, _current);
+});
 
 tabs.forEach(t => t.addEventListener('click', () => activate(t.dataset.view)));
 
@@ -152,8 +230,10 @@ function renderMini(track) {
   // Radio takes precedence: while a station plays it's the active source.
   if (MobileRadio.active) { renderMiniStation(MobileRadio.station); return; }
   // A loaded track shows while the element holds it (a track whose element
-  // lost its source can't be resumed: no dead ▶).
-  const resumable = track && (Player.playing || (Player.audio && Player.audio.getAttribute('src')));
+  // lost its source can't be resumed: no dead ▶) — or while it starts (a
+  // render or a conversion: the element gets its source later).
+  const resumable = track && (Player.playing || Player.isStarting === true
+                              || (Player.audio && Player.audio.getAttribute('src')));
   // Nothing loaded, but a queue waits (restored after a reload, resumed from
   // another device, or parked when a station took the output — player.js
   // _parkForExternalAudio): show the track ▶ starts — playPause starts exactly
@@ -172,6 +252,7 @@ function renderMini(track) {
     const dur = Number(cued.duration) || 0;
     miniProg.style.width = `${dur > 0 ? Math.min(100, ((Player.cuedSec || 0) / dur) * 100) : 0}%`;
   }
+  else paintMiniPlay();
   mini.classList.remove('hidden');
   delete mini.dataset.src;
   forgetStationArt(miniArt);
@@ -376,10 +457,31 @@ function _renderMiniCued() {
 }
 Player.on('cue', _renderMiniCued);
 Player.on('queuechange', _renderMiniCued);
+// The play key: ▶ / ❚❚ and its lamp (mobile.css) — lit while playing, and
+// blinking amber while a track is still starting (Player.isStarting: a render
+// or a conversion under way; a press then leaves the start alone, as on the
+// desktop's bar).  ``playing``: the statechange's value.
+function paintMiniPlay(playing = Player.playing) {
+  const starting = Player.isStarting === true;
+  miniPlay.textContent = playing || starting ? PAUSE_GLYPH : PLAY_GLYPH;
+  mini.dataset.state = starting ? 'starting' : playing ? 'playing' : 'paused';
+  if (starting) {
+    miniPlay.setAttribute('aria-busy', 'true');
+    miniPlay.setAttribute('aria-label', 'Starting\u2026');
+  } else {
+    miniPlay.removeAttribute('aria-busy');
+    miniPlay.setAttribute('aria-label', 'Play/Pause');
+  }
+}
+Player.on('startingchange', ({ starting } = {}) => {
+  if (MobileRadio.active) return;
+  // (the first start of a session: the mini player shows from here)
+  if (starting && mini.classList.contains('hidden') && Player.currentTrack) renderMini(Player.currentTrack);
+  else paintMiniPlay();
+});
 Player.on('statechange', ({ playing }) => {
   if (MobileRadio.active) return;         // radio owns the transport while active
-  miniPlay.textContent = playing ? PAUSE_GLYPH : PLAY_GLYPH;
-  mini.dataset.state = playing ? 'playing' : 'paused';    // (the play key's lamp, mobile.css)
+  paintMiniPlay(playing);
   // 'trackchange' fires before the source is on the element, so the very first
   // play of a session found nothing resumable and left the mini hidden: show
   // it once playback has actually started.
@@ -402,6 +504,8 @@ MobileRadio.on('state',  () => {
   if (MobileRadio.active) {
     miniPlay.textContent = MobileRadio.playing ? PAUSE_GLYPH : PLAY_GLYPH;
     mini.dataset.state = MobileRadio.playing ? 'playing' : 'paused';
+    miniPlay.removeAttribute('aria-busy');
+    miniPlay.setAttribute('aria-label', 'Play/Pause');
   }
 });
 
@@ -421,8 +525,15 @@ mini.addEventListener('click', (e) => {
 });
 
 // ── Action sheet ──────────────────────────────────────────────────────────
-function showSheet({ title = 'Actions', actions = [] }) {
+// ``text``: a note under the title (a sheet of no actions: only Cancel).
+function showSheet({ title = 'Actions', text = '', actions = [] }) {
   sheetTitle.textContent = title;
+  if (sheetText) {
+    sheetText.textContent = text || '';
+    sheetText.hidden = !text;
+    if (text) sheet.setAttribute('aria-describedby', 'm-sheet-text');
+    else sheet.removeAttribute('aria-describedby');
+  }
   sheetList.innerHTML = '';
 
   actions.forEach(a => {
@@ -481,6 +592,32 @@ window.addEventListener('popstate', (e) => {
     e.sbSheet = 'closed';
   }
 });
+// [m-view-history] (registered after the sheet's handler: it runs second)
+window.addEventListener('popstate', (e) => {
+  if (e.sbSheet) {
+    // The sheet's Back ended: a Back over a view entry (or a switch) waits no more.
+    if (e.sbSheet === 'consumed') {
+      if (_viewBackWanted) { _viewBackWanted = false; try { history.back(); } catch (_) { _viewConsume = false; } }
+      else if (_navDeferred) { const d = _navDeferred; _navDeferred = null; activate(d.viewName, { then: d.then }); }
+    }
+    return;
+  }
+  if (_viewConsume) {
+    _viewConsume = false;
+    e.sbView = 'consumed';
+    clearTimeout(_viewThenTimer);
+    const t = _viewThen; _viewThen = null;
+    _runThen(t);
+    return;
+  }
+  // Back / Forward to an entry of another view: that view shows.
+  const hash = (location.hash || '').replace(/^#/, '');
+  if (VIEWS[hash] && hash !== _current) {
+    e.sbView = 'shown';
+    activate(hash, { push: false });
+  }
+});
+
 // (a reload while a sheet was open: its entry is left over — taken out)
 try {
   if (history.state && history.state.sbSheet) { _sheetBack = true; history.back(); }
@@ -556,8 +693,9 @@ Health.init();
 
 // ── Boot ──────────────────────────────────────────────────────────────────
 window.addEventListener('hashchange', () => {
+  // (Back / Forward was answered at its popstate: the view shows already)
   const hash = (location.hash || '').replace(/^#/, '');
-  if (VIEWS[hash]) activate(hash);
+  if (VIEWS[hash] && hash !== _current) activate(hash, { push: false });
 });
 
 // Gate the app on a valid session.  Without this the mobile UI mounts over a
@@ -566,16 +704,59 @@ window.addEventListener('hashchange', () => {
 // global 401 → re-login fetch interceptor, so a mid-session expiry re-prompts.
 //
 // We POLL ``Auth.user`` rather than ``await Auth.ready`` (which the desktop
-// shell does): on mobile a stray /api 401 during boot — cast_picker.js probes
-// /api/cast/sessions before the user signs in — trips auth.js's re-auth flow,
+// shell does): on mobile a stray /api 401 during boot (cast_picker.js once
+// probed /api/cast/sessions before the user signed in; it now waits for
+// ``window.__sbConfigP``, above) trips auth.js's re-auth flow,
 // which REPLACES the ready promise.  A single ``await Auth.ready`` would then
 // wait on an orphaned promise and hang forever after a successful login (the
 // app never mounts).  ``Auth.user`` is set synchronously on sign-in, so polling
 // it is immune to that promise swap.
-await Auth.boot();
+//
+// [m-offline] On a secure context (https, localhost) the phone page registers
+// the service worker, which keeps this page and its files: a start without the
+// server still shows the page.  A start that can't reach the server shows the
+// "Can't reach SoniqBoom" banner with Retry — not the sign-in card; once the
+// server answers, the page loads again (the one shown may be a kept copy of an
+// older version) (js/mobile/offline_shell.js).
+registerPhoneWorker({ busy: () => MobileRadio.playing });
+async function _bootReachable() {
+  let unreachable = false, waited = false, reloading = false;
+  Auth.setUnreachableHandler(() => { unreachable = true; });
+  try {
+    for (;;) {
+      unreachable = false;
+      await Auth.boot();
+      if (!unreachable) break;
+      waited = true;
+      await OfflineBanner.wait();
+    }
+    reloading = waited && !!Auth.user;
+  } finally {
+    Auth.setUnreachableHandler(null);
+    if (!reloading) OfflineBanner.hide();
+  }
+  if (reloading) { location.reload(); await new Promise(() => {}); }
+}
+await _bootReachable();
 while (!Auth.user) {
   await new Promise(r => setTimeout(r, 120));
 }
+// [m-config] (signed in: the answer has the account's own settings)
+fetch('/api/ui-config', { credentials: 'same-origin' }).then((r) => {
+  if (!r.ok) throw new Error(`HTTP ${r.status}`);
+  return r.json();
+}).then(_cfgSettle.res, _cfgSettle.rej);
+
+// The Cast keys (mini player, Now Playing deck), while this run serves Cast
+// (from the [m-config] answer; no answer leaves them as the page has them)
+window.__sbConfigP.catch(() => null).then((cfg) => paintCastEntries(castOn(cfg)));
+
+// (a reload on a view's entry — Now Playing or Settings opened from another
+// view: the entry is this page load's now, so its tab's Back goes over it)
+try {
+  const own = adoptViewEntry(history.state, (location.hash || '').replace(/^#/, ''), _navToken);
+  if (own) history.replaceState(own, '');
+} catch (_) { /* no history */ }
 
 activate(initialView());
 renderMini(Player.currentTrack);

@@ -506,3 +506,191 @@ test('a failure toast keeps the server\'s format name, upper-casing only a bare 
   await c2.run();
   assert.deepEqual(c2.env.toasts, [['error', 'Couldn’t play “anorak3” · MusiclineEditor: uade123 produced no audio.']]);
 });
+
+// ── A seek while the length is unknown (UX5 D2) ───────────────────────────────
+// It used to be dropped: seek() found no length and returned.  Now the place is
+// kept ('seekpending', for the bar) and applied to the exact length once the
+// render is complete.
+test('a seek while the render length is unknown is kept and applied on completion', async () => {
+  const srv = makeServer([
+    { state: 'ready_for_playback', provisional: true },
+    { state: 'complete', duration_seconds: 200 },
+  ]);
+  const c = makeCore({ server: srv });
+  const t = amiga();
+  const seq = c.start(t);
+  c.audio.src = '/api/stream/a1';
+  c.audio.paused = false;
+  c.audio.duration = 6 * 3600;
+  c._watchRenderLength(t, seq);
+  await c.settle();
+  assert.equal(c._duration(), 0, 'length unknown');
+  c.audio.currentTime = 3;
+  assert.equal(c._keepSeekForRender(60), true, 'the click at 60 % is kept');
+  assert.equal(c.pendingSeekPct, 60);
+  assert.deepEqual(c.env.events.at(-1), ['seekpending', { pct: 60 }]);
+  await c.tick();                              // → complete: swap requested
+  c.audio.duration = 200;
+  c.audio.fire('canplay');
+  await c.run(2);
+  assert.ok(Math.abs(c.audio.currentTime - 120) < 0.01, `landed at ${c.audio.currentTime}, not where it played on`);
+  assert.equal(c.pendingSeekPct, null);
+  assert.deepEqual(c.env.events.filter(([n]) => n === 'seekpending').at(-1), ['seekpending', { pct: null }]);
+  assert.equal(c.audio.plays, 1);
+});
+
+test('a kept seek uses the element\'s length when the finished render reports none', async () => {
+  const srv = makeServer([{ state: 'ready_for_playback', provisional: true }, { state: 'complete' }]);
+  const c = makeCore({ server: srv });
+  const t = amiga();
+  const seq = c.start(t);
+  c.audio.src = '/api/stream/a1';
+  c.audio.paused = false;
+  c.audio.duration = 6 * 3600;
+  c._watchRenderLength(t, seq);
+  await c.settle();
+  c.audio.currentTime = 2;
+  c._keepSeekForRender(25);
+  await c.tick();
+  c.audio.duration = 80;
+  c.audio.fire('canplay');
+  await c.run(2);
+  assert.ok(Math.abs(c.audio.currentTime - 20) < 0.01, `landed at ${c.audio.currentTime}`);
+  assert.equal(c.pendingSeekPct, null);
+});
+
+// The browser case: the click lands before the watch's first render-status
+// answer (a cold render keeps the server busy) — the element reports no length
+// (Infinity) and the player has not yet heard "provisional".  Still kept.
+test('a seek before the watch\'s first answer is kept too (element length Infinity)', async () => {
+  let release;
+  const gate = new Promise((res) => { release = res; });
+  const answers = [{ state: 'ready_for_playback', provisional: true }, { state: 'complete', duration_seconds: 300 }];
+  const srv = { requests: [], fetch: async (url) => {
+    srv.requests.push(url);
+    if (srv.requests.length === 1) await gate;          // the first answer is slow
+    const next = answers.length > 1 ? answers.shift() : answers[0];
+    return { ok: true, status: 200, json: async () => next };
+  } };
+  const c = makeCore({ server: srv });
+  const t = amiga();
+  const seq = c.start(t);
+  c.audio.src = '/api/stream/a1';
+  c.audio.paused = false;
+  c.audio.duration = Infinity;
+  c._watchRenderLength(t, seq);
+  await c.settle();
+  assert.equal(c.provisional, false, '(no answer yet)');
+  c.audio.currentTime = 0.5;
+  assert.equal(c._keepSeekForRender(60), true, 'the click is kept, not dropped');
+  release();
+  await c.settle();
+  await c.tick();                              // → complete: swap requested
+  c.audio.duration = 300;
+  c.audio.fire('canplay');
+  await c.run(2);
+  assert.ok(Math.abs(c.audio.currentTime - 180) < 0.01, `landed at ${c.audio.currentTime}`);
+  assert.equal(c.pendingSeekPct, null);
+  // …but with no watch running (it ended: not a render in progress), an
+  // element without a length does not keep a seek for ever
+  const d = makeCore({ server: makeServer([{ state: 'idle' }]) });
+  const seq2 = d.start(amiga());
+  d.audio.src = '/api/stream/a1';
+  d.audio.duration = Infinity;
+  d._watchRenderLength(amiga(), seq2);
+  await d.run(2);
+  assert.equal(d._keepSeekForRender(40), false);
+  assert.equal(d.pendingSeekPct, null);
+});
+
+test('a seek with a known length is not kept (it seeks at once)', () => {
+  const c = makeCore();
+  c.start(amiga({ duration: 90 }));
+  c.audio.src = '/api/stream/a1';
+  c.audio.duration = 90;
+  assert.equal(c._keepSeekForRender(50), false);
+  assert.equal(c.pendingSeekPct, null);
+  // …nor with nothing loaded
+  const d = makeCore();
+  assert.equal(d._keepSeekForRender(50), false);
+});
+
+// ── A start under way (UX5 E5) ───────────────────────────────────────────────
+test('a start is "starting" until it fails, is cancelled or is superseded', () => {
+  const c = makeCore();
+  const t = amiga();
+  let seq = c.startPending(t);
+  assert.equal(c.starting, true);
+  // failed: no longer starting, and said once even when two reports land
+  c._noteStartFailed(t, seq);
+  c._noteStartFailed(t, seq);
+  assert.equal(c.starting, false);
+  assert.equal(c.env.events.filter(([n]) => n === 'startfailed').length, 1);
+  // cancelled from the badge's ×
+  seq = c.startPending(t);
+  assert.equal(c.starting, true);
+  c._cancelPendingStart();
+  assert.equal(c.starting, false);
+  // superseded by a newer start (a station, a start that is not marked)
+  c.startPending(t);
+  c.start(amiga({ id: 'a2' }));
+  assert.equal(c.starting, false);
+  // a station takes the element
+  c.startPending(t);
+  c.station = true;
+  assert.equal(c.starting, false);
+});
+
+// play() rejects for a file the browser cannot decode; the <audio> 'error'
+// then tries the transcode.  That start is not over: no "Playback failed"
+// while the transcode is tried — only if it fails too.
+test('a start whose transcode retry is running is not reported failed until the retry fails', async () => {
+  const srv = makeServer([{}]);
+  const c = makeCore({ server: srv });
+  const t = { id: 'f1', title: 'Flac', format: 'FLAC', duration: 100 };
+  const seq = c.startPending(t);
+  c._codecRetryBegin(seq);
+  c._reportPlayFailure(t, 'Flac', { name: 'NotSupportedError' }, seq);
+  await c.run();
+  assert.equal(c.starting, true, 'still starting while the transcode is tried');
+  assert.equal(c.env.events.filter(([n]) => n === 'startfailed').length, 0, 'no "Playback failed"');
+  c._codecRetryEnd(seq, false);
+  await c.run();
+  assert.equal(c.starting, false);
+  assert.equal(c.env.events.filter(([n]) => n === 'startfailed').length, 1);
+  // …and a retry that plays: never reported failed
+  const d = makeCore({ server: makeServer([{}]) });
+  const s2 = d.startPending(t);
+  d._codecRetryBegin(s2);
+  d._reportPlayFailure(t, 'Flac', { name: 'NotSupportedError' }, s2);
+  d._codecRetryEnd(s2, true);
+  await d.run();
+  assert.equal(d.env.events.filter(([n]) => n === 'startfailed').length, 0);
+  // …and the 'error' that starts the retry may come after play() rejected
+  const e = makeCore({ server: makeServer([{}]) });
+  const s3 = e.startPending(t);
+  e._reportPlayFailure(t, 'Flac', { name: 'NotSupportedError' }, s3);
+  e._codecRetryBegin(s3);
+  await e.run();
+  assert.equal(e.starting, true);
+  assert.equal(e.env.events.filter(([n]) => n === 'startfailed').length, 0);
+});
+
+test('an error in a track that was already playing is no failed start (no "Playback failed")', () => {
+  const c = makeCore();
+  const t = amiga();
+  const seq = c.start(t);                 // playing: not starting
+  c._noteStartFailed(t, seq);
+  assert.equal(c.env.events.filter(([n]) => n === 'startfailed').length, 0);
+});
+
+test('"startingchange" is sent when the state flips, not on every call', () => {
+  const c = makeCore();
+  const t = amiga();
+  const seq = c.startPending(t);
+  c._endStarting();
+  c._endStarting();
+  c._noteStartFailed(t, seq);       // (already over: nothing more to say)
+  assert.deepEqual(c.env.events.filter(([n]) => n === 'startingchange'),
+                   [['startingchange', { starting: true }], ['startingchange', { starting: false }]]);
+});

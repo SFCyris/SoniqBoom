@@ -15,10 +15,10 @@ _WHAT = {"collections": "online collection", "scene_info": "scene information",
          "soundfonts": "SoundFont", "game_titles": "game-title list"}
 _CMD = {"collections": "collections", "scene_info": "scene-info", "soundfonts": "soundfonts",
         "game_titles": "game-titles"}
-_WHERE = {"collections": "Settings → Collections",
-          "scene_info": "Settings → Metadata, and Settings → Renderers → HVSC SID database",
-          "soundfonts": "Settings → Renderers → Soundfonts",
-          "game_titles": "Settings → Metadata → Game names from archive names"}
+_WHERE = {"collections": "Settings › Online collections",
+          "scene_info": "Settings › Metadata, and Settings › Renderers › HVSC SID database",
+          "soundfonts": "Settings › Renderers › Soundfonts",
+          "game_titles": "Settings › Metadata › Game names from archive names"}
 _SHORT = sr._SHORT
 _SCENE_SHORT = {"hvsc": "HVSC song lengths and STIL", "modland": "the Modland checksum list",
                 "songdb": "the UADE song database", "demozoo": "Demozoo"}

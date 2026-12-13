@@ -73,7 +73,7 @@ function _width() {
 
 // A Logic Pro project's audio tracks (a tracker module's): one per channel
 // ('channel', the default) or per channel and instrument ('instrument') —
-// this browser's setting (Settings › System), sent as ``tracks=``.
+// this browser's setting (Settings › Playback), sent as ``tracks=``.
 export const LOGIC_TRACKS_KEY = 'sb_logic_tracks';
 export function logicTracks() {
   let v = null;

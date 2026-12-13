@@ -2285,11 +2285,13 @@ def _not_playable_here(result) -> bool:
 
 
 def _window_refusal(result) -> bool:
-    """Is ``result`` the NotPlayableHere of libopenmpt refusing the bytes it
-    was given (``metadata.LIBOPENMPT_REFUSAL``) — which a front window of a
-    module can earn and the whole file not?"""
-    from soniqboom.core.metadata import LIBOPENMPT_REFUSAL
-    return isinstance(result, str) and LIBOPENMPT_REFUSAL in result
+    """Is ``result`` the NotPlayableHere of libopenmpt or uade's module check
+    refusing the bytes it was given (``metadata.LIBOPENMPT_REFUSAL``,
+    ``metadata.UADE_CHECK_REFUSAL``) — which a front window of a module can
+    earn and the whole file not?"""
+    from soniqboom.core.metadata import LIBOPENMPT_REFUSAL, UADE_CHECK_REFUSAL
+    return isinstance(result, str) and (LIBOPENMPT_REFUSAL in result
+                                        or UADE_CHECK_REFUSAL in result)
 
 
 class _Culprit(str):
@@ -8067,7 +8069,8 @@ def _note_local_named(arcs) -> None:
 
 def _list_remote_zip_members(root_path: str, zip_fe, source,
                              enum_report: dict | None = None,
-                             fetch_failed: "dict | None" = None) -> list:
+                             fetch_failed: "dict | None" = None,
+                             precise_dates: bool = False) -> list:
     """Download a remote ``.zip`` (once, via the local remote-cache) and return
     a ``DirEntry`` per audio member.
 
@@ -8080,11 +8083,26 @@ def _list_remote_zip_members(root_path: str, zip_fe, source,
     when the server refuses that file, "unreadable" when its copy can't be
     opened, "" for a passing failure): its stored members are kept, not
     purged.
+
+    ``precise_dates`` (the share's stored times are precise ones,
+    ``_stored_times_precise``): an archive a LIST listing found
+    (``DirEntry.coarse``) takes its ``MDTM`` date first, so its members and
+    its enumeration record carry the date the next MLSD listing shows.
     """
     from soniqboom.core.filesource import DirEntry
     from soniqboom.core.remote_cache import get_cache
 
     out: list = []
+    if (precise_dates and getattr(zip_fe, "coarse", False)
+            and callable(getattr(source, "mdtm", None))
+            and not getattr(source, "mdtm_unsupported", False)):
+        try:
+            _m = float(source.mdtm(zip_fe.path) or 0.0)
+        except Exception:                                   # noqa: BLE001 — best effort
+            _m = 0.0
+        if _m > 0:
+            zip_fe = DirEntry(name=zip_fe.name, path=zip_fe.path, is_dir=False,
+                              size=zip_fe.size, mtime=_m)
     # Walk-phase feedback: archive enumeration is the most expensive part
     # of a large scan (each un-skipped archive is a full download) and it
     # runs BEFORE total/processed are known — surface the current archive
@@ -8124,6 +8142,8 @@ def _list_remote_zip_members(root_path: str, zip_fe, source,
             is_dir=False,
             size=zip_fe.size,
             mtime=zip_fe.mtime,
+            coarse=getattr(zip_fe, "coarse", False),
+            mtime_res=getattr(zip_fe, "mtime_res", 0.0),
         ))
     if enum_report is not None:
         # Record that this archive was actually downloaded + enumerated —
@@ -8173,21 +8193,23 @@ class _RemoteGiveUps:
                 self.records[p] = r
 
     @staticmethod
-    def _same(rec: list, size: int, mtime: float) -> bool:
+    def _same(rec: list, size: int, mtime: float, res: float = 0.0) -> bool:
         try:
             if int(rec[1]) != int(size):
                 return False
             m = float(rec[0] or 0)
         except (TypeError, ValueError):
             return False
-        return (m <= 0 and float(mtime or 0) <= 0) or _mtime_matches_tolerant(m, float(mtime or 0))
+        return (m <= 0 and float(mtime or 0) <= 0) or _listed_time_same(m, float(mtime or 0), res)
 
-    def held(self, rel: str, size: int, mtime: float) -> bool:
-        """Leave ``rel`` (listed at ``size`` / ``mtime``) alone this scan?"""
+    def held(self, rel: str, size: int, mtime: float, res: float = 0.0) -> bool:
+        """Leave ``rel`` (listed at ``size`` / ``mtime``) alone this scan?
+        ``res``: the precision of a coarse LIST date (``_coarse_res``) — it
+        is compared at that precision (``_listed_time_same``)."""
         rec = self.records.get(rel)
         if rec is None:
             return False
-        if not self._same(rec, size, mtime):
+        if not self._same(rec, size, mtime, res):
             self.records.pop(rel, None)                     # changed: tried at once
             self.changed = True
             return False
@@ -8200,10 +8222,13 @@ class _RemoteGiveUps:
                                                                  _giveup_wait(n))
         return self.auto and self.now < float(rec[4]) + _giveup_wait(n)
 
-    def fail(self, rel: str, size: int, mtime: float, kind: str) -> None:
+    def fail(self, rel: str, size: int, mtime: float, kind: str,
+             res: float = 0.0) -> None:
         old = self.records.get(rel)
-        n = (min(int(old[3]) + 1, 99) if old is not None and self._same(old, size, mtime)
-             else 1)
+        same = old is not None and self._same(old, size, mtime, res)
+        n = min(int(old[3]) + 1, 99) if same else 1
+        if same and res > 0:
+            mtime = float(old[0] or 0)      # (keeps the precise date it was listed at)
         self.records[rel] = [float(mtime or 0), int(size or 0), kind, n, time.time()]
         self.changed = True
 
@@ -8258,6 +8283,129 @@ def _mtime_matches_tolerant(stored_mtime: float, listed_mtime: float) -> bool:
         a -= int(a) % 60
         b -= int(b) % 60
     return abs(a - b) < 2.0
+
+
+def _coarse_res(fe) -> float:
+    """The precision (seconds) of a listed entry's date: 0 for an exact one;
+    for a coarse FTP LIST date (``DirEntry.coarse``) its ``mtime_res`` — the
+    minute, or the day once the file is older than about six months —
+    else read from the value (midnight: a day; on a minute: a minute)."""
+    if not getattr(fe, "coarse", False):
+        return 0.0
+    res = float(getattr(fe, "mtime_res", 0.0) or 0.0)
+    if res > 0:
+        return res
+    m = int(float(getattr(fe, "mtime", 0.0) or 0.0))
+    return 86400.0 if m > 0 and m % 86400 == 0 else 60.0
+
+
+# A LIST printed in the server's local time is off a UTC date (MLSD, MDTM)
+# by a whole number of hours, at most this many (``_listed_time_same``).
+_ZONE_MAX_H = 14
+
+
+def _listed_time_same(stored_mtime: float, listed_mtime: float, res: float = 0.0) -> bool:
+    """Does a listed date mean the stored time?
+
+    * An exact date (``res`` 0: MLSD, a local or WebDAV file):
+      ``_mtime_matches_tolerant``; against a stored LIST day (midnight — a
+      file older than about six months when it was listed) any time of that
+      day, give or take ``_ZONE_MAX_H`` hours, is the same (a re-tag makes
+      the file recent, far from that day).
+    * A coarse FTP LIST date (``_coarse_res``) only says the real time lies
+      within ``res`` seconds from it (``ls`` cuts the time to the minute, or
+      shows only the day): a stored time in that span — the MLSD seconds,
+      MDTM, an earlier LIST date of the same file — is the same.  So a
+      folder that falls to LIST, after a restart too, is no change, and a
+      file whose LIST date turns from minutes to its day as it ages is none
+      either.  A same-size re-tag makes the file recent: a new minute,
+      outside.  A precise stored time (not on a minute: MLSD, MDTM — UTC)
+      is also the same that span a whole number of hours away, up to
+      ``_ZONE_MAX_H`` (a LIST in the server's local time, as
+      ``folder_art_index._same_time``).  Blind spot: in a folder listed with
+      LIST, a same-size re-tag within the minute N whole hours (≤ 14) after
+      the stored time."""
+    if _mtime_matches_tolerant(stored_mtime, listed_mtime):
+        return True
+    if stored_mtime <= 0 or listed_mtime <= 0:
+        return False
+    zone = _ZONE_MAX_H * 3600.0
+    if res <= 0:
+        return (int(stored_mtime) % 86400 == 0
+                and stored_mtime - zone - 2.0 <= listed_mtime < stored_mtime + 86400.0 + zone + 2.0)
+    if listed_mtime - 2.0 <= stored_mtime < listed_mtime + res + 2.0:
+        return True
+    if int(stored_mtime) % 60 == 0:
+        return False            # (a stored LIST date: printed in the listing's own zone)
+    off = stored_mtime - listed_mtime
+    for k in range(-_ZONE_MAX_H, _ZONE_MAX_H + 1):
+        if k and k * 3600.0 - 2.0 <= off < k * 3600.0 + res + 2.0:
+            return True
+    return False
+
+
+def _stored_times_precise(existing_map: dict, source) -> bool:
+    """Are a share's stored times precise ones (MLSD seconds, MDTM)?  Then a
+    file a LIST listing finds new or changed is stored with its ``MDTM``
+    date, and a same-size one whose LIST date moved past its stored time is
+    asked ``MDTM`` before it counts as changed (``_ask_mdtm``).  Else — a
+    share without MLSD, its stored times LIST dates — a LIST date is stored
+    and compared as it is.  Yes when an MLSD listing of the source worked in
+    this process, or when at least one in ten stored times is not on a whole
+    minute (MLSD's seconds; a LIST date always is) — which a restart keeps."""
+    if getattr(source, "mlsd_seen_ok", False) is True:
+        return True
+    n = fine = 0
+    for m, _s, _t in existing_map.values():
+        try:
+            m = float(m or 0)
+        except (TypeError, ValueError):
+            continue
+        if m <= 0:
+            continue
+        n += 1
+        if int(m) % 60:
+            fine += 1
+        if n >= 5000:
+            break
+    return n > 0 and fine * 10 >= n
+
+
+# MDTM asks of one scan (``_ask_mdtm``): at most this many, in this long;
+# this many passing failures in a row end them (a struggling server).
+_MDTM_MAX = 1000
+_MDTM_BUDGET_S = 60.0
+_MDTM_FAIL_BAIL = 3
+
+
+def _ask_mdtm(source, entries: list, stop=None) -> "dict[str, float]":
+    """In a worker thread: the ``MDTM`` dates of ``entries`` (path →
+    seconds; 0.0 when the server can't tell — no MDTM, no such file).  A
+    path missing from the result was not asked: Settings › Stop, more than
+    ``_MDTM_MAX`` asks or ``_MDTM_BUDGET_S`` seconds, or ``_MDTM_FAIL_BAIL``
+    passing failures in a row (4xx, a dropped connection, a timeout).  A
+    server that answers it has no MDTM is asked no more: the rest can't
+    tell either."""
+    out: dict[str, float] = {}
+    deadline = time.monotonic() + _MDTM_BUDGET_S
+    asked = fails = 0
+    for fe in entries:
+        if getattr(source, "mdtm_unsupported", False):
+            out[fe.path] = 0.0
+            continue
+        if (stop is not None and stop.requested) or asked >= _MDTM_MAX \
+                or time.monotonic() > deadline or fails >= _MDTM_FAIL_BAIL:
+            continue
+        asked += 1
+        try:
+            out[fe.path] = float(source.mdtm(fe.path, strict=True) or 0.0)
+            fails = 0
+        except Exception as exc:                            # noqa: BLE001
+            fails += 1
+            if fails >= _MDTM_FAIL_BAIL:
+                log.info("MDTM asks ended after %d failures in a row (%s); the "
+                         "files not asked are checked by the next scan", fails, exc)
+    return out
 
 
 def _rel_under_any_dir(rel: str, dirs: set[str]) -> bool:
@@ -8393,8 +8541,13 @@ def _find_remote_audio_entries(
                     _img = _fai.pick([fe.name for fe in file_entries], _img_names)
                     # (the image's date from the listing: a replaced image is
                     # a change — ``folder_art_index.take_changed``)
-                    _img_mt = next((getattr(fe, "mtime", None) for fe in file_entries
-                                    if fe.name == _img), None) if _img else None
+                    # (a LIST date with only the day says nothing about a
+                    # replacement: None keeps the recorded one; a minute is
+                    # compared by the minute — ``folder_art_index._same_time``)
+                    _img_mt = next((None if _coarse_res(fe) >= 86400
+                                    else getattr(fe, "mtime", None)
+                                    for fe in file_entries if fe.name == _img),
+                                   None) if _img else None
                     _fai.record(_fai.key_for_remote_dir(root_path, _d), _img,
                                 mtime=_img_mt or None, dir_hash=_ph(_d), gen=_img_gen)
                 except Exception:                       # noqa: BLE001 — never fails a walk
@@ -8415,10 +8568,17 @@ def _find_remote_audio_entries(
                         and not (scan_zips and fe.name.lower().endswith((".zip", ".lha", ".lzh")))):
                     entries.append(fe)
                 elif scan_zips and fe.name.lower().endswith((".zip", ".lha", ".lzh")):
+                    # (a coarse LIST date — ``DirEntry.coarse`` — is compared
+                    # at its precision: ``_listed_time_same``)
+                    _coarse = getattr(fe, "coarse", False)
+                    _res = _coarse_res(fe)
+                    if _res and archive_skip is not None:
+                        archive_skip.setdefault("res", {})[fe.path] = _res
                     if archive_skip is not None:
                         ka = archive_skip["known"].get(fe.path)
                         if (ka and fe.size == ka[1]
-                                and abs(fe.mtime - ka[0]) < 2.0):
+                                and (abs(fe.mtime - ka[0]) < 2.0
+                                     or _listed_time_same(ka[0], fe.mtime, _res))):
                             # Archive unchanged since its members were
                             # indexed — synthesize the member entries from
                             # the store instead of downloading the archive
@@ -8431,18 +8591,21 @@ def _find_remote_audio_entries(
                                     is_dir=False,
                                     size=fe.size,
                                     mtime=fe.mtime,
+                                    coarse=_coarse,
+                                    mtime_res=getattr(fe, "mtime_res", 0.0),
                                 ))
                             synth_arcs += 1
                             continue
                         ba = archive_skip["barren"].get(fe.path)
                         if (ba and fe.size == ba[1]
-                                and abs(fe.mtime - ba[0]) < 2.0):
+                                and (abs(fe.mtime - ba[0]) < 2.0
+                                     or _listed_time_same(ba[0], fe.mtime, _res))):
                             # Known to contain no playable members at this
                             # (mtime, size) — nothing to download.
                             barren_skips += 1
                             continue
                     _gu = (archive_skip or {}).get("giveups")
-                    if _gu is not None and _gu.held(fe.path, fe.size, fe.mtime):
+                    if _gu is not None and _gu.held(fe.path, fe.size, fe.mtime, _res):
                         # Couldn't be read before, unchanged since: left
                         # alone (its stored members kept) until it changes or
                         # its wait is over.
@@ -8458,6 +8621,8 @@ def _find_remote_audio_entries(
                         root_path, fe, source,
                         enum_report=(archive_skip or {}).get("report"),
                         fetch_failed=(archive_skip or {}).get("fetch_failed"),
+                        precise_dates=(bool((archive_skip or {}).get("precise"))
+                                       or getattr(source, "mlsd_seen_ok", False) is True),
                     ))
     except _WalkStopped as exc:
         log.info("Remote walk ended: %s", exc)
@@ -8943,6 +9108,11 @@ async def start_remote_scan(
             partial_length.after_remote_scan(scan_root, plan)
         except Exception:                               # noqa: BLE001
             log.debug("length backfill check failed", exc_info=True)
+        try:                                            # (index re-warm + uncached covers)
+            from soniqboom.core import cover_fill
+            cover_fill.after_remote_scan(scan_root)
+        except Exception:                               # noqa: BLE001
+            log.debug("share follow-up after a scan failed", exc_info=True)
     if _lib_changed or backfill_due:
         _spawn_scene_autoapply()
     else:
@@ -9141,6 +9311,11 @@ async def _remote_scan_body(
         "fetch_failed": {},
         # Files (and archives) earlier scans could not store (``_RemoteGiveUps``).
         "giveups": _RemoteGiveUps(store_local, scan_root_hash, auto=auto),
+        # The share's stored times are precise ones: an archive a LIST
+        # listing finds takes its MDTM date (``_list_remote_zip_members``).
+        "precise": _stored_times_precise(existing_map, source),
+        # Archive rel → its coarse LIST date's precision (``_coarse_res``).
+        "res": {},
     }
 
     # Walk with stat — preserves mtime+size per file from MLSD.
@@ -9255,35 +9430,101 @@ async def _remote_scan_body(
     seen_rel_paths: set[str] = set()
     new_count = 0                                  # genuinely-new files (not yet in the store)
     held = 0                                       # left alone: earlier scans couldn't store them
+    # A same-size file whose coarse LIST date (``DirEntry.coarse``) lies
+    # outside its stored time, on a share whose stored times are precise
+    # ones: asked ``MDTM`` below before it counts as changed.
+    _precise = _stored_times_precise(existing_map, source)
+    to_confirm: list = []                          # (entry, stored mtime)
     for fe in entries:
         rel = fe.path  # already root-relative from walk_with_stat
         seen_rel_paths.add(rel)
         existing = existing_map.get(rel)
+        res = _coarse_res(fe)
         if existing is None:
-            if _giveups.held(rel, fe.size, fe.mtime):
+            if _giveups.held(rel, fe.size, fe.mtime, res):
                 held += 1
                 continue
             to_extract.append(fe)
             new_count += 1
             continue
         stored_mtime, stored_size, tid = existing
-        if stored_size == fe.size and _mtime_matches_tolerant(stored_mtime, fe.mtime):
+        if stored_size == fe.size and _listed_time_same(stored_mtime, fe.mtime, res):
             # Genuine match — skip entirely.  The tolerant compare absorbs the
             # MLSD(seconds)↔LIST(minutes) precision gap so a latch transition
             # doesn't re-extract the whole share (see _mtime_matches_tolerant);
             # the old EXACT float equality flipped an entire share (21,197
-            # files) to full re-download on any precision shift.
+            # files) to full re-download on any precision shift.  A coarse
+            # LIST date is compared at its precision (the minute, or the day
+            # for an older file): the stored MLSD time stays, nothing is
+            # written — after a restart too (``_listed_time_same``).
+            continue
+        if (res and _precise and stored_size == fe.size and stored_mtime > 0
+                and not is_member_path(rel)):
+            # Same size, a LIST date past the stored precise time (and not a
+            # whole-hour zone off it): a re-tag, or a date LIST could not
+            # print right — MDTM tells (below).
+            to_confirm.append((fe, stored_mtime))
             continue
         if stored_size == fe.size and stored_mtime == 0 and fe.mtime > 0:
             # Legacy entry: size matches, mtime never captured.  Bump
             # it without re-downloading so the NEXT scan can skip.
             to_refresh.append((tid, fe.mtime))
             continue
-        if _giveups.held(rel, fe.size, fe.mtime):
+        if _giveups.held(rel, fe.size, fe.mtime, res):
             held += 1                      # its new version couldn't be stored
             continue
         # Drift — re-extract.
         to_extract.append(fe)
+
+    # MDTM (bounded, ``_ask_mdtm``): the same-size files above, then the
+    # files a coarse LIST listing found new or changed on such a share — so
+    # each is stored with its precise date, the one the next MLSD listing
+    # shows (stored with the LIST date, that listing would see a change
+    # again and read it, and drop what was made from it, a second time).
+    # (Archive members carry their archive's date: ``_list_remote_zip_members``.)
+    _ask = [fe for fe, _m in to_confirm]
+    if _precise:
+        _ask += [fe for fe in to_extract
+                 if getattr(fe, "coarse", False) and not is_member_path(fe.path)]
+    _dates: dict[str, float] = {}
+    if _ask and callable(getattr(source, "mdtm", None)):
+        try:
+            _dates = await loop.run_in_executor(None, _ask_mdtm, source, _ask, stop)
+        except Exception:                                   # noqa: BLE001
+            log.debug("MDTM dates of LIST-listed files not read", exc_info=True)
+    # Folders of same-size files MDTM did not settle this scan (not asked):
+    # the stored time stays and the next fast walk lists them again.
+    coarse_dirs: set[str] = set()
+    coarse_kept = coarse_same = 0
+    for fe, stored_mtime in to_confirm:
+        m = _dates.get(fe.path)
+        if m is None:
+            _cd = str(PurePosixPath(_dirstate.container(str(fe.path))).parent)
+            if _cd != "/":
+                # (the root has subfolders: fast walks list it anyway, and an
+                # unknown root would make the next one a full walk)
+                coarse_dirs.add(_cd)
+            coarse_kept += 1
+            continue
+        if m > 0:
+            if _mtime_matches_tolerant(stored_mtime, m):
+                coarse_same += 1           # the same file: nothing written
+                continue
+            fe.mtime, fe.coarse, fe.mtime_res = m, False, 0.0
+        # (0.0: the server can't tell — the LIST date decides, as on a share
+        # without MLSD)
+        if _giveups.held(fe.path, fe.size, fe.mtime, _coarse_res(fe)):
+            held += 1
+            continue
+        to_extract.append(fe)
+    for fe in to_extract:
+        m = _dates.get(fe.path) if getattr(fe, "coarse", False) else None
+        if m is not None and m > 0:
+            fe.mtime, fe.coarse, fe.mtime_res = m, False, 0.0
+    if coarse_same or coarse_kept:
+        log.info("Remote scan of %s: %d file(s) listed with LIST and a date past "
+                 "their stored one are unchanged by MDTM; %d not asked yet (kept, "
+                 "listed again by the next poll)", scan_root, coarse_same, coarse_kept)
 
     # Ghosts: store paths not seen on the remote → delete after scan.  Keep
     # the rel with each id so ghost cleanup can protect the ones under a
@@ -9304,7 +9545,6 @@ async def _remote_scan_body(
                         if _walk_plan.confirmed_absent(rel)]
                        if walk_completed else [])
     ghost_ids: list[str] = [tid for _rel, tid in ghost_pairs]
-
     total = len(to_extract)
     scan_plan = {
         "scan_root":     scan_root,
@@ -10275,16 +10515,18 @@ async def _remote_scan_body(
                         _new_unstored += 1
                     kind = _gave_up.get(fe.path)
                     if kind and (kind != "transient" or _transient_counts):
-                        _giveups.fail(fe.path, fe.size, fe.mtime, kind)
+                        _giveups.fail(fe.path, fe.size, fe.mtime, kind,
+                                      _coarse_res(fe))
                 else:
                     _giveups.settle(fe.path)
         # Archives: one the server refuses / that can't be opened waits like
         # a file; one read this walk is settled.
+        _arc_res = archive_skip.get("res") or {}
         for _arc, (_why, _sz, _mt) in _fetch_failed.items():
             if _why in ("fetch", "unreadable"):
-                _giveups.fail(_arc, _sz, _mt, _why)
+                _giveups.fail(_arc, _sz, _mt, _why, _arc_res.get(_arc, 0.0))
             elif _why == "" and _transient_counts:
-                _giveups.fail(_arc, _sz, _mt, "transient")
+                _giveups.fail(_arc, _sz, _mt, "transient", _arc_res.get(_arc, 0.0))
             if _why != "held":
                 _unstored.add(str(PurePosixPath(_arc).parent))
         for _arc in enum_report:
@@ -10292,7 +10534,7 @@ async def _remote_scan_body(
         if dir_mtime_cap is None and walk_ok and entries:
             _giveups.prune(seen_rel_paths | set(_fetch_failed) | set(enum_report))
         _giveups.save(store)
-        _walk_plan.finish(forget=_unstored)
+        _walk_plan.finish(forget=_unstored | coarse_dirs)
         if _unstored:
             log.info("Folder state of %s: %d folder(s) with files not stored are "
                      "listed again by the next poll", scan_root, len(_unstored))

@@ -57,6 +57,14 @@ function _ensureOverlay() {
         </button>
       </div>
       <form id="auth-form" class="auth-form" autocomplete="on">
+        <p id="auth-setup-intro" class="auth-setup-intro" hidden></p>
+        <label class="auth-field auth-field-code" for="auth-setup-code" hidden>
+          <span id="auth-setup-code-label">Setup code</span>
+          <input id="auth-setup-code" type="text" autocomplete="off"
+                 aria-labelledby="auth-setup-code-label"
+                 autocapitalize="characters" autocorrect="off" spellcheck="false"
+                 maxlength="64">
+        </label>
         <label class="auth-field" for="auth-username">
           <span id="auth-username-label">Username</span>
           <input id="auth-username" type="text" autocomplete="username"
@@ -88,20 +96,43 @@ function _ensureOverlay() {
         <button type="button" id="auth-mode-register" class="auth-link" hidden>
           Create an account
         </button>
+        <button type="button" id="auth-mode-setup"    class="auth-link" hidden>
+          Create the first administrator
+        </button>
         <button type="button" id="auth-mode-login"    class="auth-link" hidden>
           ← Back to sign in
         </button>
       </div>
       <div class="auth-bootstrap-hint" id="auth-bootstrap-hint" hidden>
-        <div id="auth-bootstrap-lead">No admin exists yet.  On the server, run:</div>
-        <div style="margin:6px 0">
-          <code id="auth-bootstrap-cmd">soniqboom-setadm -user alice -passwd 'changeme123'</code>
+        <div id="auth-setup-where" hidden>
+          <div id="auth-setup-where-lead"></div>
+          <div class="auth-cmd" id="auth-setup-where-row" hidden>
+            <code id="auth-setup-where-cmd"></code>
+            <button type="button" class="auth-copy" data-copy="auth-setup-where-cmd"
+                    aria-label="Copy the command that shows the setup code">Copy</button>
+          </div>
         </div>
-        <div id="auth-bootstrap-datadir" style="margin:4px 0;color:var(--text2)"></div>
-        <div>Then
-          <button type="button" id="auth-bootstrap-retry" class="auth-link"
-                  style="display:inline;padding:0">re-check</button>
-          — no reload needed.
+        <div id="auth-bootstrap-cli">
+          <div id="auth-bootstrap-lead">No admin exists yet.  On the server, run:</div>
+          <div class="auth-cmd">
+            <code id="auth-bootstrap-cmd">soniqboom-setadm --setup-admin</code>
+            <button type="button" class="auth-copy" data-copy="auth-bootstrap-cmd"
+                    aria-label="Copy the command">Copy</button>
+          </div>
+          <div id="auth-bootstrap-alt" hidden>
+            <div id="auth-bootstrap-alt-lead"></div>
+            <div class="auth-cmd">
+              <code id="auth-bootstrap-cmd2"></code>
+              <button type="button" class="auth-copy" data-copy="auth-bootstrap-cmd2"
+                      aria-label="Copy the other command">Copy</button>
+            </div>
+          </div>
+          <div id="auth-bootstrap-datadir" class="auth-bootstrap-datadir"></div>
+          <div>Then
+            <button type="button" id="auth-bootstrap-retry" class="auth-link"
+                    style="display:inline;padding:0">re-check</button>
+            — no reload needed.
+          </div>
         </div>
         <div id="auth-bootstrap-retry-msg" style="margin-top:6px;color:#ffb0b0" hidden></div>
       </div>
@@ -123,10 +154,29 @@ function _applyMode() {
   const display = overlay.querySelector('.auth-field-display');
   const toReg   = overlay.querySelector('#auth-mode-register');
   const toLogin = overlay.querySelector('#auth-mode-login');
+  const toSetup = overlay.querySelector('#auth-mode-setup');
   const err     = overlay.querySelector('#auth-error');
   err.hidden = true;
   err.textContent = '';
   const canRegister = !!STATE.authStatus?.registration_open;
+  // "Create the first administrator" (setup code): while the server offers it.
+  const canSetup = _setupOpen();
+  if (_mode === 'setup' && !canSetup) _mode = 'login';
+  const setup = _mode === 'setup';
+  const code = overlay.querySelector('#auth-setup-code');
+  overlay.querySelector('.auth-field-code').hidden = !setup;
+  // (accounts exist, none an enabled administrator: a recovery setup)
+  const accounts = STATE.authStatus?.has_any_user === true;
+  const intro = overlay.querySelector('#auth-setup-intro');
+  intro.hidden = !setup;
+  intro.textContent = (accounts ? 'No account is an enabled administrator. Create one'
+    : 'Create the first administrator')
+    + ' with the one-time setup code the server wrote to its log when it started.';
+  code.required = setup;
+  if (!setup) code.value = '';
+  toSetup.hidden = setup || !canSetup;
+  toSetup.textContent = accounts ? 'Create an administrator with the setup code'
+    : 'Create the first administrator';
   // New accounts: show the password rule ("Require strong passwords").
   const rule = overlay.querySelector('#auth-pw-rule');
   const hint = passwordHint(!!STATE.authStatus?.strong_passwords);
@@ -142,6 +192,15 @@ function _applyMode() {
     display.hidden     = true;
     toReg.hidden   = !canRegister;
     toLogin.hidden = true;
+  } else if (setup) {
+    title.textContent  = 'Set up SoniqBoom';
+    submit.textContent = 'Create administrator';
+    pwd.autocomplete   = 'new-password';
+    display.hidden     = false;
+    toReg.hidden   = true;
+    // (back to the sign-in form only when there is an account to sign in to)
+    toLogin.hidden = STATE.authStatus?.has_any_user === false;
+    submit.disabled = false;
   } else {
     title.textContent  = 'Create account';
     submit.textContent = 'Create account';
@@ -150,6 +209,11 @@ function _applyMode() {
     toReg.hidden   = true;
     toLogin.hidden = false;
   }
+}
+
+function _setupOpen() {
+  const st = STATE.authStatus;
+  return !!(st && st.browser_setup && !st.has_any_admin && !st.recovery_required);
 }
 
 // ── Single sign-on (api/sso.py) ─────────────────────────────────────────────
@@ -174,6 +238,7 @@ const _SSO_ERRORS = {
   restarting: 'The server is restarting \u2014 sign in again in a moment.',
   admin_link: "An administrator's account isn't linked by user name \u2014 sign in with your password, or ask for the admin group at your provider.",
   proxy_header: 'The sign-in proxy sent its user or groups header more than once \u2014 ask an administrator.',
+  not_set_up: 'SoniqBoom has no administrator yet \u2014 create one with the setup code from the server log, then sign in.',
 };
 let _ssoError = null;
 let _pwRevealed = false;
@@ -262,10 +327,14 @@ async function _handleSubmit(e) {
       return;
     }
   }
-  const endpoint = _mode === 'login' ? '/api/auth/login' : '/api/auth/register';
+  const setup    = _mode === 'setup';
+  const codeEl   = overlay.querySelector('#auth-setup-code');
+  const endpoint = _mode === 'login' ? '/api/auth/login'
+    : setup ? '/api/auth/setup' : '/api/auth/register';
   const body     = _mode === 'login'
     ? { username, password }
     : { username, password, display_name: display || null };
+  if (setup) body.code = codeEl.value.trim();
 
   // Show the busy state — visible feedback that the request is in flight,
   // and prevents double-submits via Enter / impatient clicks.
@@ -280,7 +349,10 @@ async function _handleSubmit(e) {
     });
     if (!res.ok) {
       const data = await res.json().catch(() => ({}));
-      throw new Error(data.detail || `Request failed (${res.status})`);
+      const e = new Error(typeof data.detail === 'string' ? data.detail
+        : `Request failed (${res.status})`);
+      e.status = res.status;
+      throw e;
     }
     const data = await res.json();
     STATE.user = data.user;
@@ -288,15 +360,32 @@ async function _handleSubmit(e) {
     // The password leaves the page with the sign-in: nothing keeps it in the
     // DOM (an extension, a later script, devtools) once it was sent.
     _clearPassword(overlay);
+    if (setup) {
+      // (the code is spent; an admin exists now: the next card is a sign-in)
+      codeEl.value = '';
+      _mode = 'login';
+      if (STATE.authStatus) {
+        STATE.authStatus = { ...STATE.authStatus, has_any_user: true, has_any_admin: true,
+                             browser_setup: false, install_kind: null };
+      }
+    }
     _hide();
+    _crossSignal();
     STATE._readyResolve?.(data.user);
     STATE._readyResolve = null;
   } catch (ex) {
     err.textContent = String(ex.message || ex);
     err.hidden = false;
-    // Re-focus the password input so the user can correct quickly.
-    overlay.querySelector('#auth-password').focus();
-    overlay.querySelector('#auth-password').select?.();
+    if (setup && (ex.status === 409 || ex.status === 403 && !/setup code/i.test(err.textContent))) {
+      // An administrator exists meanwhile (or recovery): the card follows the server.
+      _refreshStatus();
+    }
+    // Re-focus the field to correct: the code after a wrong code (403) or too
+    // many (429), else the password.
+    const fix = setup && (ex.status === 403 || ex.status === 429) && /setup code/i.test(err.textContent)
+      ? codeEl : overlay.querySelector('#auth-password');
+    fix.focus();
+    fix.select?.();
   } finally {
     submit.classList.remove('busy');
     submit.disabled = false;
@@ -334,55 +423,174 @@ function _wireOverlayControls(el) {
   // refresh status without a full page reload.  We call /auth/reload
   // which forces the server to re-read users.json from disk so the new
   // admin is visible to the running process.
-  el.querySelector('#auth-bootstrap-retry')?.addEventListener('click', async () => {
-    const msgEl = el.querySelector('#auth-bootstrap-retry-msg');
-    msgEl.hidden = true;
-    try {
-      let r = await fetch('/api/auth/reload', {
-        method: 'POST', credentials: 'same-origin',
-      });
-      // 403 = an admin exists now, or no account is loaded yet (fresh install,
-      // recovery): then the server re-reads users.json only for the CLI —
-      // which already told it about the new account — and picks a restored
-      // users.json up by itself.  Just read the status.
-      if (r.status === 403) {
-        r = await fetch('/api/auth/status', { credentials: 'same-origin' });
-      }
-      if (!r.ok) throw new Error(`status ${r.status}`);
-      STATE.authStatus = await r.json();
-    } catch (e) {
-      msgEl.textContent = "Couldn't reach the server — check it's running and try again.";
-      msgEl.hidden = false;
-      // Don't clobber the previous status — leave the overlay state as-is.
-      return;
+  el.querySelector('#auth-bootstrap-retry')?.addEventListener('click', () => _refreshStatus(true));
+
+  // Copy (the setup hint's commands): the command's text, then "Copied".
+  el.querySelectorAll('.auth-copy').forEach((btn) => btn.addEventListener('click', async () => {
+    const src = el.querySelector(`#${btn.dataset.copy}`);
+    const ok = src ? await _copyText(src.textContent) : false;
+    btn.textContent = ok ? 'Copied' : 'Select and copy';
+    clearTimeout(btn._sbT);
+    btn._sbT = setTimeout(() => { btn.textContent = 'Copy'; }, 2000);
+    if (!ok && src) {
+      const range = document.createRange();
+      range.selectNodeContents(src);
+      const sel = window.getSelection();
+      sel.removeAllRanges();
+      sel.addRange(range);
     }
-    el.querySelector('#auth-submit').disabled = !STATE.authStatus?.has_any_user;
-    el.querySelector('#auth-bootstrap-hint').hidden = !!STATE.authStatus?.has_any_admin;
-    _refreshBootstrapHint();
+  }));
+  el.querySelector('#auth-mode-setup')?.addEventListener('click', () => {
+    _mode = 'setup';
     _applyMode();
-    if (STATE.authStatus?.has_any_user) {
-      el.querySelector('#auth-username').focus();
-    }
+    el.querySelector('#auth-setup-code').focus();
   });
 }
+
+// "re-check" (after the admin was made on the server), and a setup refused
+// because the server's state changed: read the status again and let the card
+// follow it.  ``reload``: ask the server to re-read users.json first.
+async function _refreshStatus(reload = false) {
+  const el = document.getElementById('auth-overlay');
+  if (!el) return;
+  const msgEl = el.querySelector('#auth-bootstrap-retry-msg');
+  msgEl.hidden = true;
+  try {
+    let r = reload ? await fetch('/api/auth/reload', {
+      method: 'POST', credentials: 'same-origin',
+    }) : null;
+    // 403 = an admin exists now, or no account is loaded yet (fresh install,
+    // recovery): then the server re-reads users.json only for the CLI —
+    // which already told it about the new account — and picks a restored
+    // users.json up by itself.  Just read the status.
+    if (!r || r.status === 403) {
+      r = await fetch('/api/auth/status', { credentials: 'same-origin' });
+    }
+    if (!r.ok) throw new Error(`status ${r.status}`);
+    STATE.authStatus = await r.json();
+  } catch (e) {
+    if (!reload) return;
+    msgEl.textContent = "Couldn't reach the server — check it's running and try again.";
+    msgEl.hidden = false;
+    // Don't clobber the previous status — leave the overlay state as-is.
+    return;
+  }
+  const errText = reload ? '' : el.querySelector('#auth-error').textContent;
+  el.querySelector('#auth-bootstrap-hint').hidden = !!STATE.authStatus?.has_any_admin;
+  _refreshBootstrapHint();
+  _applyMode();
+  if (_mode !== 'setup') el.querySelector('#auth-submit').disabled = !STATE.authStatus?.has_any_user;
+  if (errText) {                                // (the refusal stays readable)
+    el.querySelector('#auth-error').textContent = errText;
+    el.querySelector('#auth-error').hidden = false;
+  }
+  if (reload && STATE.authStatus?.has_any_user) {
+    el.querySelector('#auth-username').focus();
+  }
+}
+
+async function _copyText(text) {
+  try {
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch (_) {
+    // (no Clipboard API on plain http from another machine)
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.setAttribute('readonly', '');
+    ta.style.cssText = 'position:fixed;left:-9999px;top:0;opacity:0';
+    document.getElementById('auth-overlay').appendChild(ta);
+    ta.select();
+    let ok = false;
+    try { ok = document.execCommand('copy'); } catch (_) { ok = false; }
+    ta.remove();
+    return ok;
+  }
+}
+
+// [auth-setup:begin] — tests/js/auth_overlay.test.mjs runs this region as is
+// What the setup hint says for this server (``/api/auth/status``: the install
+// kind and, for a request from the server's own host, the data dir — both sent
+// only while no admin exists).  ``where``: where the setup code is and a
+// command that shows it (null while setup in the browser is not open);
+// ``cli``: the command that creates the first administrator on the server
+// (it asks for the name and password — no password on a command line), with
+// ``alt`` another way to run it; ``cli`` is null where the install has no such
+// command (the macOS app).
+function _shellQuote(s) {
+  return /^[A-Za-z0-9_./:@%+=,-]+$/.test(s) ? s : `'${s.replace(/'/g, "'\\''")}'`;
+}
+function _setupHint(st) {
+  const kind = String(st?.install_kind || '');
+  const docker = kind.startsWith('docker');
+  const recovery = !!st?.recovery_required;
+  const dd = String(st?.data_dir || '').replace(/\/+$/, '');
+  const grepCode = 'grep "First-run setup code"';
+  let where = null;
+  if (st?.browser_setup && !recovery) {
+    if (docker) {
+      where = { lead: 'The setup code is in the container\u2019s log. Show it with:',
+                cmd: `docker logs soniqboom 2>&1 | ${grepCode} | tail -n 1` };
+    } else if (dd) {
+      where = { lead: 'The setup code is in the server log. Show it with:',
+                cmd: `${grepCode} ${_shellQuote(dd + '/log/soniqboom.log')} | tail -n 1` };
+    } else {
+      where = { lead: 'The setup code is in the server log: log/soniqboom.log in the '
+                  + 'server\u2019s data folder (the line \u201cFirst-run setup code\u201d).',
+                cmd: '' };
+    }
+  }
+  let cli = 'soniqboom-setadm --setup-admin', alt = null, cliLead;
+  if (docker) {
+    cli = 'docker compose exec soniqboom soniqboom-setadm --setup-admin';
+    alt = { lead: 'Without Compose:', cmd: 'docker exec -it soniqboom soniqboom-setadm --setup-admin' };
+  } else if (kind === 'git' || kind === 'zip') {
+    cli = 'bash setup-admin.sh';
+  } else if (kind === 'app') {
+    cli = null;
+  }
+  if (recovery) {
+    cliLead = 'The user accounts file (users.json) could not be read, so sign-in is '
+      + 'locked.  Restore users.json from a backup into the data dir, or create an '
+      + 'admin on the server' + (kind === 'git' || kind === 'zip' ? ', in the SoniqBoom folder:' : ':');
+  } else if (where) {
+    cliLead = 'Or create the administrator on the server'
+      + (kind === 'git' || kind === 'zip' ? ', in the SoniqBoom folder:' : ':');
+  } else {
+    cliLead = (st?.has_any_user ? 'No account is an enabled administrator.'
+      : 'No admin exists yet.') + '  On the server'
+      + (kind === 'git' || kind === 'zip' ? ', in the SoniqBoom folder,' : ',') + ' run:';
+  }
+  if (where && st?.has_any_user) where.lead = 'No account is an enabled administrator. ' + where.lead;
+  if (!cli && (recovery || !where)) cli = 'soniqboom-setadm --setup-admin';
+  if (!cli) alt = null;
+  return { where, cli, cliLead, alt };
+}
+// [auth-setup:end]
 
 function _refreshBootstrapHint() {
   const el = document.getElementById('auth-overlay');
   if (!el) return;
-  // Recovery: users.json is unreadable on an install that had accounts —
-  // sign-in is locked until an admin restores it or creates an account.
-  const lead = el.querySelector('#auth-bootstrap-lead');
-  if (lead) {
-    lead.textContent = STATE.authStatus?.recovery_required
-      ? 'The user accounts file (users.json) could not be read, so sign-in is '
-        + 'locked.  Restore users.json from a backup into the data dir, or '
-        + 'create an admin on the server:'
-      : 'No admin exists yet.  On the server, run:';
+  const st = STATE.authStatus || {};
+  const h = _setupHint(st);
+  el.querySelector('#auth-setup-where').hidden = !h.where;
+  if (h.where) {
+    el.querySelector('#auth-setup-where-lead').textContent = h.where.lead;
+    el.querySelector('#auth-setup-where-row').hidden = !h.where.cmd;
+    el.querySelector('#auth-setup-where-cmd').textContent = h.where.cmd;
+  }
+  el.querySelector('#auth-bootstrap-cli').hidden = !h.cli;
+  if (h.cli) {
+    el.querySelector('#auth-bootstrap-lead').textContent = h.cliLead;
+    el.querySelector('#auth-bootstrap-cmd').textContent = h.cli;
+    el.querySelector('#auth-bootstrap-alt').hidden = !h.alt;
+    if (h.alt) {
+      el.querySelector('#auth-bootstrap-alt-lead').textContent = h.alt.lead;
+      el.querySelector('#auth-bootstrap-cmd2').textContent = h.alt.cmd;
+    }
   }
   const dd = el.querySelector('#auth-bootstrap-datadir');
-  if (dd && STATE.authStatus?.data_dir) {
-    dd.textContent = `(Server data dir: ${STATE.authStatus.data_dir})`;
-  }
+  if (dd) dd.textContent = st.data_dir ? `(Server data dir: ${st.data_dir})` : '';
 }
 
 // ── Show / hide ─────────────────────────────────────────────────────────────
@@ -414,16 +622,21 @@ function _show() {
   hint.hidden = !!STATE.authStatus?.has_any_admin;
   _refreshBootstrapHint();
 
+  // No account at all and the server offers it: "Create the first
+  // administrator" (setup code) is the card.
+  if (_setupOpen() && STATE.authStatus?.has_any_user === false && _mode === 'login') _mode = 'setup';
   _applyMode();
   // No account to sign in to (a fresh install, or recovery — users.json
   // can't be read): "Sign in" stays off however the overlay came up (at
   // boot, or a session ending mid-use), until re-check finds an account.
-  el.querySelector('#auth-submit').disabled = STATE.authStatus?.has_any_user === false;
-  // Focus where the user can act: Username — or, while the server can't be
-  // reached (Sign in off), the Retry button.
+  el.querySelector('#auth-submit').disabled = STATE.authStatus?.has_any_user === false
+    && _mode !== 'setup';
+  // Focus where the user can act: the setup code, Username — or, while the
+  // server can't be reached (Sign in off), the Retry button.
   setTimeout(() => {
     const retry = el.querySelector('#auth-retry-network');
-    const target = retry && !retry.hidden ? retry : el.querySelector('#auth-username');
+    const target = retry && !retry.hidden ? retry
+      : el.querySelector(_mode === 'setup' ? '#auth-setup-code' : '#auth-username');
     try { target.focus(); } catch (_) { /* gone */ }
   }, 50);
 }
@@ -594,6 +807,13 @@ function _showUnavailable(restarting) {
 
 // ── Boot ────────────────────────────────────────────────────────────────────
 
+// A page that shows its own "can't reach the server" state at start-up (the
+// phone page's banner, js/mobile/offline_shell.js) sets a handler: a server
+// boot() can't reach (not one restarting) is then the handler's to show — no
+// card.  The page calls boot() again to try again.
+let _onUnreachable = null;
+function setUnreachableHandler(fn) { _onUnreachable = typeof fn === 'function' ? fn : null; }
+
 /**
  * Resolve the auth state at startup.
  *
@@ -611,14 +831,21 @@ function _showUnavailable(restarting) {
  *   * On failure (no session, network error), the promise stays pending
  *     until the user signs in via the overlay; sign-in resolves
  *     ``Auth.ready`` via the submit handler.
+ *   * A network error with an unreachable handler set
+ *     (``setUnreachableHandler``, the phone page) shows no card: the handler
+ *     is called and boot() returns null; its two requests then give up after
+ *     8 s (a host that drops them).
  */
 async function boot() {
   let networkOk = true;
   let restarting = false;
+  // (with a handler: a host that drops the requests counts as unreachable after 8 s)
+  const signal = _onUnreachable && typeof AbortSignal !== 'undefined' && AbortSignal.timeout
+    ? AbortSignal.timeout(8000) : undefined;
   try {
     const [me, st] = await Promise.all([
-      fetch('/api/auth/me',     { credentials: 'same-origin' }),
-      fetch('/api/auth/status', { credentials: 'same-origin' }),
+      fetch('/api/auth/me',     { credentials: 'same-origin', signal }),
+      fetch('/api/auth/status', { credentials: 'same-origin', signal }),
     ]);
     // 503: the server is restarting (it answers nothing else meanwhile) —
     // the same affordance as an unreachable server, not the setup hint.
@@ -630,6 +857,7 @@ async function boot() {
       STATE.user = (await me.json()).user;
       _syncUserChip();
       _signedInOnce = true;
+      _crossSignal();                    // (every start-up signed in — a single sign-on too: the other tabs look)
       STATE._readyResolve?.(STATE.user);
       STATE._readyResolve = null;
       return STATE.user;
@@ -642,6 +870,7 @@ async function boot() {
     networkOk = false;
   }
   if (!networkOk) {
+    if (_onUnreachable && !restarting) { _onUnreachable(); return null; }
     _showUnavailable(restarting);
     return null;
   }
@@ -654,7 +883,7 @@ async function boot() {
   if (STATE.authStatus && STATE.authStatus.has_any_user === false) {
     _show();
     const el = document.getElementById('auth-overlay');
-    el.querySelector('#auth-submit').disabled = true;
+    el.querySelector('#auth-submit').disabled = _mode !== 'setup';
     el.querySelector('#auth-bootstrap-hint').hidden = false;
     return null;
   }
@@ -684,15 +913,34 @@ function _isAuthRoute(u) {
   //   * change-password — has its own inline error path; bad current
   //     password returns 401 but we want to show "wrong current password",
   //     not boot the user back to the login screen.
-  return /\/api\/auth\/(login|register|status|me|reload|logout|change-password)\b/.test(u);
+  return /\/api\/auth\/(login|register|setup|status|me|reload|logout|change-password)\b/.test(u);
 }
 
+// [auth-reauth:begin] — tests/js/auth_reauth.test.mjs runs this region as is
 function _promptReauth() {
   // Synchronous in-flight guard — set the promise *before* awaiting
   // anything so concurrent 401s that race past the first call see a
   // non-null _reauthInFlight on their first check and bail out.
   if (_reauthInFlight) return _reauthInFlight;
+  // Nobody has signed in on this page yet: the boot still waits on the
+  // STATE.ready it made, and its card is up (or comes up with the boot's own
+  // check).  A 401 from an early request then only waits for that sign-in:
+  // it keeps the promise the boot awaits and doesn't show the card again
+  // (which would take the focus from the field being typed in).
+  if (!_signedInOnce && STATE._readyResolve) {
+    const bootResolve = STATE._readyResolve;
+    _reauthInFlight = new Promise(resolve => {
+      STATE._readyResolve = (user) => {
+        bootResolve(user);
+        _reauthInFlight = null;
+        resolve(user);
+      };
+    });
+    return _reauthInFlight;
+  }
   _reauthInFlight = (async () => {
+    // (a resolver still waiting from before: answered too, never dropped)
+    const bootResolve = STATE._readyResolve;
     STATE.user = null;
     _syncUserChip();
     STATE.ready = new Promise(res => { STATE._readyResolve = res; });
@@ -714,6 +962,7 @@ function _promptReauth() {
       const original = STATE._readyResolve;
       STATE._readyResolve = (user) => {
         original?.(user);
+        bootResolve?.(user);
         _reauthInFlight = null;
         // Restore focus to whatever the user was interacting with before
         // the session expired, so they pick up exactly where they left off.
@@ -727,18 +976,27 @@ function _promptReauth() {
   })();
   return _reauthInFlight;
 }
+// [auth-reauth:end]
 
+// [auth-replay:begin] — tests/js/settings_set5.test.mjs runs this region as is
 const _origFetch = window.fetch.bind(window);
 window.fetch = async function _interceptedFetch(input, init) {
   const url = typeof input === 'string' ? input : (input?.url || '');
+  const sentAs = _lastUserKey;           // (the account the request goes out for)
   const res = await _origFetch(input, init);
   if (res.status === 401 && url.startsWith('/api') && !_isAuthRoute(url)) {
+    // (another account signed in while it was on its way: the 401 is the old
+    // session's — no card, nothing sent again)
+    if (sentAs !== null && _lastUserKey !== sentAs) return res;
     // Session expired mid-use.  Show the login overlay and, once the
     // user signs in, *replay* the original request so the caller sees a
     // fresh response instead of the stale 401.  This means clicking a
     // track and getting hit with re-auth no longer requires a second
     // click — the play continues automatically after sign-in.
     await _promptReauth();
+    // (another account signed in: a request made for one account is never
+    // sent again as another's — the caller gets the 401)
+    if (sentAs !== null && _lastUserKey !== sentAs) return res;
     try {
       return await _origFetch(input, init);
     } catch (e) {
@@ -749,8 +1007,13 @@ window.fetch = async function _interceptedFetch(input, init) {
   }
   return res;
 };
+// [auth-replay:end]
 
 async function logout() {
+  // Unsaved Settings forms are asked about first (admin.js, once Settings has
+  // been opened): "Keep editing" stays signed in.
+  const leave = typeof window !== 'undefined' ? window.__sbSettingsLeave : null;
+  if (typeof leave === 'function' && !(await leave('sign-out'))) return;
   // While the server restarts it answers 503 (Retry-After): the sign-out is
   // sent again until it lands, so the session never outlives the restart.
   // Given up (still restarting / unreachable after ~30 s): the page stays
@@ -782,6 +1045,7 @@ async function logout() {
   }
   STATE.user = null;
   _syncUserChip();
+  _crossSignal();
   if (redirect) location.assign(redirect);
   else location.reload();
 }
@@ -803,10 +1067,113 @@ async function changePassword(currentPassword, newPassword) {
   Toast.ok('Password updated.');
 }
 
+// [auth-user-change:begin] — tests/js/settings_set5.test.mjs runs this region as is
+// The last account signed in on this page (user name and role; null: none
+// yet).  Another one signing in — the re-auth card after a session ended —
+// is announced with ``sb:user-changed`` (admin.js: Settings drawn for the old
+// one closes), before the requests the sign-in waited for go on.
+let _lastUserKey = null;
+function _noteUser(u) {
+  if (!u) return;
+  const key = `${u.username}\u0000${u.role}`;
+  const changed = _lastUserKey !== null && key !== _lastUserKey;
+  _lastUserKey = key;
+  if (changed) {
+    try { document.dispatchEvent(new CustomEvent('sb:user-changed', { detail: { user: u } })); }
+    catch (e) { console.warn('[auth] user change', e); }
+  }
+}
+// [auth-user-change:end]
+
+// [auth-cross-tab:begin] — tests/js/settings_set6.test.mjs runs this region as is
+// Another tab of this browser shares the session cookie: when it signs in as
+// someone else, this page's requests already go out as that account, but the
+// page (Settings above all) still shows the old one.  So the page asks the
+// server who is signed in when it comes back into view (at most every
+// _CROSS_MIN_MS) and at once when another tab says it signed in or out (a
+// ``storage`` signal; no polling).
+//   * Another account (or role) → the same path as the re-auth card
+//     (_syncUserChip → _noteUser → ``sb:user-changed``).
+//   * A 401 → the sign-in card, as for any request.
+//   * The sign-in card up here and a session there (the other tab signed in)
+//     → the card closes for it, as a sign-in on the card would (a page that
+//     never got past its start-up loads again instead).
+//   * An answer to a question asked before this tab signed in or out, or
+//     before its card came or went, is dropped.
+// Nothing is asked while the start-up check is on its way (no card, nobody
+// signed in yet) or while a check is on its way.
+const _CROSS_MIN_MS = 5000;
+const _CROSS_KEY = 'sb_auth_signal';
+let _crossAt = 0, _crossBusy = false, _crossDue = false;
+const _cardUp = () => {
+  const card = document.getElementById('auth-overlay');
+  return !!card && !card.classList.contains('hidden');
+};
+async function _crossCheck(force) {
+  if (_crossBusy) { if (force) _crossDue = true; return; }   // (asked again when it answers)
+  if (!_cardUp() && (!STATE.user || !_signedInOnce)) return;
+  const now = Date.now();
+  if (!force && !_crossDue && now - _crossAt < _CROSS_MIN_MS) return;
+  _crossAt = now; _crossDue = false; _crossBusy = true;
+  // (what this tab knew when it asked: an answer that comes back after this
+  // tab signed in or out itself, or after its card came or went, is stale)
+  const askedAs = _lastUserKey, askedUp = _cardUp(), askedUser = STATE.user;
+  let res = null;
+  try { res = await fetch('/api/auth/me', { credentials: 'same-origin' }); }
+  catch { res = null; }                               // (offline: asked again next time)
+  finally {
+    _crossBusy = false;
+    // (another tab signed in while this answer was on its way)
+    if (_crossDue && document.visibilityState === 'visible') setTimeout(() => _crossCheck(true), 0);
+  }
+  if (!res) return;
+  if (_lastUserKey !== askedAs || _cardUp() !== askedUp || STATE.user !== askedUser) return;
+  if (_cardUp()) {
+    // (the card stays for a 401: it is already asking for a sign-in)
+    const user = res.ok ? (await res.json().catch(() => ({}))).user : null;
+    if (!user || !_cardUp()) return;
+    // (a page that never got past its start-up loads again, as _retryNow does:
+    // its start-up never read the server's sign-in status)
+    if (!_signedInOnce) { location.reload(); return; }
+    STATE.user = user;
+    _syncUserChip();
+    _clearPassword(document.getElementById('auth-overlay'));
+    _hide();
+    STATE._readyResolve?.(user);
+    STATE._readyResolve = null;
+    return;
+  }
+  if (!STATE.user || _reauthInFlight) return;
+  if (res.status === 401) { _promptReauth(); return; }
+  if (!res.ok) return;                                // (503 restarting, a proxy's 502: no news)
+  const user = (await res.json().catch(() => ({}))).user;
+  if (!user || STATE.user !== askedUser || _cardUp()) return;
+  const was = STATE.user;
+  if (user.username === was.username && user.role === was.role
+      && user.display_name === was.display_name) return;
+  STATE.user = user;
+  _syncUserChip();
+}
+// Tell the other tabs (they hear it through ``storage``; this tab doesn't).
+function _crossSignal() {
+  try { localStorage.setItem(_CROSS_KEY, `${Date.now()}.${Math.random().toString(36).slice(2, 8)}`); }
+  catch { /* storage off: they find out when they come into view */ }
+}
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible') _crossCheck(false);
+});
+window.addEventListener('storage', (e) => {
+  if (e.key !== _CROSS_KEY) return;
+  if (document.visibilityState === 'visible') _crossCheck(true);
+  else _crossDue = true;                              // (checked when it shows)
+});
+// [auth-cross-tab:end]
+
 // The header's "signed in as" chip (index.html #user-chip): follows every
 // change of the signed-in user — the start, a sign-in, a sign-out, a session
 // that ended.  Hidden while nobody is signed in.
 function _syncUserChip() {
+  _noteUser(STATE.user);
   const chip = document.getElementById('user-chip');
   const name = document.getElementById('user-chip-name');
   if (!chip || !name) return;
@@ -819,6 +1186,7 @@ document.getElementById('user-chip-logout')?.addEventListener('click', () => log
 
 export const Auth = {
   boot,
+  setUnreachableHandler,
   logout,
   changePassword,
   get user()       { return STATE.user; },

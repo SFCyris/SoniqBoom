@@ -41,8 +41,7 @@ def _verify_ws_session(ws: WebSocket) -> bool:
 
     Cheap dict lookup against the in-memory session store — runs once per
     broadcast tick so a session revoked / user disabled mid-stream
-    immediately stops receiving scan-progress events.  Pre-bootstrap
-    installs (no users registered yet) keep the anonymous-open behaviour.
+    immediately stops receiving scan-progress events.
     """
     return _ws_session_user(ws)[0]
 
@@ -55,9 +54,7 @@ def _ws_session_user(ws: WebSocket) -> tuple[bool, object]:
         from soniqboom.core.users import get_user_store
         store = get_user_store()
     except Exception:
-        return True, None
-    if not store.has_any():
-        return True, None
+        return False, None          # (no user store yet: very early boot — refused)
     cookie = ws.cookies.get("sb_session") if hasattr(ws, "cookies") else None
     if not cookie:
         return False, None
@@ -830,9 +827,9 @@ async def scan_status():
 # ── WebSocket ─────────────────────────────────────────────────────────────────
 
 def _ws_auth_ok(ws: WebSocket) -> tuple[bool, object]:
-    """Gate a WebSocket on the session cookie.  Pre-bootstrap installs
-    (no users at all) keep the old anonymous-open behaviour so the
-    initial setup UI still works.
+    """Gate a WebSocket on the session cookie — also before the first
+    account exists (nobody is signed in then; the first-run page needs no
+    socket).
 
     Returns ``(allowed, user)``, where ``user`` is the account the session
     check looked up, so the caller can record its id and standing in the
@@ -843,9 +840,7 @@ def _ws_auth_ok(ws: WebSocket) -> tuple[bool, object]:
         from soniqboom.core.users import get_user_store
         store = get_user_store()
     except Exception:
-        return True, None
-    if not store.has_any():
-        return True, None
+        return False, None          # (no user store yet: very early boot — refused)
     cookie = ws.cookies.get("sb_session") if hasattr(ws, "cookies") else None
     if not cookie:
         return False, None
@@ -1269,7 +1264,7 @@ async def list_discover(date: str | None = Query(None, max_length=10),
     cal = demozoo.party_calendar() if has_parties else None
     if has_parties and cal is None and demozoo.has_index():
         rows.append({"discover": "On this day and parties coming up — refresh the Demozoo "
-                     "index (Settings → Metadata)", "count": 0, "kind": "needs-index"})
+                     "index (Settings › Metadata)", "count": 0, "kind": "needs-index"})
     elif cal:
         mo, d = sd.parse_day(date, today)
         on = sd.parties_on(cal, mo, d, today)

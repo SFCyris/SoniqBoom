@@ -10,8 +10,9 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 
-from soniqboom.api.tracks import json_bytes, json_route, public_track, public_tracks
-from soniqboom.api.users import optional_listener_uid
+from soniqboom.api.tracks import (exact_predicates, json_bytes, json_route, public_track,
+                                   public_tracks)
+from soniqboom.api.users import optional_listener_uid, require_user
 from soniqboom.core import search_values
 from soniqboom.core.search_values import QUERY_MAX_LEN
 from soniqboom.core.data import (_parse_tag_query, and_predicates, ft_search, ft_search_dicts,
@@ -849,6 +850,49 @@ async def search_page(
                 "renewed": renewed, **fix, "tracks": search_sets.rows(store, ids, slim=slim)}
 
 
+def _album_order(store, ids) -> list[str]:
+    """``ids`` in album order (``/search/filter?order=album``), album by
+    album, so two albums of one name ("Greatest Hits" by Queen and by ABBA)
+    never interleave: by album folder (``_album_folder``: a disc folder —
+    CD2, Disc 2 — counts as its parent); in a folder where two artists'
+    tracks share a disc and track number (``_numbers_clash``: two albums of
+    the name in one folder) by album artist, else artist, too.  Within one:
+    disc number (none: its disc folder's), track number (a track without one
+    counts 0 and comes first, as the desktop's album page sorted them),
+    title (case-folded), path, id — the numbers read like the ``track:`` /
+    ``disc:`` operators (``store._ordinal``: an int, an integral float or
+    "3/12").  A folder whose tracks are partly tagged with an album artist
+    stays one album."""
+    from soniqboom.core.store import _ordinal
+    tracks = store._tracks
+    fold = lambda v: str(v or "").strip().casefold()      # noqa: E731
+    where: dict = {}
+    in_folder: dict[str, list] = {}
+    for i in ids:
+        t = tracks.get(i) or {}
+        f = _album_folder(t.get("path") or "")
+        who = fold(t.get("album_artist")) or fold(t.get("artist"))
+        where[i] = (f, who)
+        in_folder.setdefault(f, []).append((i, who))
+    clash = {f for f, m in in_folder.items()
+             if len({w for _, w in m}) > 1 and _numbers_clash(store, m)}
+
+    def disc(t) -> int:
+        n = _ordinal(t.get("disc_number")) or 0
+        if n:
+            return n
+        parts = str(t.get("path") or "").split("/")
+        folder = parts[-2].strip() if len(parts) > 1 else ""
+        return int(re.sub(r"\D+", "", folder)) if _DISC_DIR_RE.match(folder) else 0
+
+    def key(i):
+        t = tracks.get(i) or {}
+        f, who = where[i]
+        return (f, who if f in clash else "", disc(t), _ordinal(t.get("track_number")) or 0,
+                str(t.get("title") or "").casefold(), str(t.get("path") or ""), i)
+    return sorted(ids, key=key)
+
+
 @json_route(router, "/filter")
 async def filter_tracks(
     artist: str | None = None,
@@ -881,9 +925,10 @@ async def filter_tracks(
     offset: int = Query(0, ge=0),
     playable: bool = False,
     after: str | None = None,
-    order: str | None = Query(None, pattern="^(platform|compo)$"),
+    order: str | None = Query(None, pattern="^(platform|compo|album)$"),
     uid: str | None = Depends(optional_listener_uid),
     untagged: Annotated[str | None, Query(pattern="^(artist|album_artist|album|genre)$")] = None,
+    fields: str | None = None,
 ):
     """Structured filter — combine any fields.
 
@@ -920,8 +965,14 @@ async def filter_tracks(
     ``order``: ``platform`` — a composer page's order (``composers.
     page_order``: platform by size, format, year, title); ``compo`` — party
     tunes newest party first, by competition and place
-    (``scene_discovery.party_order``: the compo winners).  Without it, a
+    (``scene_discovery.party_order``: the compo winners); ``album`` — album
+    order, album by album (by album folder; two artists' albums of the name
+    in one folder apart), each by disc, track number (no number: 0, first),
+    title, path (``_album_order``), for an album's page and its queue.  Without it, a
     party's tracks come compo by compo and the rest in the library's order.
+
+    ``fields=list``: rows without the fields no list reads
+    (``search_sets.LIST_DROP``), as ``GET /api/tracks?fields=list``.
     """
     from soniqboom.core import availability
     from soniqboom.core.store import get_store
@@ -940,11 +991,13 @@ async def filter_tracks(
             ids = [i for i in store.filter_track_ids(filter_duplicates=hide_any, swap=swap, **preds)
                    if not (excl and i in excl)]
             ids = (composers.page_order(store, ids) if order == "platform"
+                   else _album_order(store, ids) if order == "album"
                    else scene_discovery.party_order(store, ids))
             return [store._meta_dict(i) for i in ids[off:off + lim]]
         return fetch
 
     async def _reply(fetch):
+        from soniqboom.core import search_sets
         if playable:
             page = await availability.player_page_async(fetch, offset, limit, store, after=after)
             out = []
@@ -953,27 +1006,24 @@ async def filter_tracks(
                 if t is not None:                   #  ``_pos`` is put back)
                     out.append({**t, "_pos": r["_pos"]})
             page["tracks"] = out
-            return page
-        return availability.mark_rows(public_tracks(fetch(offset, limit)), store)
+            return search_sets.for_fields(page, fields)
+        return search_sets.for_fields(
+            availability.mark_rows(public_tracks(fetch(offset, limit)), store), fields)
 
     # ``scene_group`` (the Demozoo browse facet) and the scene browse views
     # are NOT full-text fields, so resolve them — and any co-filters — straight
     # against the store's maintained indexes rather than the FT engine.
     if scene_group or composer or game or platform or party:
         # (``q``'s predicates and the explicit fields: a track matches both)
-        extra = and_predicates(search_predicates(q) if q else {}, {k: v for k, v in (
-            ("artist", artist), ("album_artist", album_artist), ("album", album),
-            ("genre", genre), ("scene_group", scene_group), ("format_", format),
-            ("composer_is", composer), ("game_is", game), ("platform", platform),
-            ("party_is", party), ("compo_is", compo if party else None),
-            ("year_min", year_min), ("year_max", year_max),
-            ("track_min", track_min), ("track_max", track_max),
-            ("disc_min", disc_min), ("disc_max", disc_max),
-            ("length_min", length_min), ("length_max", length_max),
-            ("rating_min", rating_min), ("rating_max", rating_max),
-            ("plays_min", plays_min), ("plays_max", plays_max),
-            ("added", added), ("played", played), ("untagged", untagged))
-            if v is not None and v != ""})
+        extra = and_predicates(search_predicates(q) if q else {}, exact_predicates(
+            artist=artist, album_artist=album_artist, album=album, genre=genre,
+            scene_group=scene_group, format=format, composer=composer, game=game,
+            platform=platform, party=party, compo=compo,
+            year_min=year_min, year_max=year_max, track_min=track_min, track_max=track_max,
+            disc_min=disc_min, disc_max=disc_max, length_min=length_min,
+            length_max=length_max, rating_min=rating_min, rating_max=rating_max,
+            plays_min=plays_min, plays_max=plays_max, added=added, played=played,
+            untagged=untagged))
         extra = with_uid(extra, _uid_of(uid))
         await search_indexes_for(extra)
         hide = bool(store.get_config("filter_duplicates", False))
@@ -1103,3 +1153,245 @@ async def semantic_query(
 ):
     """Semantic search — not available in Python-only mode."""
     raise HTTPException(501, "Semantic search not available — Python-only mode has no vector index")
+
+
+# ── Names: the artists and albums a search's words name ─────────────────────
+# [search-names:begin]
+# The desktop search's Artists / Albums rows and its preview dropdown, the
+# phone search's: a name matches when every word typed starts a word of it
+# (case and accents folded — "beat" finds "The Beatles", "bjo" "Björk").
+# Read from the lists the Artists and Albums views show, in the same mode
+# (the account's library access, "Hide duplicates", hidden unavailable
+# drives), so a row opens what those views open.
+_NAMES_OP_RE = re.compile(r'(?:^|\s)-?\w+:("[^"]*"|\S+)')
+_NAMES_MIN_LEN = 2
+_DISC_DIR_RE = re.compile(r'^(?:cd|dis[ck])[\s._-]*\d+$', re.IGNORECASE)
+
+
+def _name_words(text: str) -> tuple[str, ...]:
+    from soniqboom.core.store import fold_token
+    return tuple(fold_token(w) for w in _tokenize_text(text or ""))
+
+
+_NAME_WORDS: dict[str, tuple[str, ...]] = {}
+
+
+def _cached_words(name: str) -> tuple[str, ...]:
+    got = _NAME_WORDS.get(name)
+    if got is None:
+        if len(_NAME_WORDS) > 200_000:
+            _NAME_WORDS.clear()
+        got = _NAME_WORDS[name] = _name_words(name)
+    return got
+
+
+def names_query_words(q: str) -> tuple[str, ...]:
+    """The words of ``q`` a name is matched with: field operators
+    (``year:>2000``), exclusions (``-live``) and quotes left out; none when
+    what is left is shorter than two characters."""
+    text = _NAMES_OP_RE.sub(" ", q or "").replace('"', " ")
+    words = [w for w in text.split() if not w.startswith("-")]
+    text = " ".join(words).strip()
+    if len(text) < _NAMES_MIN_LEN:
+        return ()
+    return _name_words(text)
+
+
+def name_rank(words: tuple[str, ...], name: str) -> int | None:
+    """None: ``name`` doesn't match ``words``; else 0 (the name is the words),
+    1 (the name starts with them), 2 (each word starts a word of it)."""
+    have = _cached_words(name)
+    if not have:
+        return None
+    for w in words:
+        if not any(h.startswith(w) for h in have):
+            return None
+    if have == words:
+        return 0
+    n = len(words)
+    if have[:n - 1] == words[:n - 1] and len(have) >= n and have[n - 1].startswith(words[-1]):
+        return 1
+    return 2
+
+
+def _album_folder(path: str) -> str:
+    """The album folder of a file: its folder, a disc folder (CD1, Disc 2)
+    counting as its parent (library.js ``albumFolderOf``)."""
+    parts = str(path or "").split("/")
+    parts.pop()
+    if len(parts) > 1 and _DISC_DIR_RE.match(parts[-1].strip()):
+        parts.pop()
+    return "/".join(parts)
+
+
+def _album_groups(store, tids) -> list[dict]:
+    """The albums one album name stands for, as the Album link opens them
+    (library.js ``albumOfTrack``): by album artist where the tracks have one;
+    else a folder of several artists is one album (a compilation, opened
+    whole) and an artist's tracks in folders of their own are that artist's
+    album (with his album-artist album of the name, if any).  Each:
+    ``{"kind", "tids", "rep"}`` (``rep``: the track it opens by), the
+    largest first."""
+    fold = lambda s: str(s or "").strip().lower()      # noqa: E731
+    by_aa: dict[str, list] = {}
+    loose: list = []
+    artists_in: dict[str, set] = {}
+    for tid in tids:
+        t = store._tracks.get(tid)
+        if not t:
+            continue
+        aa = fold(t.get("album_artist"))
+        if aa:
+            by_aa.setdefault(aa, []).append(tid)
+            continue
+        f = _album_folder(t.get("path") or "")
+        loose.append((tid, f, fold(t.get("artist"))))
+        artists_in.setdefault(f, set()).add(fold(t.get("artist")))
+    groups = [{"kind": "album_artist", "tids": v} for v in by_aa.values()]
+    # (two artists' tracks with the same disc and track number in one folder:
+    # two albums of the name there — each artist's own, as the Album link
+    # then opens them)
+    loose_in: dict[str, list] = {}
+    for tid, f, a in loose:
+        loose_in.setdefault(f, []).append((tid, a))
+    clash = {f for f in artists_in if len(artists_in[f]) > 1 and _numbers_clash(store, loose_in[f])}
+    by_dir: dict[str, list] = {}
+    by_artist: dict[str, list] = {}
+    in_clash: dict[str, list] = {}
+    for tid, f, a in loose:
+        if len(artists_in[f]) > 1 and f not in clash:
+            by_dir.setdefault(f, []).append(tid)
+        else:
+            by_artist.setdefault(a, []).append(tid)
+            if f in clash:
+                in_clash.setdefault(a, []).append(tid)
+    groups += [{"kind": "compilation", "tids": v} for v in by_dir.values()]
+    for g in groups:
+        g["rep"] = min(g["tids"])
+    for a, tids in by_artist.items():
+        # (opened by a track in a clashing folder when it has one there: the
+        # Album link then lists all of the artist's tracks of the name)
+        rep = min(in_clash[a]) if a in in_clash else min(tids)
+        mine = by_aa.get(a)
+        if mine is not None:
+            # (his tracks without album artist and his album-artist album are
+            # one album to the Album link: one row, opened by a loose track)
+            g = next(x for x in groups if x["kind"] == "album_artist" and x["tids"] is mine)
+            g.update(kind="artist", tids=mine + tids, rep=rep)
+        else:
+            groups.append({"kind": "artist", "tids": tids, "rep": rep})
+    groups.sort(key=lambda g: (-len(g["tids"]), g["rep"]))
+    return groups
+
+
+def _numbers_clash(store, members) -> bool:
+    """Whether two artists among ``members`` (``(tid, folded artist)``) share
+    a disc and track number — the disc folder (CD2) standing in for a missing
+    disc number (library.js ``albumOfTrack``)."""
+    def num(v) -> int:
+        try:
+            n = int(str(v).strip().split("/")[0])
+        except (TypeError, ValueError):
+            return 0
+        return n if n > 0 else 0
+    seen: dict = {}
+    for tid, a in members:
+        t = store._tracks.get(tid) or {}
+        n = num(t.get("track_number"))
+        if not n:
+            continue
+        disc = num(t.get("disc_number"))
+        if not disc:
+            parts = str(t.get("path") or "").split("/")
+            folder = parts[-2].strip() if len(parts) > 1 else ""
+            if _DISC_DIR_RE.match(folder):
+                disc = num(re.sub(r"\D+", "", folder))
+        k = (disc, n)
+        if k in seen and seen[k] != a:
+            return True
+        seen[k] = a
+    return False
+
+
+def _album_row(store, name: str, g: dict) -> dict:
+    t = store._tracks.get(g["rep"]) or {}
+    aa = (t.get("album_artist") or "").strip()
+    artist = (t.get("artist") or "").strip()
+    album = (t.get("album") or "").strip() or name
+    return {
+        "album": album,
+        "album_artist": aa if g["kind"] == "album_artist" else "",
+        "artist": aa if g["kind"] == "album_artist" else ("" if g["kind"] == "compilation" else artist),
+        "compilation": g["kind"] == "compilation",
+        "count": len(g["tids"]),
+        "track_id": g["rep"],
+        # (the track the desktop opens the album by — its Album link's rule)
+        "of": {"id": g["rep"], "artist": artist, "album": album,
+               "album_artist": aa, "path": t.get("path") or ""},
+    }
+
+
+@router.get("/names", dependencies=[Depends(require_user)])
+async def search_names(
+    q: str = Query("", max_length=QUERY_MAX_LEN),
+    limit: int = Query(6, ge=1, le=20),
+):
+    """The artists and albums whose names the words of ``q`` start (every
+    word starts a word of the name; case and accents folded): ``{"artists":
+    [{artist, count, composer?}], "albums": [{album, artist, album_artist,
+    compilation, count, track_id, of}]}``, at most ``limit`` of each — the
+    name itself first, then names starting with the words, then the most
+    tracks.  The artists are the Artists view's rows (a scene musician's
+    spellings folded, ``composer`` naming his page); an album name stands for
+    one row per album it is (its album artist's, a compilation folder, an
+    artist's own) with ``of``, the track the Album link opens it by.  Field
+    operators and ``-`` exclusions in ``q`` are left out; under two
+    characters: nothing."""
+    words = names_query_words(q)
+    if not words:
+        return {"artists": [], "albums": []}
+    from soniqboom.api import library as lib_api
+    from soniqboom.core import composers
+    from soniqboom.core.store import get_store
+    store = get_store()
+    # (the scene musicians folded as the Artists view folds them — none built
+    # yet after a start: the tags unfolded, never a wait)
+    await store.composer_index_async(cold=False)
+    dedup = lib_api._dedup_on(store)
+    kw = {"primary_only": dedup, "exclude": lib_api._hidden(store), "swap": lib_api._swap(store)}
+    # (the Artists view's rows as it last listed them, for this account and
+    # mode — else built the same way)
+    artist_rows = lib_api._cache_get(f"artists\0{composers.version_of(store)}")
+    if artist_rows is None:
+        artist_rows = lib_api._artist_rows(store, kw)
+
+    def ranked(rows, key):
+        hits = []
+        for r in rows:
+            if r.get("label"):
+                continue
+            rank = name_rank(words, r.get(key) or "")
+            if rank is not None:
+                hits.append((rank, -(r.get("count") or 0), (r.get(key) or "").lower(), r))
+        hits.sort(key=lambda h: h[:3])
+        return [h[3] for h in hits]
+
+    artists = [{"artist": r["artist"], "count": r.get("count") or 0,
+                **({"composer": r["composer"]} if r.get("composer") else {})}
+               for r in ranked(artist_rows, "artist")[:limit]]
+
+    inv = store._invisible(dedup, kw["exclude"], kw["swap"] if dedup else None)
+    albums: list[dict] = []
+    for r in ranked(store.aggregate_albums(artist=None, album_artist=None, **kw), "album"):
+        tids = store._tag_album.get((r.get("album") or "").strip().lower())
+        shown = (tids - inv if inv else tids) if tids else None
+        if not shown:
+            continue
+        for g in _album_groups(store, shown):
+            albums.append(_album_row(store, r["album"], g))
+            if len(albums) >= limit:
+                break
+        if len(albums) >= limit:
+            break
+    return {"artists": artists, "albums": albums}
+# [search-names:end]

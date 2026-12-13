@@ -5,22 +5,28 @@
  * channels.js — Channels: a playlist (plain or smart) as an endless MP3 / AAC
  * internet-radio stream with its own URL, for VLC and devices that play
  * internet-radio URLs (loaded on first use by playlist.js and admin.js; the
- * "Make a channel…" menu item's rule is playlist.js _canMakeChannel).
+ * "Make a channel…" menu item's rule is share_link.js publicEntries).
  *
  *   openChannelDialog({ playlistId, playlistName, smart })
  *       name and format (MP3 or AAC, bit rate) → Create → the stream URL
  *       with Copy URL and the M3U / PLS files.  Built on the shared
  *       pl-modal styles (Modern and Retro).
- *   mountChannelsList(host, { all, section })
- *       the signed-in user's channels (Settings › My Account; Preferences) —
- *       ``all``: every account's, with the owner (Settings › Users, admins) —
- *       with what plays now and the listeners, Copy URL, M3U file, PLS file,
- *       New URL, Revoke URL and Delete (each of the last three asks again on
- *       the button itself, unless there is nothing to end).  Hidden
+ *   mountChannelsList(host, { all, section, keep, pollMs })
+ *       the signed-in user's channels (Settings › Account) —
+ *       ``all``: every account's, with the owner (Settings › Services ›
+ *       Channels, admins; Settings › Users links there) —
+ *       with what plays now, the listeners and since when, Copy URL, M3U
+ *       file, PLS file, New URL, Stop (``all`` only, while it plays: the
+ *       stream ends and its listeners are cut; the channel and its URL stay),
+ *       Revoke URL and Delete (each of the last four asks again on the
+ *       button itself, unless there is nothing to end).  Hidden
  *       while there is nothing to show (channels off and none left, or an
- *       account that can't make them and has none).  Returns refresh().
+ *       account that can't make them and has none) — ``keep``: shown
+ *       even then ("No channels yet.").  What plays is looked at again every
+ *       ``pollMs`` (15 s) while the list is on screen.  Returns refresh().
  */
-import { trapFocus } from './utils.js';
+import { trapFocus, scrollIntoScroller } from './utils.js';
+import { fillWithSettingsLinks } from './settings_open.js';
 import { copyText } from './share_link.js';
 
 function el(tag, attrs = {}, text) {
@@ -79,10 +85,11 @@ export function openChannelDialog({ playlistId, playlistName = '', smart = false
   const row = 'display:flex;align-items:center;justify-content:space-between;gap:12px;margin:10px 0 0;font-size:13px';
   dialog.append(
     el('div', { class: 'pl-modal-title', id: 'chan-dlg-title' }, `Make a channel of “${playlistName || 'playlist'}”`),
-    el('div', { style: hint },
+    fillWithSettingsLinks(el('div', { style: hint }), [
       (smart ? 'The smart playlist’s tracks, as its search finds them, '
              : 'The playlist’s tracks ')
-      + 'play shuffled as one internet-radio stream. Anyone with its URL can listen — no account needed — in VLC, a browser or a device that plays internet-radio URLs, until you revoke the URL (a password change made outside this session ends it too). Your channels are listed under My Account (Preferences for non-admin accounts).'),
+      + 'play shuffled as one internet-radio stream. Anyone with its URL can listen — no account needed — in VLC, a browser or a device that plays internet-radio URLs, until you revoke the URL (a password change made outside this session ends it too). Your channels are listed under ',
+      { text: 'Settings › Account', page: 'account', anchor: 'my-channels-title' }, '.']),
   );
   const form = el('div', { class: 'chan-dlg-form' });
   const nameLbl = el('label', { for: 'chan-dlg-name', style: 'display:block;margin:4px 0 4px;font-size:13px' }, 'Channel name');
@@ -125,9 +132,10 @@ export function openChannelDialog({ playlistId, playlistName = '', smart = false
   const outHint = el('div', { style: 'color:var(--text2,#bbb);font-size:11px;margin:8px 0 0;line-height:1.35' },
     'Add the URL as an internet-radio station on the device, or open it in VLC. Some devices play only plain http:// addresses. A listener tunes in at the track playing now; with nobody listening the channel rests and goes on with the next track.');
   // (a device on the network can't reach this computer's own name for itself)
-  const localWarn = el('div', { class: 'chan-dlg-local', role: 'note',
-                                style: 'color:var(--state-warn,#e0a030);font-size:11px;margin:8px 0 0;line-height:1.35' },
-    'This URL names this computer (localhost): other devices can’t reach it. Open SoniqBoom at its network address and copy the URL there, or set share_base_url in SoniqBoom.conf.');
+  const localWarn = fillWithSettingsLinks(el('div', { class: 'chan-dlg-local', role: 'note',
+                                style: 'color:var(--state-warn,#e0a030);font-size:11px;margin:8px 0 0;line-height:1.35' }),
+    ['This URL names this computer (localhost): other devices can’t reach it. Open SoniqBoom at its network address and copy the URL there, or ask an admin to set the public address (',
+     { text: 'Settings › Users › Sign-in', page: 'users', anchor: 'sso-base' }, ').']);
   localWarn.hidden = true;
   out.append(urlLbl, url, localWarn, outBtns, outHint);
 
@@ -153,6 +161,8 @@ export function openChannelDialog({ playlistId, playlistName = '', smart = false
   };
   document.addEventListener('keydown', onKey, true);
   backdrop.addEventListener('click', (e) => { if (e.target === backdrop) close(); });
+  // (a Settings link: the dialog closes, Settings opens — settings_open.js)
+  dialog.addEventListener('click', (e) => { if (e.target instanceof Element && e.target.closest('.settings-link')) close(); });
   cancel.addEventListener('click', close);
   let made = null;
   const say = (t, kind = '') => { msg.textContent = t; msg.style.color = kind === 'err' ? 'var(--state-error,#ff6b6b)' : ''; };
@@ -197,6 +207,15 @@ export function openChannelDialog({ playlistId, playlistName = '', smart = false
 }
 
 // What a row says about its channel now, and how it is coloured.
+// "since 14:05" (today) or "since 3 Dec, 14:05": when a running channel started.
+export function sinceLabel(since, now = Date.now()) {
+  if (!since) return '';
+  const d = new Date(since * 1000);
+  const t = d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  return new Date(now).toDateString() === d.toDateString() ? `since ${t}`
+    : `since ${d.toLocaleDateString([], { day: 'numeric', month: 'short' })}, ${t}`;
+}
+
 function _state(c, { on, all, canNewUrl }) {
   if (!c.url) {
     return { text: canNewUrl ? 'URL revoked — “New URL” makes one'
@@ -211,7 +230,7 @@ function _state(c, { on, all, canNewUrl }) {
   if (!c.playlist) return { text: 'can’t play: its playlist was deleted', kind: 'warn' };
   if (c.running) {
     const n = c.listeners || 0;
-    const who = `${n} listener${n === 1 ? '' : 's'}`;
+    const who = [`${n} listener${n === 1 ? '' : 's'}`, sinceLabel(c.since)].filter(Boolean).join(' · ');
     return { text: c.now_playing ? `on air: ${c.now_playing} · ${who}` : `starting · ${who}`, kind: 'air' };
   }
   return { text: 'resting — starts when someone tunes in', kind: '' };
@@ -233,13 +252,14 @@ function _paintState(st, s) {
 const ARM_MS = 8000;      // a second click within this acts …
 const ARM_GUARD_MS = 500; // … but not one this soon (a double-click, a held key)
 
-export function mountChannelsList(host, { all = false, section = null } = {}) {
+export function mountChannelsList(host, { all = false, section = null, keep = false, pollMs = 15000 } = {}) {
   if (!host) return null;
   host.replaceChildren();
-  const head = el('div', { style: 'font-size:13px;font-weight:600;margin-bottom:4px' }, all ? 'Channels of all users' : 'Channels');
+  const head = el('div', { style: 'font-size:13px;font-weight:600;margin-bottom:4px', role: 'heading', 'aria-level': all ? '4' : '3' }, all ? 'Channels of all users' : 'Channels');
+  if (host.id) head.id = `${host.id}-title`;      // (a link to the list lands here: channel dialog)
   const hint = el('div', { class: 'admin-hint', style: 'font-size:11px;margin-bottom:8px' });
   const offNote = el('div', { class: 'admin-hint', style: 'font-size:11px;margin-bottom:8px' },
-    'Channels are turned off: these URLs don’t play until an admin turns channels on again. Revoking and deleting still work.');
+    '');
   offNote.hidden = true;
   const list = el('div', { class: 'channel-list', role: 'list', style: 'display:flex;flex-direction:column;gap:10px;margin-bottom:6px' });
   const empty = el('div', { class: 'admin-hint', style: 'font-size:11px' }, 'No channels yet.');
@@ -250,17 +270,27 @@ export function mountChannelsList(host, { all = false, section = null } = {}) {
     msg.textContent = t;
     msg.className = `admin-msg ${kind || ''}`;
     msg.style.display = t ? '' : 'none';
-    if (t) { try { msg.scrollIntoView({ block: 'nearest' }); } catch (_) {} }
+    if (t) { scrollIntoScroller(msg); }
   };
-  // One armed button at a time: its label asks for the second click.
-  let armed = null;       // { key, btn, label, at, timer }
+  // One armed button at a time: its label asks for the second click.  An
+  // armable button holds both labels in one grid cell (armBtn), the one not
+  // shown kept invisible: it is as wide armed as not, so the second click
+  // finds it where the first one did (a wider label re-wrapped the row).
+  let armed = null;       // { key, btn, at, timer }
+  const showArmed = (b, on) => {
+    const a = b.querySelector('.arm-label'), q = b.querySelector('.arm-question');
+    if (!a || !q) return;
+    a.style.visibility = on ? 'hidden' : '';
+    q.style.visibility = on ? '' : 'hidden';
+    a.setAttribute('aria-hidden', on ? 'true' : 'false');
+    q.setAttribute('aria-hidden', on ? 'false' : 'true');
+    b.setAttribute('aria-label', on ? b.dataset.armLabel : b.dataset.label);
+    b.style.color = on ? 'var(--state-error,#ff6b6b)' : '';
+  };
   const disarm = () => {
     if (!armed) return;
     clearTimeout(armed.timer);
-    if (armed.btn.isConnected) {
-      armed.btn.textContent = armed.label;
-      armed.btn.style.color = '';
-    }
+    if (armed.btn.isConnected) showArmed(armed.btn, false);
     armed = null;
   };
   const say = (row, t, kind) => {
@@ -269,11 +299,11 @@ export function mountChannelsList(host, { all = false, section = null } = {}) {
     m.textContent = t;
     m.className = `admin-msg channel-msg ${kind || ''}`;
     m.style.display = t ? '' : 'none';
-    if (t) { try { m.scrollIntoView({ block: 'nearest' }); } catch (_) {} }
+    if (t) { scrollIntoScroller(m); }
   };
   // (true: this click acts.  The first arms the button — its label becomes
   // the question — and a second one within ARM_MS acts.)
-  const confirmed = (btn, key, question, text) => {
+  const confirmed = (btn, key, text) => {
     const now = Date.now();
     if (armed && armed.key === key) {
       if (now - armed.at < ARM_GUARD_MS) return false;
@@ -281,27 +311,35 @@ export function mountChannelsList(host, { all = false, section = null } = {}) {
       return true;
     }
     disarm();
-    armed = { key, btn, label: btn.textContent, at: now,
-              timer: setTimeout(() => { const r = btn.closest('.channel-row'); disarm(); say(r, ''); }, ARM_MS) };
-    btn.textContent = question;
-    btn.style.color = 'var(--state-error,#ff6b6b)';
+    armed = { key, btn, at: now,
+              timer: setTimeout(() => { const r = btn.closest('.channel-row'); disarm(); lastAct = null; say(r, ''); }, ARM_MS) };
+    showArmed(btn, true);
     say(btn.closest('.channel-row'), text, 'warn');
     return false;
   };
   let lastAct = null;     // (focus goes back to this button of this channel after a rebuild)
+  // (``done``: the message, or a function of the server's answer giving it)
   const act = async (btn, method, apiPath, done) => {
     const row = btn.closest('.channel-row');
+    const cid = row && row.dataset.channel;
+    say(row, '');           // (the armed question is answered)
     btn.disabled = true;
-    let ok = false;
+    let ok = false, res = null;
     try {
-      await _call(apiPath, { method });
+      res = await _call(apiPath, { method });
       ok = true;
     } catch (err) {
       say(row, `Couldn’t do that: ${err.message}`, 'err');
     }
-    if (ok) show(done, 'ok');
     btn.disabled = false;
     await refresh(true);
+    lastAct = null;         // (used by that rebuild, if any: never by a later one)
+    if (ok) {
+      if (typeof done === 'function') done = done(res);
+      // (in the channel's row while it is listed — under the list once it is gone)
+      const r = cid && list.querySelector(`.channel-row[data-channel="${CSS.escape(cid)}"]`);
+      if (r) say(r, done, 'ok'); else show(done, 'ok');
+    }
   };
   const linkBtn = (text, href, label) => el('a', {
     class: 'btn-secondary', href, download: '', target: '_blank', rel: 'noopener', 'aria-label': label,
@@ -309,6 +347,16 @@ export function mountChannelsList(host, { all = false, section = null } = {}) {
   }, text);
   const btn = (text, label) => el('button', { type: 'button', class: 'btn-secondary', style: SMALL,
                                                'aria-label': label, 'data-act': text }, text);
+  // (a button that asks again: ``text`` and, when armed, ``question`` — see showArmed)
+  const armBtn = (text, question, name) => {
+    const b = el('button', { type: 'button', class: 'btn-secondary', 'aria-label': `${text} — ${name}`,
+                             'data-act': text, 'data-label': `${text} — ${name}`,
+                             'data-arm-label': `${question} — ${name}`,
+                             style: `${SMALL};display:inline-grid;justify-items:center` });
+    b.append(el('span', { class: 'arm-label', 'aria-hidden': 'false', style: 'grid-area:1/1' }, text),
+             el('span', { class: 'arm-question', 'aria-hidden': 'true', style: 'grid-area:1/1;visibility:hidden' }, question));
+    return b;
+  };
   let shape = '';          // (what the rows are built from: rebuilt only when it changes)
   let ctx = { on: true, all, canNewUrl: false };
   const build = (chans, canEdit) => {
@@ -346,29 +394,44 @@ export function mountChannelsList(host, { all = false, section = null } = {}) {
       }
       // (only the owner makes a new URL: it is bound to the owner's password)
       if (canNewUrl) {
-        const nu = btn('New URL', `New URL — ${nmLabel}`);
+        const nu = armBtn('New URL', 'Confirm new URL', nmLabel);
         nu.addEventListener('click', () => {
           lastAct = { ch: c.id, act: 'New URL' };
-          if (c.url && !confirmed(nu, `new:${c.id}`, 'Confirm new URL',
+          if (c.url && !confirmed(nu, `new:${c.id}`,
             `The current URL of “${nmLabel}” stops working (listeners are cut) and a new one replaces it. Click “Confirm new URL” to go ahead.`)) return;
           act(nu, 'POST', `/api/channels/${encodeURIComponent(c.id)}/new-url`, `A new URL for “${nmLabel}” is ready — copy it from the list.`);
         });
         btns.append(nu);
       }
+      // (an admin's Stop: shown while the channel plays — update() follows it)
+      if (all) {
+        const sp = armBtn('Stop', 'Confirm stop', nmLabel);
+        sp.classList.add('channel-stop');
+        sp.hidden = !c.running;
+        sp.addEventListener('click', () => {
+          lastAct = { ch: c.id, act: 'Stop' };
+          if (!confirmed(sp, `stop:${c.id}`,
+            `“${nmLabel}” stops playing now and its listeners are cut; the channel and its URL stay, and it starts again when someone tunes in — a player that reconnects by itself starts it again at once (“Revoke URL” ends the URL). Click “Confirm stop” to go ahead.`)) return;
+          act(sp, 'POST', `/api/channels/${encodeURIComponent(c.id)}/stop`,
+              (j) => (j && j.stopped === false ? `“${nmLabel}” isn’t playing.`
+                : `“${nmLabel}” is stopped. It starts again when someone tunes in.`));
+        });
+        btns.append(sp);
+      }
       if (c.url) {
-        const rv = btn('Revoke URL', `Revoke URL — ${nmLabel}`);
+        const rv = armBtn('Revoke URL', 'Confirm revoke', nmLabel);
         rv.addEventListener('click', () => {
           lastAct = { ch: c.id, act: 'Revoke URL' };
-          if (!confirmed(rv, `rv:${c.id}`, 'Confirm revoke',
+          if (!confirmed(rv, `rv:${c.id}`,
             `Anyone using the URL of “${nmLabel}” loses it at once; the channel stays. Click “Confirm revoke” to go ahead.`)) return;
           act(rv, 'POST', `/api/channels/${encodeURIComponent(c.id)}/revoke`, `The URL of “${nmLabel}” is revoked.`);
         });
         btns.append(rv);
       }
-      const del = btn('Delete', `Delete — ${nmLabel}`);
+      const del = armBtn('Delete', 'Confirm delete', nmLabel);
       del.addEventListener('click', () => {
         lastAct = { first: true };
-        if (!confirmed(del, `del:${c.id}`, 'Confirm delete',
+        if (!confirmed(del, `del:${c.id}`,
           `“${nmLabel}” and its URL go for good (the playlist stays). Click “Confirm delete” to go ahead.`)) return;
         act(del, 'DELETE', `/api/channels/${encodeURIComponent(c.id)}`, `“${nmLabel}” is deleted.`);
       });
@@ -381,8 +444,9 @@ export function mountChannelsList(host, { all = false, section = null } = {}) {
     // (focus where it was: the same button of the same channel, else the list's first)
     if (focused && (focused.ch || focused.first)) {
       const r = focused.ch && list.querySelector(`.channel-row[data-channel="${CSS.escape(focused.ch)}"]`);
-      const b = (r && (r.querySelector(`[data-act="${CSS.escape(focused.act || '')}"]`) || r.querySelector('button, a')))
-        || list.querySelector('button, a');
+      const shown = (root, sel) => [...root.querySelectorAll(sel)].find((x) => !x.hidden);
+      const b = (r && (shown(r, `[data-act="${CSS.escape(focused.act || '')}"]`) || shown(r, 'button, a')))
+        || shown(list, 'button, a');
       if (b) b.focus();
     }
     lastAct = null;
@@ -391,8 +455,25 @@ export function mountChannelsList(host, { all = false, section = null } = {}) {
   // focus, an armed button and a row's message stay as they are.
   const update = (chans, canEdit) => {
     for (const c of chans) {
-      const st = list.querySelector(`.channel-row[data-channel="${CSS.escape(c.id)}"] .channel-status`);
+      const r = list.querySelector(`.channel-row[data-channel="${CSS.escape(c.id)}"]`);
+      const st = r && r.querySelector('.channel-status');
       if (st) _paintState(st, _state(c, { ...ctx, canNewUrl: canEdit && !all }));
+      const sp = r && r.querySelector('.channel-stop');
+      if (sp && sp.hidden !== !c.running) {
+        if (!c.running && armed && armed.btn === sp) { disarm(); say(r, ''); }
+        // (its own click disabled it while it acted, which drops the focus to the page)
+        const ae = document.activeElement;
+        const had = ae === sp || ((!ae || ae === document.body)
+          && !!lastAct && lastAct.ch === c.id && lastAct.act === 'Stop');
+        sp.hidden = !c.running;
+        // (a Stop that just acted: the focus goes on to the row's next button)
+        if (had && sp.hidden) {
+          const bs = [...r.querySelectorAll('button')].filter((b) => !b.hidden || b === sp);
+          const i = bs.indexOf(sp);
+          const next = bs[i + 1] || bs[i - 1];
+          if (next) next.focus();
+        }
+      }
     }
   };
   let loading = null, again = false;
@@ -410,10 +491,13 @@ export function mountChannelsList(host, { all = false, section = null } = {}) {
       const canEdit = on && !!j.can_create;
       // Off (or an account that can't make channels): the list stays while
       // channels are left, to revoke or delete one; with none it is hidden.
-      host.hidden = !chans.length && (!on || (!all && !j.can_create));
+      host.hidden = !keep && !chans.length && (!on || (!all && !j.can_create));
       offNote.hidden = on;
+      offNote.textContent = chans.length
+        ? 'Channels are turned off: these URLs don’t play until an admin turns channels on again. Revoking and deleting still work.'
+        : 'Channels are turned off (Services).';
       hint.textContent = all
-        ? 'Every channel on this server. Revoking a URL or deleting a channel cuts its listeners at once.'
+        ? 'Every channel on this server. Stop ends a channel’s stream now and cuts its listeners; it starts again when someone tunes in. Revoking a URL ends it (its owner can make a new one); deleting a channel ends it for good.'
         : j.can_create
           ? 'Playlists as internet-radio streams (“Make a channel…” in a playlist’s ⋯ menu). Anyone with a URL can listen; “New URL” or “Revoke URL” ends the old one at once.'
           : 'Your channels. Your account can’t make or renew channels any more; revoking and deleting still work.';
@@ -446,7 +530,7 @@ export function mountChannelsList(host, { all = false, section = null } = {}) {
     refresh(true);
   };
   document.addEventListener('sb:channels-changed', onChange);
-  // What plays now changes by itself: look again every 15 s while the list is on screen.
+  // What plays now changes by itself: look again every ``pollMs`` while the list is on screen.
   const tick = setInterval(() => {
     if (!host.isConnected) {
       clearInterval(tick);
@@ -454,7 +538,7 @@ export function mountChannelsList(host, { all = false, section = null } = {}) {
       return;
     }
     if (document.visibilityState === 'visible' && host.offsetParent !== null && !host.hidden) refresh();
-  }, 15000);
+  }, pollMs);
   refresh();
   return refresh;
 }

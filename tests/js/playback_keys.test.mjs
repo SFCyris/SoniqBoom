@@ -74,6 +74,9 @@ function harness({ tiOpen = false, settingsOpen = false, dialogFocused = false }
     _closeShortcuts: () => calls.push('close-sheet'),
     _shortcutsOverlay: hidden, _linksOverlay: null, npArt: null,
     Library: { playFocused: () => calls.push('playFocused') },
+    // (app.js's one volume path — its own test: volume_ui)
+    _applyVolume: (v) => { volBar.value = v; calls.push('vol:' + v); },
+    _toggleMute: () => calls.push('mute'),
   };
   const names = Object.keys(stubs);
   new Function(...names, `let _prevVolume = 0.8;\n${HANDLER}`)(...names.map((k) => stubs[k]));

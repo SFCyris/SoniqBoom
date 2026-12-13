@@ -9,22 +9,30 @@
  * than the share's own: /s/<token>/data, …/stream/<i>[?tune=<wire>],
  * …/cover/<i>, …/download/<i>.
  *
- * The page: the medium the music came on (a cassette, a floppy, a 3" disk, a
- * cartridge or a CD) with the cover printed on it, a VFD with the title, the
- * keys (previous / play-pause / next, download when the share allows it),
- * the seek strip and a list — the share's tracks, or for one multi-tune file
- * its tunes.  One <audio> element plays; the medium follows it through a
+ * The page comes in the link's look (api/shares.py fills <html
+ * data-ui-style-fixed>, chosen in the share dialog): Retro hi-fi — the medium
+ * the music came on (a cassette, a floppy, a 3" disk, a cartridge or a CD)
+ * with the cover printed on it, a VFD with the title (css/share.css) — or
+ * Modern — the plain cover, the desktop's palette and transport
+ * (css/share-modern.css).  The same elements in both: the cover, the title
+ * block, the keys (previous / play-pause / next, download when the share
+ * allows it), the seek strip and a list — the share's tracks, or for one
+ * multi-tune file its tunes.  One <audio> element plays; the medium follows it through a
  * small stand-in of the app's Player (createBarMedium's contract:
  * currentTrack / cuedTrack / cuedSec / currentTime / playing / stationMode /
  * on('statechange' | 'timeupdate')).
  */
 import { createBarMedium } from '../player/bar_medium.js';
+import { mediumFor } from '../mobile/np_medium.js';
 
 const m = /^\/s\/([A-Za-z0-9_-]{43})(\/embed)?\/?$/.exec(location.pathname);
 const TOKEN = m ? m[1] : '';
 const EMBED = !!(m && m[2]);
 const BASE = `/s/${TOKEN}`;
 const root = document.getElementById('sh-root');
+// The link's look (the medium draws itself in Retro only: bar_medium.js reads
+// the same attribute through ui_style.js)
+const MODERN = document.documentElement.dataset.uiStyleFixed === 'modern';
 
 const ICON = {
   play: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4.5v15l13-7.5z"/></svg>',
@@ -32,6 +40,9 @@ const ICON = {
   prev: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4h2.5v16H5zM20 4.5v15L8.5 12z"/></svg>',
   next: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M16.5 4H19v16h-2.5zM4 4.5v15L15.5 12z"/></svg>',
 };
+
+// The project's home page, linked from the share page's footer.
+export const PROJECT_URL = 'https://github.com/SFCyris/SoniqBoom';
 
 function el(tag, cls, text) {
   const e = document.createElement(tag);
@@ -153,7 +164,7 @@ async function main() {
   if (many) keys.append(prev, play, next); else keys.append(play);
   let dl = null;
   if (data.allow_download) {
-    dl = el('a', 'sh-key sh-dl', 'DOWNLOAD');
+    dl = el('a', 'sh-key sh-dl', MODERN ? 'Download' : 'DOWNLOAD');
     dl.setAttribute('download', '');
     keys.append(dl);
   }
@@ -164,7 +175,7 @@ async function main() {
   top.append(medWrap, panel);
   deck.append(top);
   if (EMBED) {
-    const brand = el('a', 'sh-brand', 'SONIQBOOM');
+    const brand = el('a', 'sh-brand', MODERN ? 'SoniqBoom' : 'SONIQBOOM');
     brand.href = BASE;
     brand.target = '_blank';
     brand.rel = 'noopener';
@@ -195,7 +206,13 @@ async function main() {
   if (data.shared_by) line.push(`Shared by ${data.shared_by}`);
   if (data.expires) line.push(`Link expires ${new Date(data.expires * 1000).toLocaleDateString()}`);
   if (line.length) foot.append(el('p', null, line.join(' · ')));
-  foot.append(el('p', null, 'Played by SoniqBoom'));
+  const made = el('p', null, 'Played by ');
+  const home = el('a', 'sh-home', 'SoniqBoom');
+  home.href = PROJECT_URL;
+  home.target = '_blank';
+  home.rel = 'noopener noreferrer';
+  made.append(home);
+  foot.append(made);
   root.replaceChildren(deck);
   if (many) root.append(list);
   root.append(foot);
@@ -245,7 +262,7 @@ async function main() {
       medium.paint(mt);
       paintCover(e, mt);
       // (the platform needs the medium drawn first)
-      const plat = (medium.shown && medium.shown.platform) || '';
+      const plat = ((medium.shown || mediumFor(mt)) || {}).platform || '';
       fmt.textContent = [it.format, plat && plat !== String(it.format).toUpperCase() ? plat : '',
                          it.composer && it.composer !== it.artist ? `Composer: ${it.composer}` : '']
         .filter(Boolean).join(' · ');

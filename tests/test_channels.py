@@ -517,6 +517,129 @@ def test_a_stop_cuts_listeners_and_leaves_no_process(env, server, how):
         assert env.anon.get(f"/channels/{tok}/listen.m3u").status_code in (200, 404)
 
 
+def test_stop_is_admins_only(env):
+    """``POST /api/channels/{id}/stop``: an administrator's — the channel's
+    owner (an edit account) and a read-only account get 403, a signed-out
+    caller 401; an unknown channel 404."""
+    j, _tok = _make(env)
+    assert env.as_editor.post(f"/api/channels/{j['id']}/stop").status_code == 403
+    assert env.as_reader.post(f"/api/channels/{j['id']}/stop").status_code == 403
+    assert env.anon.post(f"/api/channels/{j['id']}/stop").status_code == 401
+    assert env.as_admin.post("/api/channels/nochannel/stop").status_code == 404
+    r = env.as_admin.post(f"/api/channels/{j['id']}/stop")
+    assert r.status_code == 200 and r.json()["stopped"] is False   # (nothing played)
+    assert r.json()["owner"] == "editoruser" and r.json()["running"] is False
+
+
+@needs_ff
+def test_an_admins_stop_cuts_listeners_and_keeps_the_channel(env, server):
+    """Stop: the running hub ends, both listeners are cut within seconds,
+    every channel process ends, and the channel and its URL stay — the
+    admin's list showed it streaming (2 listeners, since when) before and
+    resting after, and a new tune-in on the same URL plays again."""
+    j, tok = _make(env)
+    url = f"{server.base}/channels/{tok}/stream.mp3"
+    before = _ffmpeg_pids()
+    got = {}
+    ths = [threading.Thread(target=lambda n=n: got.setdefault(n, _read(url, 30.0)))
+           for n in ("a", "b")]
+    t0 = time.time()
+    for t in ths:
+        t.start()
+    for _ in range(200):
+        h = cs._registry._hubs.get(j["id"])
+        if h is not None and h.subscriber_count == 2:
+            break
+        time.sleep(0.05)
+    time.sleep(0.5)
+    assert _ffmpeg_pids() - before
+    row = [c for c in env.as_admin.get("/api/channels?all=1").json()["channels"]
+           if c["id"] == j["id"]][0]
+    assert row["running"] is True and row["listeners"] == 2 and row["owner"] == "editoruser"
+    assert t0 - 2 <= row["since"] <= time.time() + 1
+    t_stop = time.monotonic()
+    r = _admin_stop(env, server, j["id"])
+    assert r.status_code == 200, r.text
+    out = r.json()
+    assert out["stopped"] is True and out["running"] is False and out["listeners"] == 0
+    assert out["url"].split("/channels/")[1] == j["url"].split("/channels/")[1]   # the URL stays
+    for t in ths:
+        t.join(15)
+    assert not any(t.is_alive() for t in ths)
+    assert time.monotonic() - t_stop < 10               # cut, not read to the end
+    assert got["a"][0] == 200 and got["b"][0] == 200
+    deadline = time.monotonic() + 8
+    while time.monotonic() < deadline and (_ffmpeg_pids() - before):
+        time.sleep(0.1)
+    assert not (_ffmpeg_pids() - before)                # encoder + decoders gone
+    assert j["id"] not in cs._registry._hubs
+    assert not [k for k in chc_listeners() if k[0] == j["id"]]
+    row = [c for c in env.as_editor.get("/api/channels").json()["channels"]
+           if c["id"] == j["id"]][0]
+    assert row["url"] == j["url"] and row["running"] is False and row["since"] is None
+    st, _h, b = _read(url, 2.0)                         # tunes in again: plays
+    assert st == 200 and len(b) > 10000
+    deadline = time.monotonic() + 8
+    while time.monotonic() < deadline and (_ffmpeg_pids() - before):
+        time.sleep(0.1)
+    assert not (_ffmpeg_pids() - before)
+
+
+def _admin_stop(env, server, cid: str):
+    """The Stop through the real server (its own event loop — where the
+    hubs and a start under way live), as the admin."""
+    import httpx
+    tok = env.as_admin.cookies.get("sb_session")
+    return httpx.post(f"{server.base}/api/channels/{cid}/stop", cookies={"sb_session": tok},
+                      timeout=40)
+
+
+def chc_listeners() -> dict:
+    from soniqboom.api import channels as api_ch
+    return api_ch._listeners
+
+
+@needs_ff
+def test_a_stop_while_a_listener_tunes_in_leaves_nothing_running(env, server, monkeypatch):
+    """A Stop that lands while a listener's start is under way (the hub not
+    registered yet — a plain stop would find nothing): the Stop waits for
+    that start and ends it, the listener is cut or refused, and no hub or
+    process is left; one tuning in afterwards plays."""
+    j, tok = _make(env)
+    real = cs.pool_of
+
+    async def slow_pool(rec, owner):
+        await asyncio.sleep(1.5)
+        return await real(rec, owner)
+    monkeypatch.setattr(cs, "pool_of", slow_pool)
+    url = f"{server.base}/channels/{tok}/stream.mp3"
+    before = _ffmpeg_pids()
+    got = {}
+    th = threading.Thread(target=lambda: got.setdefault("r", _read(url, 30.0)))
+    t0 = time.monotonic()
+    th.start()
+    for _ in range(100):
+        if j["id"] in cs._registry._creating:
+            break
+        time.sleep(0.02)
+    assert j["id"] in cs._registry._creating and j["id"] not in cs._registry._hubs
+    r = _admin_stop(env, server, j["id"])
+    assert r.status_code == 200 and r.json()["stopped"] is True
+    th.join(20)
+    assert not th.is_alive() and time.monotonic() - t0 < 15
+    assert got["r"][0] in (200, 503)
+    if got["r"][0] == 503:
+        assert got["r"][1].get("retry-after")
+    deadline = time.monotonic() + 8
+    while time.monotonic() < deadline and (cs._registry._hubs or (_ffmpeg_pids() - before)):
+        time.sleep(0.1)
+    assert not cs._registry._hubs and not (_ffmpeg_pids() - before)
+    assert not [k for k in chc_listeners() if k[0] == j["id"]]
+    monkeypatch.setattr(cs, "pool_of", real)
+    st, _h, b = _read(url, 2.0)
+    assert st == 200 and len(b) > 10000
+
+
 @needs_ff
 def test_listener_and_running_limits(env, server, monkeypatch):
     j, tok = _make(env)

@@ -3,7 +3,7 @@
 
 """A tracker module whose stored song name is a stand-in ("<unnamed>", as The
 Mod Archive's MOD / XM uploads carry it) is named after its file — at a scan,
-and by Repair Garbled Metadata for tracks indexed before — and the repair's
+and by Repair garbled metadata for tracks indexed before — and the repair's
 Scan says why it lists a track."""
 from __future__ import annotations
 

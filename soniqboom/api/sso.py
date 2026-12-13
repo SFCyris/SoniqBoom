@@ -105,6 +105,12 @@ async def _sync_role(user: User, ident: sso.Identity, admin_group: str, default_
     want = _wanted_role(ident, admin_group, default_role, user.role)
     if want is None or (want != "admin" and user.auth_source != ident.method):
         return user
+    if want == "admin" and not _store().has_any_admin():
+        # No enabled administrator: the first one comes from the setup code
+        # or the CLI only — never from a sign-on (as the proxy header).
+        log.warning("Sign-on (%s): %s is not made an administrator — no enabled "
+                    "administrator exists yet", ident.method, user.username)
+        return user
     from soniqboom.api.users import close_open_ws_for
     try:
         user = await asyncio.to_thread(_store().update, user.id, role=want)
@@ -135,6 +141,11 @@ async def _create(ident: sso.Identity, name: str, admin_group: str, default_role
     except ValueError:
         raise sso.SsoError("bad_name", f"name {name!r}")
     store = _store()
+    if not store.has_any_admin():
+        # (no enabled administrator: the first one comes from the setup code
+        # or the CLI only, and nobody signs up before it exists)
+        raise sso.SsoError("not_set_up", f"no account created for {name!r}: no "
+                                         "enabled administrator exists yet")
     if store.get_by_username(name) is not None:
         raise sso.SsoError("username_taken", f"name {name!r}")
     role = "admin" if (admin_group and ident.groups and admin_group in ident.groups) else default_role
@@ -302,7 +313,7 @@ async def apply_proxy_header(scope) -> "dict | None":
     except RuntimeError:
         return None
     if not store.has_any_admin():
-        return None                     # (the first admin comes from the CLI only)
+        return None                     # (the first admin: setup code or the CLI only)
     cookies = _scope_cookies(scope)
     stale = cookies.get(_SESSION_COOKIE)
     try:

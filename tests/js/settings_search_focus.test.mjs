@@ -39,10 +39,10 @@ test('Stop and Pause never set disabled on themselves (focus would drop to <body
   assert.match(A, /function _softDisable\(btn, on\) \{\n\s+if \(on\) btn\.setAttribute\('aria-disabled', 'true'\); else btn\.removeAttribute\('aria-disabled'\);/);
 });
 
-test('the scan section hands focus to the selected Settings tab before it hides', () => {
+test('the scan section hands focus to the selected Settings page in the rail before it hides', () => {
   const poll = between(src('admin.js'), 'async function pollScanStatus()', '\n}\n');
   const done = poll.slice(poll.indexOf('// Scan finished'));
-  const give = done.indexOf(`querySelector('#admin-panel [role="tab"][aria-selected="true"]')?.focus(`);
+  const give = done.indexOf(`querySelector('#settings-rail .admin-tab[aria-current="page"]')?.focus(`);
   const guard = done.indexOf('section.contains(document.activeElement)');
   const hide = done.indexOf("section.style.display = 'none'");
   assert.ok(guard >= 0 && give > guard, 'no focus hand-off');

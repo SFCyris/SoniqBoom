@@ -49,7 +49,7 @@ _V = 128                        # the virtual canvas (pixel-art resolution)
 # 0: one Hamming resize from the canvas — the list thumbnail, drawn for a
 # whole page at once: about a quarter of the two-step cost, within 2/255 a
 # pixel on average of the NEAREST ×2 + LANCZOS look)
-_SIZES = {"sm": (200, 0), "lg": (550, 5), "full": (1200, 10)}
+_SIZES = {"xs": (64, 0), "sm": (200, 0), "lg": (550, 5), "full": (1200, 10)}
 _QUALITY = 90
 _MEM_MAX = 3000
 _MEM_BYTES = 96 * 1024 * 1024   # and at most this many bytes of pictures
@@ -686,8 +686,8 @@ _STYLES = {
 
 
 def render(spec: Spec, size: str = "lg") -> bytes:
-    """``spec``'s cover as JPEG bytes, ``size`` ``sm`` / ``lg`` / ``full``
-    (200 / 550 / 1200 px square).  Pure: the same spec, the same bytes."""
+    """``spec``'s cover as JPEG bytes, ``size`` ``xs`` / ``sm`` / ``lg`` / ``full``
+    (64 / 200 / 550 / 1200 px square).  Pure: the same spec, the same bytes."""
     from PIL import Image, ImageDraw
     side, factor = _SIZES.get(size, _SIZES["full"])
     img = Image.new("RGBA", (_V, _V), (0, 0, 0, 255))

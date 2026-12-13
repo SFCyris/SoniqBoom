@@ -101,7 +101,11 @@ import { parseVUMR, createVumrFetcher, vuEligible, vuKeyOf, vuLabelStep,
 import { getUiStyle, setUiStyle, onUiStyleChange } from './ui_style.js';
 import { styleSwitchText } from './ui_style_switch.js';
 import { welcomeLead } from './welcome_lead.js';
+import { parseSettingsHash } from './settings_link.js';
+import { upgradeSettingsPaths } from './settings_open.js';
+import { introWanted, armIntroDismiss } from './startup_intro.js';
 import { multiroomOn, paintMultiroomEntries } from './multiroom_entry.js';
+import { castOn, paintCastEntries } from './cast_entry.js';
 import { createVuNeedles } from './player/vu_needles.js';
 import { bindWaveSeek } from './player/wave_seek.js';
 import { createBarMedium } from './player/bar_medium.js';
@@ -365,8 +369,23 @@ function _showUpdatePrompt(worker) {
 // session cookie, Auth.boot() shows the login overlay and the promise
 // only resolves once the user signs in (or registers).  Anything below
 // the awaited promise runs *after* we have a Auth.user identity.
+// (auth/me, auth/status, ui-config and the track count are asked for while the
+// modules load — index.html's boot-prefetch script hands their answers over.)
+//
+// The boot's one /api/ui-config answer (the alias map, the startup logo, …):
+// ``window.__sbConfigP`` resolves to it (rejects when the request failed).  It
+// is promised here, before the first await, so cast_picker.js (a deferred
+// classic script that runs while this module awaits the sign-in) finds it; it
+// is asked for once signed in — a signed-out answer leaves the folder names out.
+let _sbConfigSettle = null;
+window.__sbConfigP = new Promise((res, rej) => { _sbConfigSettle = { res, rej }; });
+window.__sbConfigP.catch(() => {});
 await Auth.boot();
 await Auth.ready;
+fetch('/api/ui-config').then((r) => {
+  if (!r.ok) throw new Error(`HTTP ${r.status}`);
+  return r.json();
+}).then(_sbConfigSettle.res, _sbConfigSettle.rej);
 
 // Admins: a newer release (one toast per version) and the last upgrade's
 // result — after the boot's own requests (update_notice.js).
@@ -375,6 +394,13 @@ if (Auth.isAdmin) {
     import('./update_notice.js').then((m) => m.initUpdateNotice()).catch(() => {});
   }, 4000);
 }
+
+// The panels that load on first use (Settings, Track Info, Stations): their
+// modules go into the HTTP cache once the page is idle — not while the audio
+// is buffering (lazy_panels.js preloadLater; fetched, never run).
+import('./lazy_panels.js').then((m) => m.preloadLater({
+  busy: () => { const a = Player.audio; return !!a && !a.paused && a.readyState < 3; },
+})).catch(() => {});
 
 // ── Player bar UI bindings ────────────────────────────────────────────────────
 const btnPlay    = document.getElementById('btn-play');
@@ -1911,29 +1937,38 @@ async function _handleVU(track) {
   }
 }
 
-// Optimistic Play: flip the button icon the moment the user clicks,
-// before audio.play() resolves.  Card et al. 1983: <100 ms gives the
-// "I caused this" perception; the actual play() round-trip is often
-// 100–400 ms, well above that threshold.  Player.statechange will
-// reconcile if play() rejects (e.g. autoplay block).
-//
-// Watchdog: if statechange{playing:true} hasn't arrived within 400ms of
-// an optimistic flip to "pause", snap the icon back, shake the button,
-// and surface an inline error pill so the user knows the request didn't
-// stick (autoplay block, missing source, decode error).
-let _playWatchdogTimer = null;
-let _playWatchdogExpectPlaying = false;
-
-function _clearPlayWatchdog() {
-  if (_playWatchdogTimer) { clearTimeout(_playWatchdogTimer); _playWatchdogTimer = null; }
-  _playWatchdogExpectPlaying = false;
+// The Play key says what the player is doing: ▶ (paused / stopped), ❚❚
+// (playing), or — while a track is still starting (Player.isStarting: a
+// render, a conversion, a slow share) — ❚❚ with a turning ring (after a
+// moment, so a quick start shows none) and "Starting…".  Play / Space leave
+// such a start alone (Player.playPause).
+// Optimistic Play: a click on ▶ turns the key to ❚❚ at once — Card et al.
+// 1983: <100 ms gives the "I caused this" perception, and play() often takes
+// longer; 'statechange' / 'startingchange' set it right when they come.  A
+// start or resume that fails ('startfailed') turns it back, with a shake and a
+// short "Playback failed" next to the title.  (A slow start is no failure:
+// there is no timer.)
+let _keyPlaying = false;           // the last state the key was painted for
+function _paintPlayKey(playing) {
+  const starting = !!Player.isStarting;
+  _keyPlaying = !!playing;
+  const on = starting || _keyPlaying;
+  const glyph = on ? '❚❚' : '▶';
+  if (btnPlay.dataset.glyph !== glyph) {
+    btnPlay.innerHTML = on ? '&#9646;&#9646;' : '&#9654;';
+    btnPlay.dataset.glyph = glyph;
+  }
+  btnPlay.title = starting ? 'Starting…' : (_keyPlaying ? 'Pause' : 'Play');
+  btnPlay.classList.toggle('is-starting', starting);
+  if (starting) btnPlay.setAttribute('aria-busy', 'true');
+  else btnPlay.removeAttribute('aria-busy');
+  // (a screen reader hears the state too: the label, not only the title)
+  const label = starting ? 'Starting…' : (_keyPlaying ? 'Pause' : 'Play');
+  if (btnPlay.getAttribute('aria-label') !== label) btnPlay.setAttribute('aria-label', label);
 }
 
 function _snapPlayIconBack() {
-  // Snap back to "play" glyph — the watchdog only triggers when we
-  // optimistically expected ``playing:true`` but it never arrived.
-  btnPlay.innerHTML = '&#9654;';
-  btnPlay.title = 'Play';
+  _paintPlayKey(false);
   // Shake — CSS may animate ``.shake``; we remove it after 500ms regardless.
   btnPlay.classList.add('shake');
   setTimeout(() => btnPlay.classList.remove('shake'), 500);
@@ -1956,28 +1991,22 @@ function _snapPlayIconBack() {
     }, 2200);
   }
 }
+// A start the listener asked for (a pick, the Play key) — or a resume — that
+// failed; a dealt track that fails moves on by itself, with its own toast.
+Player.on('startfailed', ({ resume } = {}) => {
+  if (resume || Player.explicitPick) _snapPlayIconBack();
+});
+Player.on('startingchange', () => _paintPlayKey(!!Player.playing && !!Player.audio?.src));
 
 btnPlay.addEventListener('click', () => {
-  const currentlyPaused = btnPlay.innerHTML.trim().startsWith('&#9654;') ||
-                           btnPlay.innerHTML.includes('▶');
-  // Pre-paint: snap to the *opposite* of the visible state.  CSS transition
-  // (if any) starts immediately; the canonical statechange fires later.
-  if (currentlyPaused) {
+  // Pre-paint ❚❚ for a press on ▶ (not while starting: the press changes nothing then).
+  if (!Player.isStarting && !_keyPlaying) {
     btnPlay.innerHTML = '&#9646;&#9646;';
+    btnPlay.dataset.glyph = '❚❚';
     btnPlay.title = 'Pause';
-    // Arm the watchdog: we expect statechange{playing:true} within 400ms.
-    _clearPlayWatchdog();
-    _playWatchdogExpectPlaying = true;
-    _playWatchdogTimer = setTimeout(() => {
-      if (_playWatchdogExpectPlaying) _snapPlayIconBack();
-      _clearPlayWatchdog();
-    }, 400);
-  } else {
-    btnPlay.innerHTML = '&#9654;';
-    btnPlay.title = 'Play';
-    _clearPlayWatchdog();
   }
-  Player.playPause();
+  // (then the truth: a press with nothing to play leaves no ❚❚ behind)
+  Promise.resolve(Player.playPause()).then(() => _paintPlayKey(!!Player.playing), () => _paintPlayKey(!!Player.playing));
 });
 // In radio mode ◄◄/►► surf the current station list instead of seeking tracks;
 // works from any view, so the radio stays controllable after navigating away.
@@ -2005,7 +2034,8 @@ function _commitSeek() {
 seekBar.addEventListener('change', _commitSeek);
 seekBar.addEventListener('pointerup', _commitSeek);
 // ← / → (the page's shortcuts): back / forward ``sec`` seconds in what plays —
-// not in a live station, nor before its length is known (Player.seek refuses).
+// not in a live station, nor before its length is known (there is nothing to
+// step through yet; a click on the bar is kept for the render — Player.seek).
 function _seekBySec(sec) {
   const dur = _tuLatest && _tuLatest.duration;
   if (Player.stationMode || !(isFinite(dur) && dur > 0)) return;
@@ -2052,10 +2082,6 @@ function _paintShuffleBtn() {
   btnShuffle.setAttribute('aria-pressed', Player.shuffle ? 'true' : 'false');
 }
 Player.on('shufflechange', _paintShuffleBtn);
-// Play on a queue restored after a reload STARTS a track (playTrack emits
-// 'playing:false' while it loads), so the optimistic-play watchdog must stand
-// down on 'trackchange' — or a cold start gets a false "Playback failed" shake.
-Player.on('trackchange', () => { try { _clearPlayWatchdog(); } catch (_) {} });
 // The queue ran dry because the next page could not be fetched (server or network
 // gone): the player stays on the last track and retries on the next Next / Play.
 Player.on('queuestall', () => {
@@ -2274,7 +2300,11 @@ function _applyTimeUpdate() {
   _tuPending = false;
   if (!_tuLatest) return;
   if (_waveSeek.active()) return;          // (a scrub on the waveform shows its own place)
-  const { current, duration, pct, endless } = _tuLatest;
+  const { current, duration, endless } = _tuLatest;
+  // A seek kept for the end of a growing render (Player.pendingSeekPct): the
+  // bar stays at the place picked until the player goes there.
+  const kept = Player.pendingSeekPct;
+  const pct = (kept !== null && kept !== undefined) ? kept : _tuLatest.pct;
   const curStr = Player.fmt(current);
   // No length yet (a render still growing, a tune nobody has timed): a dash,
   // not a "0:00" that reads as an empty track.  A tune playing endlessly
@@ -2287,12 +2317,15 @@ function _applyTimeUpdate() {
   if (durStr !== _tuLast.durStr) {
     if (endless) {
       timeDur.innerHTML = `<span aria-hidden="true">${durStr}</span><span class="sr-only">Plays endlessly</span>`;
-      timeDur.title = 'Plays endlessly, through its own loop';
     } else if (durKnown) timeDur.textContent = durStr;
     else timeDur.innerHTML = `<span aria-hidden="true">${durStr}</span><span class="sr-only">Length unknown</span>`;
-    if (!endless) timeDur.title = durKnown ? '' : 'Length unknown';
     _tuLast.durStr = durStr;
   }
+  const durTitle = endless ? 'Plays endlessly, through its own loop'
+    : durKnown ? ''
+    : (kept !== null && kept !== undefined) ? 'Length unknown \u2014 jumps to the place you picked once the tune is rendered'
+    : 'Length unknown';
+  if (timeDur.title !== durTitle) timeDur.title = durTitle;
   if (pctRounded !== _tuLast.pct) {
     seekBar.value = pct;
     // CSS rule on #seek-bar now uses ``linear-gradient(... var(--pct))``
@@ -2306,6 +2339,13 @@ function _applyTimeUpdate() {
   _drawWaveform(pct);  // internally skips when split-bar hasn't moved
 }
 
+// A seek kept (or let go) while a render's length is unknown: paint it now.
+Player.on('seekpending', () => {
+  if (!_tuLatest || _tuPending) return;
+  _tuLast.pct = -1;
+  _tuPending = true;
+  requestAnimationFrame(_applyTimeUpdate);
+});
 Player.on('timeupdate', (payload) => {
   _tuLatest = payload;
   if (document.hidden) return;             // nothing to render
@@ -2314,14 +2354,7 @@ Player.on('timeupdate', (payload) => {
   requestAnimationFrame(_applyTimeUpdate);
 });
 
-Player.on('statechange', ({ playing }) => {
-  btnPlay.innerHTML = playing ? '&#9646;&#9646;' : '&#9654;';
-  btnPlay.title = playing ? 'Pause' : 'Play';
-  // Cancel the optimistic-play watchdog — if we asked for ``playing:true``
-  // and it arrived, no need to shake/snap.  Also clear on ``playing:false``
-  // because the user's intent has been reconciled either way.
-  if (playing) _clearPlayWatchdog();
-});
+Player.on('statechange', ({ playing }) => _paintPlayKey(playing));
 
 // ── Build "Album Artist: X · Artist: Y" meta-tags line ──────────────────────
 // Constructed via createElement + replaceChildren — skips the innerHTML
@@ -2455,6 +2488,32 @@ function _barTitle(track) {
   const _tune = (Number.isInteger(track.subsong) && _subTotal > 1)
     ? ` · Tune ${subsongWireToTune(track.subsong, subsongStartOf(track), _subTotal)} / ${_subTotal}` : '';
   return (track.title || '—') + _tune;
+}
+
+// The bar's title, when it is cut short (…), shows in full as its tooltip —
+// on every change of its text (a track, a station's song, a cued entry: its
+// "Up next" hint stays, after the title) and of its width (the window).
+function _syncTitleTip() {
+  if (!playerTitle || !playerTitle.isConnected) return;
+  const text = playerTitle.textContent || '';
+  const cut = playerTitle.scrollWidth > playerTitle.clientWidth + 1;
+  const cued = !!_playerBarEl && _playerBarEl.classList.contains('is-cued');
+  const hint = cued ? 'Up next \u2014 press Play' : '';
+  const tip = cut ? (hint ? `${text} \u00b7 ${hint}` : text) : hint;
+  if (tip) { if (playerTitle.title !== tip) playerTitle.title = tip; }
+  else if (playerTitle.hasAttribute('title')) playerTitle.removeAttribute('title');
+}
+let _titleTipQueued = false;
+function _queueTitleTip() {
+  if (_titleTipQueued) return;
+  _titleTipQueued = true;
+  requestAnimationFrame(() => { _titleTipQueued = false; _syncTitleTip(); });
+}
+if (playerTitle) {
+  if (typeof MutationObserver === 'function') {
+    new MutationObserver(_queueTitleTip).observe(playerTitle, { childList: true, characterData: true, subtree: true });
+  }
+  if (typeof ResizeObserver === 'function') new ResizeObserver(_queueTitleTip).observe(playerTitle);
 }
 
 Player.on('trackchange', (track) => {
@@ -2922,51 +2981,66 @@ volBar.value = parseFloat(localStorage.getItem('sb_volume') ?? '0.8');
 // Previously defined later; hoisted so the mute IIFE can read it.
 let _prevVolume = parseFloat(localStorage.getItem('sb_prev_volume')) || 0.8;
 
-// ── Volume glyph mute toggle ────────────────────────────────────────────────
-// The 🔉 glyph immediately preceding the slider becomes a clickable mute
-// affordance — discoverable without keyboard shortcut, swaps to 🔇 when
-// muted.  Restores the previous (non-zero) volume on unmute.
+// ── Volume: one UI for every way it changes ────────────────────────────────
+// The slider, the speaker glyph (a mute key: 🔉 / 🔇), M and ↑ / ↓ all go
+// through _applyVolume → _setVolumeUi, so the glyph, its tooltip, the slider,
+// what a screen reader hears (aria-valuetext) and the bar's .is-muted (Retro
+// prints "MUTE" for its VOL legend) always agree.  Unmute restores the volume
+// from before the mute (_prevVolume).
+const _volGlyph = volBar.previousElementSibling;
+// (to the slider's 0.01 step: ↓ from 0.1 in 0.05 steps lands on 1e-17, not 0)
+const _volStep = (v) => Math.round(Math.max(0, Math.min(1, Number(v) || 0)) * 100) / 100;
+function _setVolumeUi(v) {
+  const vol = _volStep(v);
+  if (parseFloat(volBar.value) !== vol) volBar.value = vol;
+  const muted = vol <= 0;
+  if (_volGlyph) {
+    // Only swap glyph when it's a speaker icon we recognise — preserves any
+    // custom styled icon the CSS may have added.
+    if (_volGlyph.textContent === '🔉' || _volGlyph.textContent === '🔇') {
+      _volGlyph.textContent = muted ? '🔇' : '🔉';
+    }
+    _volGlyph.title = muted ? `Unmute (${Math.round((_prevVolume > 0 ? _prevVolume : 0.8) * 100)}%)`
+                            : `Mute (currently ${Math.round(vol * 100)}%)`;
+    _volGlyph.setAttribute('aria-pressed', muted ? 'true' : 'false');
+  }
+  volBar.setAttribute('aria-valuetext', muted ? 'Muted' : `${Math.round(vol * 100)}%`);
+  document.getElementById('player-bar')?.classList.toggle('is-muted', muted);
+}
+function _applyVolume(v) {
+  const vol = _volStep(v);
+  _setVolumeUi(vol);
+  Player.setVolume(vol);
+}
+function _toggleMute() {
+  const cur = parseFloat(volBar.value);
+  if (cur > 0) {
+    // Save current pre-mute volume so we restore precisely on unmute.
+    _prevVolume = cur;
+    try { localStorage.setItem('sb_prev_volume', String(cur)); } catch {}
+    _applyVolume(0);
+  } else {
+    _applyVolume(_prevVolume > 0 ? _prevVolume : 0.8);
+  }
+}
 (() => {
-  const glyph = volBar.previousElementSibling;
+  const glyph = _volGlyph;
   if (!glyph) return;
   // Make it interactive without a CSS dependency.
   glyph.style.cursor = 'pointer';
   glyph.setAttribute('role', 'button');
   glyph.setAttribute('tabindex', '0');
-  glyph.setAttribute('aria-label', 'Mute / unmute');
-  const _syncGlyph = () => {
-    const v = parseFloat(volBar.value);
-    // Only swap glyph when it's a speaker icon we recognise — preserves any
-    // custom styled icon the CSS may have added.
-    if (glyph.textContent === '🔉' || glyph.textContent === '🔇') {
-      glyph.textContent = (v <= 0) ? '🔇' : '🔉';
-    }
-    glyph.title = (v <= 0) ? `Unmute (${Math.round(_prevVolume * 100)}%)`
-                            : `Mute (currently ${Math.round(v * 100)}%)`;
-  };
-  const _toggleMute = () => {
-    const cur = parseFloat(volBar.value);
-    if (cur > 0) {
-      // Save current pre-mute volume so we restore precisely on unmute.
-      _prevVolume = cur;
-      try { localStorage.setItem('sb_prev_volume', String(cur)); } catch {}
-      volBar.value = 0;
-      Player.setVolume(0);
-    } else {
-      const restore = _prevVolume > 0 ? _prevVolume : 0.8;
-      volBar.value = restore;
-      Player.setVolume(restore);
-    }
-    _syncGlyph();
-  };
+  glyph.setAttribute('aria-label', 'Mute');   // (aria-pressed says whether it is)
+  glyph.removeAttribute('aria-hidden');
   glyph.addEventListener('click', _toggleMute);
   glyph.addEventListener('keydown', (e) => {
     if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); _toggleMute(); }
   });
-  // Keep the icon in sync as the slider moves.
-  volBar.addEventListener('input', _syncGlyph);
-  _syncGlyph();
 })();
+// Keep the glyph and the rest in step as the slider moves (its own 'input'
+// listener above sets the player's volume).
+volBar.addEventListener('input', () => _setVolumeUi(parseFloat(volBar.value)));
+_setVolumeUi(parseFloat(volBar.value));
 
 // ── Sidebar navigation ────────────────────────────────────────────────────────
 const views = {
@@ -3260,14 +3334,14 @@ FolderTree.onSelect(async (path) => {
 const scanBadge = document.getElementById('scan-badge');
 // Its tooltip while scanning: Settings' progress line, with the rate and the
 // time left (scan_eta.js — fed by the scan_progress frames).
-const _BADGE_TITLE = 'Open admin → library';
+const _BADGE_TITLE = 'Open Settings › Music folders';
 const _badgeRate = createScanRate();
 function _badgeEnd(processed, stopped) {
   _badgeRate.reset();
   scanBadge.title = _BADGE_TITLE;
   return stopped ? 'Scan stopped' : _doneLabel(processed);
 }
-// Clicking the visible "Scanning…" indicator opens admin → library so
+// Clicking the visible "Scanning…" indicator opens Settings › Music folders so
 // the user can see progress detail (UX/UI #1 #7).  Pointer-style + role
 // so it announces as a button to assistive tech.
 if (scanBadge) {
@@ -3276,10 +3350,7 @@ if (scanBadge) {
   scanBadge.setAttribute('tabindex', '0');
   scanBadge.setAttribute('title', _BADGE_TITLE);
   const _openAdminLibrary = () => {
-    loadAdmin().then(Admin => {
-      Admin.open();
-      document.querySelector('.admin-tab[data-tab="tab-library"]')?.click();
-    }).catch(() => {});
+    loadAdmin().then(Admin => Admin.open({ page: 'music-folders' })).catch(() => {});
   };
   scanBadge.addEventListener('click', _openAdminLibrary);
   scanBadge.addEventListener('keydown', (e) => {
@@ -3382,8 +3453,29 @@ if (scanBadge) {
   }, true);
 })();
 
-// ── Admin button ──────────────────────────────────────────────────────────────
+// ── Settings (the gear) ───────────────────────────────────────────────────────
+// The gear opens Settings, or closes it.  Any module opens a page of it with
+// ``sb:open-settings`` ({ detail: { page, anchor } } — settings_link.js), so
+// only this module imports admin.js.
 document.getElementById('btn-admin').addEventListener('click', () => loadAdmin().then(A => A.open()).catch(() => {}));
+// (this page has Settings: links into it are drawn — settings_open.js; the
+// phone page, which shares player.js / health.js, has none)
+window.__sbSettingsHost = true;
+document.addEventListener('sb:open-settings', (e) => {
+  const d = (e && e.detail) || {};
+  loadAdmin().then(A => A.open({ page: d.page || null, anchor: d.anchor || null })).catch(() => {});
+});
+// A page opened at #settings/<page>[/<anchor>] opens Settings there, once,
+// after sign-in (the address is read only now: Settings never opens on
+// hashchange / popstate — admin.js keeps it while open and drops it on close).
+// (the first-run guide waits for another visit: _maybeShowFirstRunWelcome)
+const _bootSettingsLink = parseSettingsHash(location.hash);
+if (_bootSettingsLink) {
+  loadAdmin().then(A => A.open({ page: _bootSettingsLink.page, anchor: _bootSettingsLink.anchor })).catch(() => {});
+}
+// Text that names a Settings page ("Settings › Music folders") is a link for
+// an account that can open it (settings_open.js; plain words otherwise).
+upgradeSettingsPaths(document, !!Auth.isAdmin);
 
 // ── EQ button ─────────────────────────────────────────────────────────────────
 document.getElementById('btn-eq').addEventListener('click', () => Equalizer.toggle());
@@ -3401,6 +3493,41 @@ function _syncPanelButtons() {
   if (_btnPlaylist && _playlistPnl) {
     _btnPlaylist.classList.toggle('on', !_playlistPnl.classList.contains('hidden'));
   }
+  _syncPanelDock();
+}
+
+// [panel-dock:begin] — tests/js/queue_feedback.test.mjs runs this region as is
+// The queue / playlists panel docks beside the list (the list narrows, the
+// header stays uncovered) when the list keeps at least DOCK_MIN_LIST px —
+// windows of about 1,450 px and up (1,600 with a playlist open); narrower, it floats over the list as
+// before (the columns a narrow list hides go by the window's width, so a
+// docked panel at 1,280–1,440 px would cram them).
+const DOCK_MIN_LIST = 900;
+function dockFits(winW, listLeft, panelW) {
+  return panelW > 0 && winW - listLeft - panelW >= DOCK_MIN_LIST;
+}
+// [panel-dock:end]
+const _contentEl = document.getElementById('content');
+let _dockW = -1;
+function _syncPanelDock() {
+  const open = [_queuePanel, _playlistPnl].find((p) => p && !p.classList.contains('hidden')) || null;
+  const root = document.documentElement;
+  const panelW = open ? open.offsetWidth : 0;
+  // (the list's left edge: past the sidebar and its splitter; 0 with the drawer)
+  const left = _contentEl ? _contentEl.getBoundingClientRect().left : 0;
+  const dock = !!open && dockFits(window.innerWidth, left, panelW);
+  const w = dock ? panelW : 0;
+  if (w === _dockW) return;
+  _dockW = w;
+  document.body.classList.toggle('panel-docked', dock);
+  if (dock) root.style.setProperty('--dock-w', `${w}px`);
+  else root.style.removeProperty('--dock-w');
+}
+window.addEventListener('resize', _syncPanelDock, { passive: true });
+// (the playlists panel widens with a playlist open; the sidebar is dragged wider)
+if (typeof ResizeObserver === 'function') {
+  const ro = new ResizeObserver(() => _syncPanelDock());
+  for (const el of [_queuePanel, _playlistPnl, document.getElementById('sidebar')]) if (el) ro.observe(el);
 }
 _btnQueue.addEventListener('click', () => {
   Queue.toggle();
@@ -3428,6 +3555,50 @@ if (selAddPlaylist) {
 
 // Keep queue panel in sync when queue state changes
 Player.on('queuechange', () => Queue.refresh());
+
+// [queue-badge:begin] — tests/js/queue_feedback.test.mjs runs this region as is
+// The queue key's count: the entries after the playing one that will play
+// (those the queue passes by not counted — the panel's "Up next"), plus, for a
+// list the queue reads in pages, its rows not read yet (by its known total;
+// unknown: "more").  → { text, label }: text '' = no badge, at most "99+" (the
+// badge is one key wide); the label says the exact number.  ``cued``: nothing
+// is loaded and the entry at ``at`` is what Play starts (the bar shows it as
+// "Up next": after "End of this track", a queue restored after a reload) —
+// it counts too.
+function queueBadge(entries, at, src, skips = () => false, cued = false) {
+  let n = 0;
+  const q = entries || [];
+  for (let i = cued ? Math.max(0, at) : Math.max(-1, at) + 1; i < q.length; i++) if (q[i] && !skips(q[i])) n++;
+  let more = false;
+  if (src && src.hasMore) {
+    const next = src.mode === 'shuffled' ? src.shufNext : src.ordNext;
+    if (typeof src.total === 'number' && Number.isFinite(next)) n += Math.max(0, src.total - next);
+    else more = true;
+  }
+  if (!n && !more) return { text: '', label: 'Queue' };
+  const text = n > 99 || (more && n >= 99) ? '99+' : more ? (n ? `${n}+` : '+') : String(n);
+  const num = n.toLocaleString('en-US');
+  const label = more ? (n ? `Queue: more than ${num} tracks up next` : 'Queue: more tracks to come')
+    : `Queue: ${num} track${n === 1 ? '' : 's'} up next`;
+  return { text, label };
+}
+// [queue-badge:end]
+let _badgeRaf = 0;
+function _paintQueueBadge() {
+  _badgeRaf = 0;
+  if (!_btnQueue) return;
+  const b = queueBadge(Player.queue, Player.queueIdx, Player.queueSource, (t) => !!Player.skipReason?.(t),
+    !!Player.cuedTrack);
+  if (b.text) _btnQueue.dataset.count = b.text; else delete _btnQueue.dataset.count;
+  if (_btnQueue.getAttribute('aria-label') !== b.label) _btnQueue.setAttribute('aria-label', b.label);
+}
+// (once a frame: a list played through emits a queuechange per page / track)
+const _queueBadgeSoon = () => { if (!_badgeRaf) _badgeRaf = requestAnimationFrame(_paintQueueBadge); };
+Player.on('queuechange', _queueBadgeSoon);
+Player.on('trackchange', _queueBadgeSoon);
+Player.on('cue', _queueBadgeSoon);
+Player.on('statechange', _queueBadgeSoon);   // (a stop that lets go of the source: the cued entry counts)
+_queueBadgeSoon();
 
 // ── Track Info button (player bar) ────────────────────────────────────────────
 document.getElementById('btn-track-info').addEventListener('click', _openNowPlayingInfo);
@@ -3694,7 +3865,9 @@ _initHSplitter('sidebar-splitter',         'section-smart',   'section-playlists
 // Tested against the sidebar's bottom edge, not Playlists' own height: its
 // CSS min-height keeps that up while it is pushed out of view (and a
 // Playlists sitting at its floor in a short window is not a stale layout).
-requestAnimationFrame(() => {
+// (Run again after a section is unfolded: restored heights that fitted beside
+// the folded section can push Playlists out once it is back.)
+function _resetStaleSplits() {
   const plSec = document.getElementById('section-playlists');
   if (!plSec) return;
   const plBottom = plSec.getBoundingClientRect().bottom;
@@ -3710,7 +3883,64 @@ requestAnimationFrame(() => {
       if (el) { el.style.height = ''; el.style.flex = ''; }
     });
   }
-});
+}
+requestAnimationFrame(_resetStaleSplits);
+
+// ── Sidebar folds ─────────────────────────────────────────────────────────────
+// A section's title (Library, Stations, Smart) folds the section to its
+// heading and unfolds it again — click, Enter or Space; the
+// choice is kept per browser (``sb_fold_<section>``: "1" = folded; nothing
+// stored = unfolded, the default layout).  The folded ones are listed in
+// <html data-sb-fold>, which index.html sets from storage before first paint,
+// so the stale-height check above already sees them; the CSS (app.css "Sidebar
+// folds") does the folding.  (Folders and Playlists share what is left of the
+// sidebar — folding them would only leave it empty — and Folders has its own
+// ▼.)  A title is not a pick: it never closes the ≤ 900 px drawer.
+// [sidebar-folds:begin] — tests/js/sidebar_folds.test.mjs runs this region as is
+const FOLD_SECTIONS = ['library', 'stations', 'smart'];
+function foldedSections(root) {
+  return (root.getAttribute('data-sb-fold') || '').split(/\s+/).filter((n) => FOLD_SECTIONS.includes(n));
+}
+// Fold (or unfold) section ``name``: <html data-sb-fold> and ``store`` follow.
+function setSectionFolded(root, store, name, folded) {
+  if (!FOLD_SECTIONS.includes(name)) return foldedSections(root);
+  const now = new Set(foldedSections(root));
+  if (folded) now.add(name); else now.delete(name);
+  const list = FOLD_SECTIONS.filter((n) => now.has(n));
+  if (list.length) root.setAttribute('data-sb-fold', list.join(' '));
+  else root.removeAttribute('data-sb-fold');
+  try {
+    if (folded) store.setItem(`sb_fold_${name}`, '1');
+    else store.removeItem(`sb_fold_${name}`);
+  } catch (_) { /* private mode: this page only */ }
+  return list;
+}
+// [sidebar-folds:end]
+(() => {
+  const root = document.documentElement;
+  const titles = [...document.querySelectorAll('#sidebar .sec-fold[data-fold]')];
+  const paint = () => {
+    const folded = foldedSections(root);
+    for (const t of titles) t.setAttribute('aria-expanded', folded.includes(t.dataset.fold) ? 'false' : 'true');
+  };
+  const fold = (name, folded) => {
+    setSectionFolded(root, localStorage, name, folded);
+    paint();
+    if (!folded) requestAnimationFrame(_resetStaleSplits);
+  };
+  const isFolded = (name) => foldedSections(root).includes(name);
+  for (const t of titles) {
+    const name = t.dataset.fold;
+    (t.closest('h3') || t).addEventListener('click', () => fold(name, !isFolded(name)));
+    t.addEventListener('keydown', (e) => {
+      if (e.key !== 'Enter' && e.key !== ' ' && e.key !== 'Spacebar') return;
+      if (e.repeat) { e.preventDefault(); return; }
+      e.preventDefault();
+      fold(name, !isFolded(name));
+    });
+  }
+  paint();
+})();
 
 // ── Scan-badge stuck-at-99% watchdog ─────────────────────────────────────────
 //
@@ -4318,6 +4548,10 @@ if (_btnLinks && _linksOverlay) {
   });
   if (_linksClose) _linksClose.addEventListener('click', closeLinks);
   _linksOverlay.addEventListener('click', (e) => { if (e.target === _linksOverlay) closeLinks(); });
+  // (a Settings link in it: the dialog closes, Settings opens over the page)
+  _linksOverlay.addEventListener('click', (e) => {
+    if (e.target instanceof Element && e.target.closest('.settings-link')) closeLinks();
+  });
   // Escape closes it with focus inside too (the page's shortcut handler leaves
   // a focused dialog's keys alone).
   _linksOverlay.addEventListener('keydown', (e) => {
@@ -4355,8 +4589,12 @@ function _paintWelcomeLead(tracks) {
   const dismiss = document.getElementById('welcome-dismiss');
   if (!add || !dismiss || !add.parentNode) return;
   const focused = document.activeElement;
-  const w = welcomeLead(tracks);
-  add.textContent = w.add;
+  // (only an administrator can add a music folder: the others are told who can)
+  const w = welcomeLead(tracks, { canAdd: Auth.isAdmin });
+  add.hidden = !w.add;
+  if (w.add) add.textContent = w.add;
+  const ask = document.getElementById('welcome-ask-admin');
+  if (ask) { ask.hidden = !w.ask; if (w.ask) ask.textContent = w.ask; }
   dismiss.textContent = w.dismiss;
   const first = w.lead === 'dismiss' ? dismiss : add;
   const second = first === add ? dismiss : add;
@@ -4373,7 +4611,7 @@ function _openWelcome() {
   // "?" button can both ask).
   if (!_welcomeOverlay || !_welcomeOverlay.classList.contains('hidden')) return;
   const known = parseInt((document.querySelector('#nav-library li[data-view="all"] .nav-count')?.textContent || '').replace(/\D/g, ''), 10);
-  if (Number.isFinite(known)) _paintWelcomeLead(known);
+  _paintWelcomeLead(Number.isFinite(known) ? known : null);
   try {
     const c = Library.refreshCounts && Library.refreshCounts({ reuse: true });
     if (c && typeof c.then === 'function') {
@@ -4408,20 +4646,32 @@ function _closeWelcome() {
     try { _welcomePrevFocus.focus(); } catch (_) {}
   }
   _welcomePrevFocus = null;
+  document.dispatchEvent(new CustomEvent('sb:welcome-closed'));
 }
+// The page's opening is over once the startup logo has gone and the first-run
+// guide (when it shows) is closed: the "Resume the queue from …?" offer waits
+// for it (Player.setOfferGate), so it never covers the guide's keys.
+let _bootGuideDone = null;
+const _bootGuide = new Promise((res) => { _bootGuideDone = res; });
+Player.setOfferGate?.(() => _bootGuide);
 // Called from the startup-intro IIFE (after the splash, or immediately when the
 // splash is disabled) so first-run users see the guide exactly once.
 function _maybeShowFirstRunWelcome() {
   let seen = true;
   try { seen = !!localStorage.getItem(ONBOARDED_KEY); } catch (_) { /* storage blocked */ }
-  if (!seen) _openWelcome();
+  if (!seen && !_bootSettingsLink) _openWelcome();
+  if (_welcomeOverlay && !_welcomeOverlay.classList.contains('hidden')) {
+    document.addEventListener('sb:welcome-closed', () => _bootGuideDone(), { once: true });
+  } else {
+    _bootGuideDone();
+  }
 }
 if (_welcomeOverlay) {
   document.getElementById('welcome-close')?.addEventListener('click', _closeWelcome);
   document.getElementById('welcome-dismiss')?.addEventListener('click', _closeWelcome);
   document.getElementById('welcome-add-music')?.addEventListener('click', () => {
     _closeWelcome();
-    loadAdmin().then(A => A.open()).catch(() => {});
+    loadAdmin().then(A => A.open({ page: 'music-folders' })).catch(() => {});
   });
   // Connect the two "help" surfaces: this guide links to the keyboard-shortcuts
   // overlay (keyboard "?" opens shortcuts; header "?" opens this guide — the
@@ -4466,10 +4716,13 @@ document.getElementById('btn-welcome')?.addEventListener('click', _openWelcome);
 // folded key (data-press), so the behaviour stays the key's own; focus goes back
 // to ⋯ first, so a dialog the item opens hands focus back to ⋯ when it closes.
 // ``beforeOpen`` brings the items up to date; ``place`` positions the menu.
-function _bindFoldMenu(btn, menu, { beforeOpen, place } = {}) {
+// ``onItem(item)`` (optional) answers an item first: true keeps the menu open
+// (it showed other items — a submenu in place); ``onKey(e)`` sees the menu's
+// keys first: true when it handled one (← / Esc back out of a submenu).
+function _bindFoldMenu(btn, menu, { beforeOpen, place, onItem, onKey } = {}) {
   // (shown, usable items only: [hidden] ones, ones the width leaves out and
-  // disabled ones are out)
-  const items = () => [...menu.querySelectorAll('[role="menuitem"]')]
+  // disabled ones are out; menuitemradio ones count)
+  const items = () => [...menu.querySelectorAll('[role^="menuitem"]')]
     .filter((el) => !el.hidden && !el.disabled && el.getClientRects().length > 0);
   const outside = (e) => {
     if (!menu.contains(e.target) && !btn.contains(e.target)) close();
@@ -4505,12 +4758,14 @@ function _bindFoldMenu(btn, menu, { beforeOpen, place } = {}) {
     else close(true);
   });
   menu.addEventListener('click', (e) => {
-    const item = e.target.closest('[role="menuitem"]');
-    if (!item) return;
+    const item = e.target.closest('[role^="menuitem"]');
+    if (!item || item.disabled || item.getAttribute('aria-disabled') === 'true') return;
+    if (onItem && onItem(item) === true) return;
     close(true);
     if (item.dataset.press) document.getElementById(item.dataset.press)?.click();
   });
   menu.addEventListener('keydown', (e) => {
+    if (onKey && onKey(e) === true) { e.preventDefault(); e.stopPropagation(); return; }
     const list = items();
     const i = list.indexOf(document.activeElement);
     // (The keys the menu owns stop here: the page's shortcuts — arrows are the
@@ -4563,14 +4818,155 @@ function _bindFoldMenu(btn, menu, { beforeOpen, place } = {}) {
   // At body level: inside #app (its own stacking context) the side panels —
   // queue, playlists, at body level — covered it.
   if (menu) document.body.appendChild(menu);
+  // Sleep timer + Visualizer: two items at every width, each showing its
+  // choices in place of the list (data-view; ‹, ← or Esc go back).  Their
+  // modules come in at once (small); until then the items show no value.
+  let Sleep = null, VM = null, SL = null, EN = null;
+  const groupOf = (name) => menu?.querySelector(`.bar-more-group[data-group="${name}"]`);
+  // (``why``: unavailable but reachable by keyboard — aria-disabled, the
+  // reason in its name and title)
+  const radio = (label, checked, data, { disabled = false, why = '' } = {}) => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'hdr-more-item bar-more-radio';
+    b.setAttribute('role', 'menuitemradio');
+    b.setAttribute('aria-checked', checked ? 'true' : 'false');
+    for (const [k, v] of Object.entries(data)) b.dataset[k] = v;
+    b.disabled = !!disabled;
+    if (why) {
+      b.setAttribute('aria-disabled', 'true');
+      b.title = why;
+      b.setAttribute('aria-label', `${label} \u2014 ${why}`);
+    }
+    b.innerHTML = '<span class="hdr-more-ico" aria-hidden="true"></span>';
+    b.firstChild.textContent = checked ? '\u2713' : '';
+    b.append(label);
+    return b;
+  };
+  const backItem = (label) => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'hdr-more-item bar-more-back';
+    b.setAttribute('role', 'menuitem');
+    b.dataset.back = '1';
+    b.innerHTML = '<span class="hdr-more-ico" aria-hidden="true">\u2039</span>';
+    b.append(label);
+    b.setAttribute('aria-label', `Back \u2014 ${label}`);
+    return b;
+  };
+  const sep = () => { const d = document.createElement('div'); d.className = 'bar-more-sep'; d.setAttribute('role', 'separator'); return d; };
+  const visSaved = () => { try { return localStorage.getItem(VM.VIS_MODE_KEY) || 'oscilloscope'; } catch (_) { return 'oscilloscope'; } };
+  const visOff = () => { try { return localStorage.getItem(VM.VIS_OFF_KEY) === '1'; } catch (_) { return false; } };
+  // (Settings › Appearance › Visualizations: the Now-playing group)
+  const vizGate = () => (EN ? EN.vizGroupEnabled('nowPlaying') : true);
+  function paintValues() {
+    const sv = document.getElementById('bar-more-sleep-val');
+    if (sv && Sleep) sv.textContent = Sleep.status().short;
+    const vv = document.getElementById('bar-more-vis-val');
+    if (vv && VM) vv.textContent = (visOff() || !vizGate()) ? 'Off' : VM.visLabel(VM.effectiveMode(visSaved(), getUiStyle()));
+  }
+  function fillSleep(g) {
+    g.replaceChildren(backItem('Sleep timer'));
+    const st = Sleep.state, word = Sleep.status();
+    // (the status, read with the group: the note line isn't an item)
+    g.setAttribute('aria-label', word.on ? `Sleep timer \u2014 ${word.long}` : 'Sleep timer');
+    if (word.on) {
+      const note = document.createElement('div');
+      note.className = 'bar-more-note';
+      note.setAttribute('aria-hidden', 'true');
+      note.textContent = word.long;
+      g.append(note);
+    }
+    for (const c of SL.SLEEP_CHOICES) {
+      const off = c.id === 'end' && !Sleep.endOffered;
+      g.append(radio(c.label, st.choice === c.id, { sleep: c.id }, {
+        why: off ? (Player.stationMode ? 'A station has no track end'
+          : 'Not while casting (Beta): the device plays one track') : '' }));
+    }
+  }
+  function fillVis(g) {
+    g.replaceChildren(backItem('Visualizer'));
+    g.setAttribute('aria-label', 'Visualizer');
+    const gate = vizGate(), off = visOff();
+    const eff = VM.effectiveMode(visSaved(), getUiStyle());
+    for (const m of VM.modesFor(getUiStyle())) {
+      g.append(radio(VM.visLabel(m), gate && !off && m === eff, { vis: m }, { disabled: !gate }));
+    }
+    g.append(sep(), radio('Off', !gate || off, { vis: 'off' }, { disabled: !gate }));
+    if (!gate) {
+      const go = document.createElement('button');
+      go.type = 'button';
+      go.className = 'hdr-more-item bar-more-settings';
+      go.setAttribute('role', 'menuitem');
+      go.dataset.settings = 'appearance';
+      go.textContent = 'Visualizations are off \u2014 Settings \u203a Appearance';
+      g.append(go);
+    }
+  }
+  function showView(name, focus = true) {
+    if (!menu) return;
+    // (a repaint while open keeps the focus in the menu)
+    if (focus === false && !menu.hidden && menu.contains(document.activeElement)
+        && name && document.activeElement.closest('.bar-more-group')) focus = true;
+    for (const g of menu.querySelectorAll('.bar-more-group')) g.hidden = g.dataset.group !== name;
+    if (name) {
+      const g = groupOf(name);
+      if (name === 'sleep' && Sleep && SL) fillSleep(g);
+      else if (name === 'vis' && VM) fillVis(g);
+      menu.dataset.view = name;
+    } else delete menu.dataset.view;
+    if (!focus) return;
+    const scope = name ? groupOf(name) : menu;
+    const list = [...scope.querySelectorAll('[role^="menuitem"]')]
+      .filter((el) => !el.disabled && el.getClientRects().length > 0);
+    const want = name ? (list.find((el) => el.getAttribute('aria-checked') === 'true') || list[1] || list[0])
+      : (menu.querySelector(`.bar-more-sub[data-sub="${focus}"]`) || list[0]);
+    want?.focus();
+  }
+  function paintSleepKey() {
+    if (!btn || !Sleep) return;
+    const w = Sleep.status();
+    btn.classList.toggle('on', w.on);
+    btn.textContent = w.on ? '\u263E' : '\u22EF';
+    btn.title = w.on ? `More \u2014 ${w.long}` : 'More';
+    btn.setAttribute('aria-label', w.on ? `More player keys \u2014 ${w.long}` : 'More player keys');
+    paintValues();
+  }
+  let _sleepTick = 0;
+  Promise.all([import('./player/sleep_timer.js'), import('./viz/vis_modes.js'), import('./viz/engine.js')])
+    .then(([sl, vm, en]) => {
+      SL = sl; VM = vm; EN = en;
+      Sleep = sl.attachSleepTimer({
+        Player, toast: Toast,
+        isStation: () => !!Player.stationMode,
+        // a station stops (its relay closes), not pauses
+        stopStation: () => { if (window.Stations?.stop) window.Stations.stop(); else Player.stopStation(); },
+        isCasting: () => !!(window.SoniqBoomCastPicker?.casting
+          || document.getElementById('btn-cast')?.classList.contains('is-casting')),
+        castPause: () => window.SoniqBoomCastPicker?.pause?.(),
+        // the restart overlay (restart.js, loaded with Settings) and the volume
+        restartBusy: () => !!window.SoniqBoomRestart?.busy?.(),
+        volumeHeld: () => !!window.SoniqBoomRestart?.holdsVolume?.(),
+      });
+      Sleep.on((st) => {
+        paintSleepKey();
+        clearInterval(_sleepTick);
+        // (the minutes left, in the key's title, while a timed stop is set)
+        if (st.deadline) _sleepTick = setInterval(paintSleepKey, 15000);
+        if (!menu.hidden && menu.dataset.view === 'sleep') showView('sleep', false);
+      });
+      paintSleepKey();
+    }).catch(() => { /* the items stay without their choices */ });
   if (btn && menu) _bindFoldMenu(btn, menu, {
     // Each item carries its key's icon and state: a lamp while the key is on,
     // unavailable while the key is.
     beforeOpen() {
+      let folded = 0;
       for (const item of menu.querySelectorAll('[data-press]')) {
         const key = document.getElementById(item.dataset.press);
         // (only the keys this width folds away: a key in the bar stays there)
         item.hidden = !key || key.hidden || key.getClientRects().length > 0;
+        if (!item.hidden) folded++;
         if (!key) continue;
         item.disabled = key.disabled || key.classList.contains('disabled');
         const ico = item.querySelector('.hdr-more-ico');
@@ -4579,28 +4975,88 @@ function _bindFoldMenu(btn, menu, { beforeOpen, place } = {}) {
           || key.getAttribute('aria-pressed') === 'true';
         item.classList.toggle('on', on);
       }
+      // (the line between the folded keys and Sleep timer / Visualizer)
+      const line = menu.querySelector(':scope > .bar-more-sep');
+      if (line) line.hidden = !folded;
+      const sl = document.getElementById('bar-more-sleep');
+      if (sl) sl.classList.toggle('on', !!Sleep && Sleep.status().on);
+      paintValues();
+      showView(null, false);
+    },
+    onItem(item) {
+      if (item.dataset.sub) { showView(item.dataset.sub); return true; }
+      if (item.dataset.back) { showView(null, menu.dataset.view || true); return true; }
+      if (item.dataset.sleep && Sleep) { Sleep.arm(item.dataset.sleep); return false; }
+      if (item.dataset.vis) {
+        const v = item.dataset.vis;
+        loadVisualizer().then((V) => (v === 'off' ? V.setOff(true) : V.setMode(v))).catch(() => {});
+        return false;
+      }
+      if (item.dataset.settings) {
+        document.dispatchEvent(new CustomEvent('sb:open-settings',
+          { detail: { page: item.dataset.settings, anchor: 'setting-viz-enabled' } }));
+        return false;
+      }
+      return false;
+    },
+    onKey(e) {
+      if (e.altKey || e.ctrlKey || e.metaKey) return false;
+      const view = menu.dataset.view;
+      if (!view) {
+        // → on Sleep timer / Visualizer opens its choices; ← / → elsewhere
+        // do nothing (not "any other key", which closes the menu)
+        const sub = document.activeElement?.closest?.('.bar-more-sub');
+        if (e.key === 'ArrowRight' && sub) { showView(sub.dataset.sub); return true; }
+        return e.key === 'ArrowLeft' || e.key === 'ArrowRight';
+      }
+      if (e.key === 'Escape' || e.key === 'ArrowLeft') { showView(null, view); return true; }
+      return e.key === 'ArrowRight';
     },
     // Above the ⋯ key, its right edge on the key's (the bar clips overflow).
     place() {
       const r = btn.getBoundingClientRect();
       menu.style.right = `${Math.max(8, window.innerWidth - r.right)}px`;
       menu.style.bottom = `${window.innerHeight - r.top + 6}px`;
+      // (a short window: the list scrolls rather than run off the top)
+      menu.style.maxHeight = `${Math.max(120, r.top - 6 - 8)}px`;
     },
   });
 }
-// Empty-state CTA → jump straight to Library settings to add a folder.  Delegate
+// Empty-state CTA → jump straight to Settings › Music folders to add a folder.  Delegate
 // on the stable #track-empty container, NOT the button directly: renderTracks
 // rebuilds the empty state via ``emptyEl.innerHTML = …``, which would recreate a
 // listener-less button.  Delegation survives every rebuild.
 document.getElementById('track-empty')?.addEventListener('click', (e) => {
   if (e.target.closest('#empty-open-library')) {
-    loadAdmin().then(A => A.open()).catch(() => {});
+    loadAdmin().then(A => A.open({ page: 'music-folders' })).catch(() => {});
   }
 });
 
 // ``_prevVolume`` is declared earlier (near the volume bar init) so the
 // glyph mute toggle and this keyboard handler share the same restore
 // value across the lifetime of the page.
+
+// Something other than the queue / playlists panel that an Esc closes is on
+// screen (a menu, a dialog, a playlist prompt or picker, the equalizer, the
+// sidebar drawer): read as the key goes down (capture, before any handler
+// closes it), so the same Esc never also closes the panel.
+// (a menu inside a panel counts too: the panel waits until it is closed)
+const _ESC_OWNERS = '[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"], .ctx-menu, '
+  + '.pl-modal-backdrop, .playlist-add-dropdown, #eq-overlay, #st-info-overlay.open';
+const _drawerMq = window.matchMedia ? window.matchMedia('(max-width: 900px)') : null;
+function _escOwnerShown() {
+  if (document.body.classList.contains('ti-open')) return true;   // (Track Info: its own Esc)
+  // (the drawer only where it is one: its class can outlive a window made wider)
+  if (_drawerMq && _drawerMq.matches && document.getElementById('sidebar')?.classList.contains('is-open')) return true;
+  for (const el of document.querySelectorAll(_ESC_OWNERS)) {
+    if (el.getClientRects().length) return true;
+  }
+  return false;
+}
+let _escTakenElsewhere = false;
+window.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape') _escTakenElsewhere = _escOwnerShown();
+}, true);
 
 // Widgets whose arrow keys are their own (the ← / → shortcuts leave them be).
 const _ARROW_OWNERS = '[role="slider"], [role="tablist"], [role="tab"], [role="radiogroup"], [role="radio"], '
@@ -4641,6 +5097,8 @@ document.addEventListener('keydown', (e) => {
   // _modalOpen().
   const adminOverlay = document.getElementById('admin-overlay');
   if (adminOverlay && adminOverlay.getClientRects().length) return;
+  // The restart overlay (restart.js, role="alertdialog") is modal too.
+  if (document.getElementById('restart-overlay')?.classList?.contains('visible')) return;
   // Space on a focused native button / summary / link is that control's key
   // (presses the button, opens the <details>), not play/pause — as Enter below.
   if (e.code === 'Space' && t && typeof t.closest === 'function'
@@ -4676,6 +5134,20 @@ document.addEventListener('keydown', (e) => {
       closeNowPlayingArt();
       return;
     }
+    // The queue / playlists panel — last: a menu, a dialog, the drawer, the
+    // equalizer or Track Info that was open when the key went down takes this
+    // Esc (_escOwnerShown, read before their own handlers closed them).
+    if (!e.defaultPrevented && !_escTakenElsewhere && !document.body.classList.contains('ti-open')) {
+      const panel = [[_queuePanel, Queue, _btnQueue], [_playlistPnl, Playlist, _btnPlaylist]]
+        .find(([el]) => el && !el.classList.contains('hidden'));
+      if (panel) {
+        const [el, mod, btn] = panel;
+        const inside = el.contains(document.activeElement);
+        mod.close();
+        if (inside && btn) btn.focus({ preventScroll: true });
+        return;
+      }
+    }
     return; // let other handlers handle their own Escape
   }
 
@@ -4700,31 +5172,18 @@ document.addEventListener('keydown', (e) => {
   // ArrowUp / ArrowDown — volume
   if (e.code === 'ArrowUp' && !e.metaKey) {
     e.preventDefault();
-    const newVol = Math.min(1, parseFloat(volBar.value) + 0.05);
-    volBar.value = newVol;
-    Player.setVolume(newVol);
+    _applyVolume(Math.min(1, parseFloat(volBar.value) + 0.05));
     return;
   }
   if (e.code === 'ArrowDown' && !e.metaKey) {
     e.preventDefault();
-    const newVol = Math.max(0, parseFloat(volBar.value) - 0.05);
-    volBar.value = newVol;
-    Player.setVolume(newVol);
+    _applyVolume(Math.max(0, parseFloat(volBar.value) - 0.05));
     return;
   }
 
-  // M — mute/unmute
+  // M — mute/unmute (as the speaker glyph)
   if (e.code === 'KeyM') {
-    const cur = parseFloat(volBar.value);
-    if (cur > 0) {
-      _prevVolume = cur;
-      localStorage.setItem('sb_prev_volume', String(cur));
-      volBar.value = 0;
-      Player.setVolume(0);
-    } else {
-      volBar.value = _prevVolume;
-      Player.setVolume(_prevVolume);
-    }
+    _toggleMute();
     return;
   }
 
@@ -4747,8 +5206,13 @@ document.addEventListener('keydown', (e) => {
     return;
   }
 
-  // V — toggle visualizer mode (oscilloscope / spectrogram)
-  if (e.code === 'KeyV') { loadVisualizer().then(V => V.toggleMode()).catch(() => {}); return; }
+  // V / Shift+V — the next / previous visualizer (from Off: on again); its
+  // name shows for a moment at the foot of the view
+  if (e.code === 'KeyV') {
+    const back = !!e.shiftKey;
+    loadVisualizer().then(V => (back ? V.prevMode() : V.toggleMode())).catch(() => {});
+    return;
+  }
 
   // N — show / hide the large now-playing art
   if (e.code === 'KeyN') {
@@ -4844,12 +5308,15 @@ document.addEventListener('keydown', (e) => {
 });
 
 // ── Startup: fetch UI config, distribute alias map & toggle ────────────────────
+// (the boot's one ui-config answer: window.__sbConfigP, asked for after sign-in)
 (async () => {
   try {
-    const cfg = await fetch('/api/ui-config').then(r => r.json());
+    const cfg = await window.__sbConfigP;
     window.__sbConfig = { ...window.__sbConfig, ...cfg };
     // Multi-room's ⋯ menu item, while this run serves it
     paintMultiroomEntries(multiroomOn(cfg), [document.getElementById('hdr-more-multiroom')]);
+    // The Cast key (player bar, ⋯ fold menu), while this run serves Cast
+    paintCastEntries(castOn(cfg));
 
     // Distribute alias map & expose toggle to Library module
     Library.setAliasMap(cfg.folder_aliases || {});
@@ -4863,11 +5330,17 @@ document.addEventListener('keydown', (e) => {
 })();
 
 // ── Startup intro animation ───────────────────────────────────────────────────
+// Settings › Library options "Show the logo when the page opens"; never under reduced
+// motion; any key, pointer press or wheel ends it at once (startup_intro.js).
 (async () => {
+  // (no ui-config answer within 8 s: no logo, and the guide is not held up)
+  let cfg = null;
   try {
-    const cfg = window.__sbConfig || await fetch('/api/ui-config').then(r => r.json());
-    if (!cfg.display_startup_logo) { _maybeShowFirstRunWelcome(); return; }
-  } catch (_) { _maybeShowFirstRunWelcome(); return; }
+    cfg = await Promise.race([window.__sbConfigP,
+      new Promise((_, rej) => setTimeout(() => rej(new Error('timeout')), 8000))]);
+  } catch (_) { /* no logo */ }
+  // (a page opened at a Settings address goes straight to Settings)
+  if (_bootSettingsLink || !introWanted(cfg, window)) { _maybeShowFirstRunWelcome(); return; }
 
   const overlay = document.createElement('div');
   overlay.id = 'sb-intro-overlay';
@@ -4883,6 +5356,30 @@ document.addEventListener('keydown', (e) => {
       </div>
     </div>`;
   document.body.appendChild(overlay);
+
+  // Ends the logo — at the end of its run, or early on the first input.  The
+  // pauses below return at once then, and the run stops after each.
+  let ended = false;
+  let _elecRaf = 0;
+  const _wakers = new Set();
+  const pause = (ms) => new Promise((res) => {
+    const wake = () => { clearTimeout(t); _wakers.delete(wake); res(); };
+    const t = setTimeout(wake, ms);
+    _wakers.add(wake);
+  });
+  let disarm = () => {};
+  const end = () => {
+    if (ended) return;
+    ended = true;
+    disarm();
+    cancelAnimationFrame(_elecRaf);
+    for (const wake of [..._wakers]) wake();
+    overlay.remove();
+    // (the guide opens in the next task: a click that ended the logo has its
+    // mousedown focus handling still to come, which would take the focus off it)
+    setTimeout(_maybeShowFirstRunWelcome, 0);
+  };
+  disarm = armIntroDismiss(window, end);
 
   const logo = overlay.querySelector('#sb-intro-logo');
   const titleWrap = overlay.querySelector('.sb-intro-title-wrap');
@@ -4967,37 +5464,38 @@ document.addEventListener('keydown', (e) => {
     return draw;
   }
 
-  // Blurred backdrop from the start
-  overlay.style.backdropFilter = 'blur(18px)';
-  overlay.style.webkitBackdropFilter = 'blur(18px)';
+  try {
+    // Blurred backdrop from the start
+    overlay.style.backdropFilter = 'blur(18px)';
+    overlay.style.webkitBackdropFilter = 'blur(18px)';
 
-  // Fade in
-  await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
-  logo.style.transition = 'opacity 0.25s ease';
-  logo.style.opacity = '1';
-  await new Promise(r => setTimeout(r, 300));
+    // Fade in
+    await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+    if (ended) return;
+    logo.style.transition = 'opacity 0.25s ease';
+    logo.style.opacity = '1';
+    await pause(300);
+    if (ended) return;
 
-  // Start electric arcs once visible
-  const drawElectric = _initElectric();
-  let _elecRaf;
-  const _elecLoop = () => { drawElectric(); _elecRaf = requestAnimationFrame(_elecLoop); };
-  _elecLoop();
+    // Start electric arcs once visible
+    const drawElectric = _initElectric();
+    const _elecLoop = () => { if (ended) return; drawElectric(); _elecRaf = requestAnimationFrame(_elecLoop); };
+    _elecLoop();
 
-  // Hold for 2 s with electricity
-  await new Promise(r => setTimeout(r, 2000));
+    // Hold for 2 s with electricity
+    await pause(2000);
+    if (ended) return;
 
-  // Enlarge to 400% + fade out in 1 s, while blur dissolves to 0
-  overlay.style.transition = 'backdrop-filter 1s ease-out, -webkit-backdrop-filter 1s ease-out';
-  overlay.style.backdropFilter = 'blur(0px)';
-  overlay.style.webkitBackdropFilter = 'blur(0px)';
-  logo.style.transition = 'transform 1s cubic-bezier(0.2,0,0.8,1), opacity 1s ease-out';
-  logo.style.transform = 'scale(4)';
-  logo.style.opacity = '0';
-  await new Promise(r => setTimeout(r, 1000));
-
-  cancelAnimationFrame(_elecRaf);
-  overlay.remove();
-  _maybeShowFirstRunWelcome();
+    // Enlarge to 400% + fade out in 1 s, while blur dissolves to 0
+    overlay.style.transition = 'backdrop-filter 1s ease-out, -webkit-backdrop-filter 1s ease-out';
+    overlay.style.backdropFilter = 'blur(0px)';
+    overlay.style.webkitBackdropFilter = 'blur(0px)';
+    logo.style.transition = 'transform 1s cubic-bezier(0.2,0,0.8,1), opacity 1s ease-out';
+    logo.style.transform = 'scale(4)';
+    logo.style.opacity = '0';
+    await pause(1000);
+  } catch (_) { /* (the page as it is) */ }
+  end();
 })();
 
 // ── Init ──────────────────────────────────────────────────────────────────────

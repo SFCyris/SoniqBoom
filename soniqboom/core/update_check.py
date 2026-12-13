@@ -7,7 +7,7 @@ Once a day (``run_scheduler``, started with the server) the server asks
 GitHub's API for the latest release (``GET /repos/SFCyris/SoniqBoom/releases/
 latest``, ``User-Agent: SoniqBoom/<version>``) and compares its tag with
 ``soniqboom.__version__``.  On by default; ``"update_check": false`` in
-SoniqBoom.conf (gear → System → About → *Check for updates daily*) turns it
+SoniqBoom.conf (Settings › About › *Check for updates daily*) turns it
 off, and offline mode (``core.netpolicy``) skips it.  Nothing is sent but the
 request itself.
 

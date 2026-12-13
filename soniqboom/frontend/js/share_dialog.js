@@ -5,20 +5,31 @@
  * share_dialog.js — the desktop's "Share…" dialog and the share-link lists
  * (loaded on first use by share_link.js and admin.js).
  *
- *   openShareDialog(items, { title, playlistId })
+ *   openShareDialog(items, { title, playlistId, returnFocus })
  *       expiry (1 day … 1 year, never; 30 days first), a note, "Allow
- *       download", "Show my name"; Create link → the link with Copy link,
+ *       download", "Show my name", the page's look (Retro hi-fi — chosen
+ *       first — or Modern: LOOKS); Create link → the link with Copy link,
  *       Copy embed code and Open.  ``items``: ids or {id, subsong}; or a
  *       playlist (``playlistId``: its tracks as they are now).  Built on the
  *       shared pl-modal styles (Modern and Retro).
  *   mountSharesList(host, { all })
- *       the signed-in user's links (Settings › My Account; Preferences) —
+ *       the signed-in user's links (Settings › Account) —
  *       ``all``: every user's, with the owner (Settings › Users, admins) —
  *       with visits, expiry, Copy link and Revoke (asks again).  A server
  *       with sharing off answers 404: the host is hidden.  Returns refresh().
+ *   openServiceOffDialog(service, { returnFocus })
+ *       an admin chose "Share a link…" / "Make a channel…" while Public share
+ *       links / Channels is off: what it does, and a button to the switch in
+ *       Settings › Services (SERVICE_OFF).  ``returnFocus``: where
+ *       focus goes on close when the element it was opened from is gone or
+ *       hidden (a menu item).
  */
 import { trapFocus } from './utils.js';
+import { fillWithSettingsLinks } from './settings_open.js';
 import { copyText, createShare, embedCode } from './share_link.js';
+
+// The share page's looks (core/shares.py LOOKS): the first is the default.
+export const LOOKS = [['retro', 'Retro hi-fi'], ['modern', 'Modern']];
 
 const EXPIRY = [
   [86400, '1 day'], [7 * 86400, '7 days'], [30 * 86400, '30 days'],
@@ -36,6 +47,15 @@ function el(tag, attrs = {}, text) {
   return e;
 }
 
+// Focus back where the dialog was opened from — or, when that is gone or
+// hidden (a menu item: the menu closed as the dialog opened), ``fallback``.
+function _refocus(opener, fallback) {
+  const ok = (e) => e && e !== document.body && e.isConnected && e.focus && !e.closest('[hidden]')
+    && e.getClientRects().length > 0;
+  const to = ok(opener) ? opener : ok(fallback) ? fallback : null;
+  try { if (to) to.focus(); } catch (_) {}
+}
+
 export function fmtWhen(ts) {
   if (!ts) return 'never';
   try { return new Date(ts * 1000).toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' }); }
@@ -44,7 +64,7 @@ export function fmtWhen(ts) {
 
 let _open = null;
 
-export function openShareDialog(items, { title = '', playlistId = null } = {}) {
+export function openShareDialog(items, { title = '', playlistId = null, returnFocus = null } = {}) {
   if (_open) _open();
   const opener = document.activeElement;
   const backdrop = el('div', { class: 'pl-modal-backdrop', id: 'share-dialog' });
@@ -57,7 +77,8 @@ export function openShareDialog(items, { title = '', playlistId = null } = {}) {
   const row = 'display:flex;align-items:center;justify-content:space-between;gap:12px;margin:10px 0 0;font-size:13px';
   dialog.append(
     el('div', { class: 'pl-modal-title', id: 'share-dlg-title' }, head),
-    el('div', { style: hint }, 'Anyone with the link can listen in a browser — no account needed — until it expires or you revoke it. Your links are listed under My Account (Preferences for non-admin accounts).'),
+    fillWithSettingsLinks(el('div', { style: hint }), ['Anyone with the link can listen in a browser — no account needed — until it expires or you revoke it. Your links are listed under ',
+      { text: 'Settings › Account', page: 'account', anchor: 'my-shares-title' }, '.']),
   );
   const form = el('div', { class: 'share-dlg-form' });
   const expLbl = el('label', { style: row, for: 'share-dlg-exp' }, 'Link works for');
@@ -77,9 +98,22 @@ export function openShareDialog(items, { title = '', playlistId = null } = {}) {
   const ownLbl = el('label', { style: row, for: 'share-dlg-own' }, 'Show my name on the page');
   const own = el('input', { id: 'share-dlg-own', type: 'checkbox' });
   ownLbl.append(own);
+  // The page's and the embed's look: a radio group, Retro hi-fi first and chosen
+  const lookSet = el('div', { role: 'radiogroup', 'aria-labelledby': 'share-dlg-look-l', class: 'share-dlg-look', style: row });
+  const lookL = el('span', { id: 'share-dlg-look-l' }, 'Look of the page');
+  const lookOpts = el('span', { style: 'display:inline-flex;gap:14px;flex-wrap:wrap;justify-content:flex-end' });
+  for (const [v, l] of LOOKS) {
+    const id = `share-dlg-look-${v}`;
+    const r = el('input', { id, type: 'radio', name: 'share-dlg-look', value: v });
+    if (v === LOOKS[0][0]) r.checked = true;
+    const lab = el('label', { for: id, style: 'display:inline-flex;align-items:center;gap:5px;cursor:pointer' });
+    lab.append(r, document.createTextNode(l));
+    lookOpts.append(lab);
+  }
+  lookSet.append(lookL, lookOpts);
   const dlHint = el('div', { style: 'color:var(--text2,#bbb);font-size:11px;margin:2px 0 0;line-height:1.35' },
     'Off only hides the Download button. For MP3, FLAC, Ogg, Opus, WAV and AAC (ALAC in Safari) the listener\u2019s browser receives the original file to play it, tags and embedded cover included; SID, modules and other rendered formats send rendered audio, not the file. A single tune of a multi-tune file never offers the file.');
-  form.append(expLbl, descLbl, desc, dlLbl, dlHint, ownLbl);
+  form.append(expLbl, descLbl, desc, dlLbl, dlHint, ownLbl, lookSet);
 
   const out = el('div', { class: 'share-dlg-out', hidden: '' });
   const linkLbl = el('label', { for: 'share-dlg-url', style: 'display:block;margin:12px 0 4px;font-size:13px' }, 'Link');
@@ -106,7 +140,7 @@ export function openShareDialog(items, { title = '', playlistId = null } = {}) {
     backdrop.remove();
     document.removeEventListener('keydown', onKey, true);
     _open = null;
-    try { opener && opener.focus && opener.focus(); } catch (_) {}
+    _refocus(opener, returnFocus);
   };
   _open = close;
   const onKey = (e) => {
@@ -114,6 +148,8 @@ export function openShareDialog(items, { title = '', playlistId = null } = {}) {
   };
   document.addEventListener('keydown', onKey, true);
   backdrop.addEventListener('click', (e) => { if (e.target === backdrop) close(); });
+  // (the Settings link: the dialog closes, Settings opens — settings_open.js)
+  dialog.addEventListener('click', (e) => { if (e.target instanceof Element && e.target.closest('.settings-link')) close(); });
   cancel.addEventListener('click', close);
   let made = null;
   const say = (t, kind = '') => { msg.textContent = t; msg.style.color = kind === 'err' ? 'var(--state-error,#ff6b6b)' : ''; };
@@ -126,6 +162,7 @@ export function openShareDialog(items, { title = '', playlistId = null } = {}) {
       expires_in: Number(exp.value),
       allow_download: dl.checked,
       show_owner: own.checked,
+      look: chosenLook(lookSet),
     };
     if (playlistId) body.playlist_id = playlistId; else body.items = items;
     try {
@@ -159,13 +196,82 @@ export function openShareDialog(items, { title = '', playlistId = null } = {}) {
   return close;
 }
 
+// "Share a link…" / "Make a channel…" while the service is off (an admin's
+// menu only): what the entry does and where its switch is.
+export const SERVICE_OFF = {
+  sharing: {
+    title: 'Public share links are off',
+    text: 'A share link lets anyone with its address listen in a browser, without an account, and gives an embed code for web pages. Turn on Public share links under Settings › Services, then choose Share a link… again.',
+  },
+  channels: {
+    title: 'Channels are off',
+    text: 'A channel plays a playlist round the clock as an internet-radio stream: anyone with its URL can listen in VLC, a network player or a browser. Turn on Channels under Settings › Services, then choose Make a channel… again.',
+  },
+};
+
+/** Settings › Services, with the service's switch scrolled into view and
+ *  focused once the services list is there (``sb:open-settings``: app.js
+ *  opens Settings; admin.js waits for the switch). */
+export function openServiceSwitch(service) {
+  document.dispatchEvent(new CustomEvent('sb:open-settings', {
+    detail: { page: 'services', anchor: `svc-toggle-${service}` } }));
+  return true;
+}
+
+export function openServiceOffDialog(service, { returnFocus = null } = {}) {
+  const what = SERVICE_OFF[service];
+  if (!what) return null;
+  if (_open) _open();
+  const opener = document.activeElement;
+  const backdrop = el('div', { class: 'pl-modal-backdrop', id: 'service-off-dialog' });
+  const dialog = el('div', { class: 'pl-modal-dialog', role: 'dialog', 'aria-modal': 'true',
+                             'aria-labelledby': 'svc-off-title', 'aria-describedby': 'svc-off-text',
+                             style: 'width:min(420px, 92vw)' });
+  const actions = el('div', { class: 'pl-modal-actions' });
+  const cancel = el('button', { type: 'button', class: 'pl-modal-btn pl-modal-cancel' }, 'Close');
+  const go = el('button', { type: 'button', class: 'pl-modal-btn pl-modal-ok' }, 'Open Services settings');
+  actions.append(cancel, go);
+  dialog.append(
+    el('div', { class: 'pl-modal-title', id: 'svc-off-title' }, what.title),
+    el('p', { id: 'svc-off-text', style: 'color:var(--text1,#ccc);font-size:13px;line-height:1.45;margin:4px 0 14px' }, what.text),
+    actions,
+  );
+  backdrop.append(dialog);
+  document.body.append(backdrop);
+  const untrap = trapFocus(dialog);
+  const onKey = (e) => {
+    if (e.key === 'Escape') { e.stopPropagation(); e.preventDefault(); close(); }
+  };
+  const close = (refocus = true) => {
+    untrap();
+    backdrop.remove();
+    document.removeEventListener('keydown', onKey, true);
+    _open = null;
+    if (refocus) _refocus(opener, returnFocus);
+  };
+  _open = close;
+  document.addEventListener('keydown', onKey, true);
+  backdrop.addEventListener('click', (e) => { if (e.target === backdrop) close(); });
+  cancel.addEventListener('click', () => close());
+  go.addEventListener('click', () => { close(false); openServiceSwitch(service); });
+  go.focus();
+  return close;
+}
+
+/** The look a dialog's radio group says (the default when none is checked). */
+export function chosenLook(group) {
+  const r = group ? [...group.querySelectorAll('input[type="radio"]')].find((x) => x.checked) : null;
+  return r && LOOKS.some(([v]) => v === r.value) ? r.value : LOOKS[0][0];
+}
+
 export function mountSharesList(host, { all = false } = {}) {
   if (!host) return null;
   host.replaceChildren();
-  const head = el('div', { style: 'font-size:13px;font-weight:600;margin-bottom:4px' }, all ? 'Share links of all users' : 'Share links');
+  const head = el('div', { style: 'font-size:13px;font-weight:600;margin-bottom:4px', role: 'heading', 'aria-level': all ? '4' : '3' }, all ? 'Share links of all users' : 'Share links');
+  if (host.id) head.id = `${host.id}-title`;      // (a link to the list lands here: share dialog)
   const hint = el('div', { class: 'admin-hint', style: 'font-size:11px;margin-bottom:8px' },
     all ? 'Every public link on this server. Revoking one stops it at once, also for a listener in the middle of a track.'
-      : 'Links you made with “Share…”. Anyone with a link can listen without an account until it expires; revoke one to stop it at once.');
+      : 'Links you made with “Share a link…”. Anyone with a link can listen without an account until it expires; revoke one to stop it at once.');
   const list = el('div', { class: 'share-list', role: 'list', style: 'display:flex;flex-direction:column;gap:6px;margin-bottom:6px' });
   const empty = el('div', { class: 'admin-hint', style: 'font-size:11px' }, 'No share links yet.');
   const msg = el('div', { class: 'admin-msg', role: 'status', 'aria-live': 'polite', style: 'display:none' });
@@ -193,6 +299,7 @@ export function mountSharesList(host, { all = false } = {}) {
       bits.push(`${s.visits} visit${s.visits === 1 ? '' : 's'}`);
       bits.push(s.expired ? 'expired' : s.expires ? `expires ${fmtWhen(s.expires)}` : 'never expires');
       if (s.allow_download) bits.push('download on');
+      if (s.look === 'modern') bits.push('Modern look');
       if (s.via && s.via !== 'session') bits.push('made in a Subsonic app');
       if (s.paused) bits.push(`paused (${s.paused})`);
       meta.textContent = bits.join(' · ');

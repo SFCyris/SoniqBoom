@@ -4,6 +4,8 @@
 """Filesystem-based cover art cache.
 
 Directory structure:
+  <cache_dir>/xs/<id[:2]>/<id[2:4]>/<id>.jpg   -- 64px list-row thumbnail (shorter
+                                                 side; made from sm, else full)
   <cache_dir>/sm/<id[:2]>/<id[2:4]>/<id>.jpg   -- 200px thumbnail
   <cache_dir>/lg/<id[:2]>/<id[2:4]>/<id>.jpg   -- 550px thumbnail
   <cache_dir>/full/<id[:2]>/<id[2:4]>/<id>.dat  -- original art bytes
@@ -28,8 +30,8 @@ log = logging.getLogger(__name__)
 def _art_path(track_id: str, size: str) -> Path:
     """Build the nested cache path for a given track and size.
 
-    Size is "sm", "lg", or "full".
-    Extension is .jpg for sm/lg, .dat for full.
+    Size is "xs", "sm", "lg", or "full" (``ART_SIZES``).
+    Extension is .jpg for xs/sm/lg, .dat for full.
     Nesting uses the first two and next two characters of the track_id
     (before the first dash).
     """
@@ -40,12 +42,28 @@ def _art_path(track_id: str, size: str) -> Path:
 
 
 def _write_art_sync(track_id: str, data: bytes, size: str) -> None:
-    """Synchronous art write — runs in a thread to avoid blocking the event loop."""
+    """Synchronous art write — runs in a thread to avoid blocking the event loop.
+    A new ``sm`` or ``full`` drops the track's ``xs``, which is made from them
+    (``XS_SOURCES``): it is made again from the new picture when asked for.
+    (Also when the new one is the same picture — an ``sm`` made later from the
+    cached ``full`` — at the cost of one 0.6 ms resize and one list re-download:
+    ``xs``'s ETag follows its source, api/art.py ``cover_art``.)"""
     if not data:
         return
     p = _art_path(track_id, size)
     p.parent.mkdir(parents=True, exist_ok=True)
     p.write_bytes(data)
+    if size in XS_SOURCES:
+        _unlink_quiet(track_id, "xs")
+
+
+def _unlink_quiet(track_id: str, size: str) -> None:
+    try:
+        _art_path(track_id, size).unlink()
+    except FileNotFoundError:
+        pass
+    except OSError as exc:
+        log.debug("%s cover of %s not removed: %s", size, track_id, exc)
 
 
 async def store_art(track_id: str, data: bytes, size: str) -> None:
@@ -142,7 +160,92 @@ def art_exists(track_id: str, size: str) -> bool:
 # on track-deletion to reclaim space.  Without this, thumbnails for removed
 # tracks orphan forever.
 
-_ART_SIZES = ("sm", "lg", "full")
+# Every cached size of a track's cover.  ``xs`` (2.5.0) is the list-row tier:
+# 64 px on the SHORTER side (rows draw it with ``object-fit: cover``), made
+# from the cached ``sm`` (else ``full``) when asked for — ``make_xs``.  Every
+# size list that names a size must know it (tests/test_art_xs_tier.py): one
+# that does not either serves the full picture for ``xs`` or keeps a stale one.
+ART_SIZES = ("xs", "sm", "lg", "full")
+_ART_SIZES = ART_SIZES
+# (what a new cover replaces; ``xs`` last: a writer that bypasses
+# ``_write_art_sync`` — cover_fill — writes its sources first, so an ``xs`` made
+# meanwhile from the old ``sm`` is overwritten, never left behind)
+THUMB_SIZES = ("sm", "lg", "xs")
+XS_SOURCES = ("sm", "full")                   # (what ``xs`` is made from)
+XS_PX = 64
+XS_LONG_PX = 4 * XS_PX
+THUMB_PX = {"sm": 200, "lg": 550}             # (``api/art._SIZE_MAP``: the same)
+
+
+def make_xs(data: bytes, quality: int = 85) -> bytes:
+    """(blocking) ``data`` (any picture) as the ``xs`` JPEG: its shorter side
+    ``XS_PX`` (a smaller picture keeps its size), its longer side at most
+    ``XS_LONG_PX`` (a strip is cut to its middle: rows only show a square of
+    it).  ``b""`` when it cannot be read — a truncated or foreign picture is
+    never cached as ``xs``."""
+    from io import BytesIO
+    try:
+        from PIL import Image, ImageFilter
+        img = Image.open(BytesIO(data))
+        w, h = img.size
+        short = min(w, h)
+        if short > XS_PX:
+            box = (max(1, round(w * XS_PX / short)), max(1, round(h * XS_PX / short)))
+            img.thumbnail(box, Image.LANCZOS, reducing_gap=2.0)
+        shrunk = short > XS_PX
+        w, h = img.size
+        if max(w, h) > XS_LONG_PX:
+            cw, ch = min(w, XS_LONG_PX), min(h, XS_LONG_PX)
+            left, top = (w - cw) // 2, (h - ch) // 2
+            img = img.crop((left, top, left + cw, top + ch))
+        if img.mode not in ("RGB", "L"):
+            img = img.convert("RGBA").convert("RGB") if "A" in img.mode or img.mode == "P" \
+                else img.convert("RGB")
+        if shrunk:
+            # (a light unsharp mask and full-resolution colour: the browser
+            # draws these 64 px at 28-64 device pixels, beside covers it
+            # scales down from 200 px — measured over 120 covers at 56 px
+            # against a Lanczos-scaled sm: 4:2:0 25.7 dB, 4:4:4 30.4 dB,
+            # 4:4:4 + this mask 32.0 dB, at 0.15 / 0.21 / 0.24 of sm's bytes)
+            img = img.filter(ImageFilter.UnsharpMask(radius=0.6, percent=60, threshold=0))
+        buf = BytesIO()
+        img.save(buf, format="JPEG", quality=quality, optimize=True, subsampling=0)
+        return buf.getvalue()
+    except Exception:                                   # noqa: BLE001
+        return b""
+
+
+def stamp(track_id: str, size: str) -> int | None:
+    """(blocking) The cached ``size``'s mtime in ns, None when there is none."""
+    try:
+        return _art_path(track_id, size).stat().st_mtime_ns
+    except OSError:
+        return None
+
+
+def store_xs_sync(track_id: str, data: bytes, sources: dict[str, int | None]) -> None:
+    """(blocking) Store ``data`` as ``track_id``'s ``xs``, made from what
+    ``sources`` (``{size: stamp(...)}`` taken BEFORE the source was read)
+    stamped.  A source written meanwhile dropped ``xs`` before this write
+    (``_write_art_sync``): then this ``xs`` is of the old picture and goes
+    again — made from the new one at the next ask.  (A first ask of a cover
+    not cached yet stamps no source; the extraction then caches ``full`` and
+    ``sm``, so that ``xs`` goes too and is made from ``sm`` at the art_ready
+    re-ask: one more 0.6 ms resize.)"""
+    if not data:
+        return
+    _write_art_sync(track_id, data, "xs")
+    if any(stamp(track_id, s) != st for s, st in sources.items()):
+        _unlink_quiet(track_id, "xs")
+
+
+def make_thumb(data: bytes, size: str) -> bytes:
+    """(blocking) ``data`` as the ``size`` thumbnail (``THUMB_SIZES``); for
+    ``xs`` ``b""`` when it cannot be read (``make_xs``)."""
+    if size == "xs":
+        return make_xs(data)
+    from soniqboom.core.metadata import resize_cover
+    return resize_cover(data, THUMB_PX[size])
 
 
 # ── Where a track's cached cover came from ────────────────────────────────
@@ -201,23 +304,18 @@ def _delete_art_sync(track_id: str) -> int:
 
 
 async def delete_art(track_id: str) -> int:
-    """Remove cached art (sm/lg/full) for a single track.  Returns bytes freed."""
+    """Remove cached art (every ``ART_SIZES``) for a single track.  Returns bytes freed."""
     loop = asyncio.get_event_loop()
     return await loop.run_in_executor(None, _delete_art_sync, track_id)
 
 
 def _delete_thumbs_sync(track_id: str) -> None:
-    for size in ("sm", "lg"):
-        try:
-            _art_path(track_id, size).unlink()
-        except FileNotFoundError:
-            pass
-        except OSError as exc:
-            log.debug("thumbnail of %s not removed: %s", track_id, exc)
+    for size in THUMB_SIZES:
+        _unlink_quiet(track_id, size)
 
 
 async def delete_thumbs_batch(track_ids: list[str]) -> None:
-    """Remove the sm / lg thumbnails (not the full cover) of many tracks —
+    """Remove the xs / sm / lg thumbnails (not the full cover) of many tracks —
     for covers whose full image was just replaced; the thumbnails are made
     again from it when asked for."""
     if not track_ids:

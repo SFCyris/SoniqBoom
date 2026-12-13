@@ -559,6 +559,9 @@ a.mr-home { text-decoration: none; }   /* (the landing header's way back to the 
   margin: 24px auto;
 }
 .mr-slave-art {
+  /* (the containing block of the absolutely placed placeholder and cover,
+     .mr-art-ph / .mr-art-img — as .mr-now-art on the master view) */
+  position: relative;
   width: 220px;
   height: 220px;
   margin: 0 auto 20px;
@@ -656,7 +659,8 @@ body.auth-blocked { overflow: hidden; }
   inset: 0;
   z-index: 20000;
   display: flex;
-  align-items: center;
+  align-items: flex-start;   /* (the card centres by its auto margins: a card taller
+                               than the window keeps its top reachable by scrolling) */
   justify-content: center;
   background:
     radial-gradient(circle at 35% 25%, rgba(138,219,255,0.10) 0%, transparent 60%),
@@ -667,6 +671,7 @@ body.auth-blocked { overflow: hidden; }
 }
 .auth-overlay.hidden { display: none !important; }
 .auth-overlay [hidden] { display: none !important; }
+.auth-card { margin-block: auto; }
 .auth-card {
   width: 100%;
   max-width: 400px;
@@ -764,3 +769,13 @@ body.auth-blocked { overflow: hidden; }
   background: var(--bg); padding: 2px 6px; border-radius: 4px;
   word-break: break-all;
 }
+.auth-cmd { display: flex; align-items: flex-start; gap: 6px; margin: 6px 0 8px; }
+.auth-cmd code { flex: 1 1 auto; min-width: 0; }
+.auth-copy {
+  flex: 0 0 auto; background: transparent; color: var(--accent);
+  border: 1px solid var(--border); border-radius: 6px;
+  font-size: 11px; padding: 3px 8px; cursor: pointer;
+}
+.auth-bootstrap-datadir { margin: 4px 0; }
+.auth-setup-intro { font-size: 13px; color: var(--text-dim); line-height: 1.5; margin: 0; }
+.auth-field-code input { font-family: ui-monospace, "SF Mono", Menlo, monospace; text-transform: uppercase; }

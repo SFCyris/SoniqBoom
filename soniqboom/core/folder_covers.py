@@ -249,7 +249,15 @@ def _fetch(source, job: _Job) -> "tuple[str, bytes | None, str | None]":
             last = exc
             continue
         if data:
-            job.mtime = getattr(files[name], "mtime", None) or None
+            # (an FTP LIST date with only the day — ``DirEntry.coarse``,
+            # ``mtime_res`` — is no replacement: None keeps the recorded
+            # one; a minute is compared by the minute, ``fai._same_time``)
+            fe = files[name]
+            mt = float(getattr(fe, "mtime", 0) or 0)
+            res = float(getattr(fe, "mtime_res", 0) or 0)
+            day_only = getattr(fe, "coarse", False) and (
+                res >= 86400 or (res <= 0 and mt > 0 and int(mt) % 86400 == 0))
+            job.mtime = None if day_only else (mt or None)
             return "image", data, name
         last = OSError(f"empty folder image {name!r}")
     raise last or OSError("no folder image could be read")

@@ -8,7 +8,7 @@
  *    new release (remembered in this browser, ``sb_update_toasted``) with the
  *    release notes and "Skip this version"; and one toast with the result of
  *    the last upgrade (``sb_update_result_seen``).
- *  - ``loadUpdatePanel()`` (admin.js loadAbout): gear → System → About — the
+ *  - ``loadUpdatePanel()`` (admin.js loadAbout): Settings › About — the
  *    badge, the status line, Check now, the "Check for updates daily"
  *    switch, the steps for this install with a copy button, Upgrade now
  *    (ZIP / git installs) or the Watchtower button (Docker), Skip.
@@ -20,6 +20,7 @@
 
 import { Auth } from './auth.js';
 import { Toast } from './utils.js';
+import { addSettingsLinkToToast } from './settings_open.js';
 
 const API = '/api/admin/update';
 const TOAST_KEY = 'sb_update_toasted';
@@ -28,6 +29,19 @@ const $ = (id) => document.getElementById(id);
 
 let _state = null;
 let _wired = false;
+
+/** Is an update offered (a newer release, not skipped)?  For Settings' rail badge. */
+export function updateOffered(st = _state) {
+  return !!(st && st.available && st.latest && st.skipped !== st.latest.version);
+}
+
+// The update state read: kept, and Settings told whether an update is offered.
+function _setState(st) {
+  _state = st;
+  try {
+    document.dispatchEvent(new CustomEvent('sb:update-state', { detail: { offered: updateOffered(st) } }));
+  } catch (_) { /* no DOM */ }
+}
 
 function _ls(key, val) {
   try {
@@ -78,8 +92,9 @@ function _toastRelease(st) {
   if (_ls(TOAST_KEY) === rel.version) return;
   _ls(TOAST_KEY, rel.version);
   const el = Toast.action(`SoniqBoom ${rel.version} is available (this server runs ${st.version}). `
-    + 'Settings › System › About shows how to update.', 'Skip this version', () => _skip(rel.version), 20000);
+    + 'Settings › About shows how to update.', 'Skip this version', () => _skip(rel.version), 20000);
   if (!el) return;
+  addSettingsLinkToToast(el, 'Open About', 'about');
   const a = document.createElement('a');
   a.href = rel.url;
   a.target = '_blank';
@@ -121,16 +136,16 @@ function _resultText(r) {
 export async function initUpdateNotice() {
   if (!Auth.isAdmin) return;
   try {
-    _state = await _api();
+    _setState(await _api());
   } catch (_) { return; }
   _toastResult(_state);
   _toastRelease(_state);
 }
 
-// ── Settings › System › About ───────────────────────────────────────────────
+// ── Settings › About ────────────────────────────────────────────────────────
 
 function _render(st) {
-  _state = st;
+  _setState(st);
   const box = $('about-update');
   if (!box) return;
   box.hidden = false;
@@ -188,7 +203,9 @@ function _render(st) {
   const wt = $('about-watchtower');
   if (wt) wt.hidden = st.one_click !== 'watchtower';
   const wtUrl = $('setting-watchtower-url');
-  if (wtUrl && document.activeElement !== wtUrl) wtUrl.value = st.watchtower?.url || '';
+  // (an address typed and not saved yet stays: Settings' unsaved-changes guard
+  // refills only a form without unsaved changes)
+  if (wtUrl) _fillHook(() => { wtUrl.value = st.watchtower?.url || ''; });
   const wtTok = $('setting-watchtower-token');
   if (wtTok) {
     wtTok.placeholder = st.watchtower?.token_set
@@ -251,6 +268,7 @@ async function _skip(version) {
   try {
     const st = await _api('/skip', { method: 'POST', body: JSON.stringify({ version }) });
     if ($('about-update')) _render(st);
+    else _setState(st);            // (Settings' badge, before About was ever drawn)
     Toast.info(`SoniqBoom ${version} skipped — the next release will be announced.`);
   } catch (e) {
     Toast.error(`Couldn't skip: ${e.message}`);
@@ -272,6 +290,8 @@ async function _upgrade() {
       + '(new system packages or players).' : ''),
     { title: 'Upgrade SoniqBoom', okLabel: 'Upgrade' });
   if (!ok) return;
+  // (the server restarts: unsaved Settings forms are asked about — admin.js)
+  if (typeof window.__sbSettingsLeave === 'function' && !(await window.__sbSettingsLeave('restart'))) return;
   _msg('Starting the upgrade…', 'info');
   try {
     await _api('/upgrade', { method: 'POST', body: JSON.stringify({ version: rel.version }) });
@@ -287,6 +307,8 @@ async function _watchtower() {
   const ok = await confirm('Ask Watchtower to pull the new SoniqBoom image and recreate the '
     + 'container? The server restarts for everyone.', { title: 'Update with Watchtower', okLabel: 'Update' });
   if (!ok) return;
+  // (the server restarts: unsaved Settings forms are asked about — admin.js)
+  if (typeof window.__sbSettingsLeave === 'function' && !(await window.__sbSettingsLeave('restart'))) return;
   try {
     const r = await _api('/watchtower', { method: 'POST' });
     _msg(r.message || 'Watchtower is updating SoniqBoom.', 'ok');
@@ -315,16 +337,27 @@ function _wire() {
   });
   $('btn-update-upgrade')?.addEventListener('click', _upgrade);
   $('btn-update-watchtower')?.addEventListener('click', _watchtower);
-  $('btn-watchtower-save')?.addEventListener('click', async () => {
-    const body = { watchtower_url: $('setting-watchtower-url').value.trim() };
-    const tok = $('setting-watchtower-token').value.trim();
-    if (tok) body.watchtower_token = tok;
-    try {
-      _render(await _api('/settings', { method: 'PUT', body: JSON.stringify(body) }));
-      $('setting-watchtower-token').value = '';
-      _msg('Watchtower settings saved.', 'ok');
-    } catch (e) { _msg(e.message, 'err'); }
-  });
+  // (Save: admin.js routes it through the unsaved-changes guard → saveWatchtower)
+}
+
+// How the Watchtower address is filled from the server: Settings sets a hook
+// that skips a form with unsaved changes (admin.js); alone, it just fills.
+let _fillHook = (fn) => fn();
+export function setWatchtowerFill(hook) { _fillHook = typeof hook === 'function' ? hook : ((fn) => fn()); }
+
+/** Save the Watchtower address and token: true when the server took them. */
+export async function saveWatchtower() {
+  const body = { watchtower_url: $('setting-watchtower-url').value.trim() };
+  const tok = $('setting-watchtower-token').value.trim();
+  if (tok) body.watchtower_token = tok;
+  try {
+    const st = await _api('/settings', { method: 'PUT', body: JSON.stringify(body) });
+    $('setting-watchtower-token').value = '';
+    $('setting-watchtower-url').value = st.watchtower?.url || '';
+    _render(st);
+    _msg('Watchtower settings saved.', 'ok');
+    return true;
+  } catch (e) { _msg(e.message, 'err'); return false; }
 }
 
 export async function loadUpdatePanel() {

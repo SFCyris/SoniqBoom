@@ -77,15 +77,13 @@ the now-playing switch are on.  With either off, it asks for no sidecar, so
 no Amiga pass starts and the meter starts no libgme or AdLib pass (the
 Voices tab still asks for one: its voices come from the sidecar) and the browser renders no SID sidecar except as part of
 *Play SID in browser*; the server still renders a SID sidecar when a SID tune
-plays.  These settings are under gear → System → Settings → Visualizations
-(*Enable visualizations*, *Now-playing*, *Play SID in browser*); for accounts
-without admin rights, under gear → Preferences (*Visualizations*,
-*Now-playing visualizations*, *Play SID in browser (experimental)*).  They
-apply to the browser they are set in.
+plays.  These settings are under gear → Appearance → Visualizations
+(*Enable visualizations*, *Now-playing*, *Play SID in browser*), for every
+account.  They apply to the browser they are set in.
 
 A sidecar stays on disk when its WAV is evicted from the cache, and **Clear
 transcoded only** leaves it in place; **Clear all conversion cache** (gear →
-Renderers → Transcode & render cache) removes it.  A render found to be
+Storage & backup → Conversion cache) removes it.  A render found to be
 silent is not cached, and a sidecar beside it is deleted with it.
 
 ---
@@ -283,7 +281,7 @@ label under the seek bar:
 
   | Value         | Meaning                                              | Label |
   |---------------|------------------------------------------------------|-------|
-  | `off`         | the per-voice VU setting for Amiga modules is off    | `Spectrum — per-voice meters are turned off (Settings → Renderers)` for an admin, `Spectrum — per-voice meters are turned off on this server` for anyone else |
+  | `off`         | the per-voice VU setting for Amiga modules is off    | `Spectrum — per-voice meters are turned off (Settings › Renderers › Playback preparation)` for an admin, `Spectrum — per-voice meters are turned off on this server` for anyone else |
   | `unsupported` | this uade build can't produce per-voice data; for a libgme or AdLib tune: libgme lacks its voice functions, `oplvoices` isn't installed, or kssrender played the KSS | `Spectrum — per-voice meters not available on this server` |
   | `skipped`     | this tune's per-voice pass ran without a result (for libgme / AdLib also: the tune is longer than 900 s) | `Spectrum — per-voice meters not available for this tune` |
 

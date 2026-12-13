@@ -7,15 +7,16 @@
  */
 import { Player } from '../../player.js';
 import { MobileRadio, paintStationArt, forgetStationArt } from '../radio-player.js';
-import { artPlaceholderEmoji, subsongStart, subsongStartOf, subsongWireToTune,
+import { Toast, artPlaceholderEmoji, subsongStart, subsongStartOf, subsongWireToTune,
          subsongTuneToWire, staticArtUrl } from '../../utils.js';
 import { subsongVirtualTrack, TUNE_CHIP_FORMAT_NAMES } from '../../tunes.js';
-import { fmtDur, freshArt, reaskArt } from './_common.js';
+import { fmtDur, freshArt, reaskArt, trackActions } from './_common.js';
 import { healthBadge } from '../../health.js';
 import { mountNpVisuals } from './np_visuals.js';
 import { vuExpectedVoices } from '../../vu/vumr.js';
 import { attachSeekGesture } from '../seek_gesture.js';
 import { mediumFor, mediumMarkup, mediumArtBox, mediumGlyph, CASSETTE } from '../np_medium.js';
+import { attachSleepTimer, SLEEP_CHOICES } from '../../player/sleep_timer.js';
 
 export function mountNowPlaying(root, ctx) {
   // A portable cassette player's face (Retro hi-fi, the phone's only look —
@@ -65,6 +66,7 @@ export function mountNowPlaying(root, ctx) {
             <span class="m-np-ann-src" id="m-np-ann-src"></span>
             <span class="m-np-ann-flag" data-ann="shuffle">SHUF</span>
             <span class="m-np-ann-flag" data-ann="repeat">RPT</span>
+            <span class="m-np-ann-flag" data-ann="sleep">SLEEP</span>
           </div>
           <div class="m-np-meta">
             <div class="m-np-title"  id="m-np-title">No track playing</div>
@@ -88,6 +90,7 @@ export function mountNowPlaying(root, ctx) {
         <div class="m-np-transport m-np-modes">
           <button class="m-np-btn" id="m-np-shuffle" aria-label="Shuffle" aria-pressed="false">⇄</button>
           <button class="m-np-btn" id="m-np-repeat"  aria-label="Repeat" aria-pressed="false">↻</button>
+          <button class="m-np-btn m-np-more" id="m-np-more" aria-label="More for this track" aria-haspopup="dialog">⋯</button>
           <button class="m-np-btn m-np-cast" id="m-np-cast" aria-label="Cast to device (Beta)" aria-haspopup="dialog" aria-expanded="false" data-casting="off"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 16.1A5 5 0 0 1 5.9 20M2 12.05A9 9 0 0 1 9.95 20M2 8V6a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-6"/><line x1="2" y1="20" x2="2.01" y2="20"/></svg></button>
         </div>
       </div>
@@ -160,16 +163,31 @@ export function mountNowPlaying(root, ctx) {
   // ``playing`` = the Player's statechange value (read from the source otherwise).
   // A station that comes up or recovers keeps the pause key (a tap stops the
   // attempt) but no reels turn: TUNING / BUFFER / RECONNECT on the VFD.
+  // A track still starting (a render or a conversion — Player.isStarting)
+  // reads the same way: the pause key, STARTING on the VFD, the play lamp
+  // blinking (data-starting, mobile.css); a press leaves the start alone, as
+  // the desktop's bar does.
   const RADIO_ANN = { tuning: 'TUNING', buffering: 'BUFFER', reconnecting: 'RECONNECT' };
   function paintState(playing) {
     const radio = MobileRadio.active;
     if (radio) playing = MobileRadio.playing;
     else if (typeof playing !== 'boolean') playing = Player.playing;
+    const starting = !radio && Player.isStarting === true;
+    if (starting) playing = true;
     const loaded = radio || !!Player.currentTrack || !!Player.cuedTrack;
-    const waitWord = (radio && playing && RADIO_ANN[MobileRadio.status]) || '';
+    const waitWord = (radio && playing && RADIO_ANN[MobileRadio.status]) || (starting ? 'STARTING' : '');
     const state = playing && !waitWord ? 'playing' : (loaded ? 'paused' : 'stop');
     playBtn.textContent = playing ? PAUSE_GLYPH : PLAY_GLYPH;
     np.dataset.state = state;
+    if (starting) {
+      np.dataset.starting = 'on';
+      playBtn.setAttribute('aria-busy', 'true');
+      playBtn.setAttribute('aria-label', 'Starting\u2026');
+    } else {
+      delete np.dataset.starting;
+      playBtn.removeAttribute('aria-busy');
+      playBtn.setAttribute('aria-label', 'Play/Pause');
+    }
     annState.textContent = waitWord ? `\u25CC ${waitWord}`
       : state === 'playing' ? `${PLAY_GLYPH} PLAY` : state === 'paused' ? '❚❚ PAUSE' : '■ STOP';
     if (radio) np.dataset.src = 'radio'; else delete np.dataset.src;
@@ -443,6 +461,9 @@ export function mountNowPlaying(root, ctx) {
     if (MobileRadio.active) return;         // radio owns the transport while active
     paintState(playing);
   });
+  Player.on('startingchange', () => {
+    if (!MobileRadio.active) paintState();
+  });
 
   // The last position playback told (a gesture that ends without a seek, or
   // a seek that can't happen yet, shows it again).
@@ -538,6 +559,78 @@ export function mountNowPlaying(root, ctx) {
     ctx.toast(`Repeat: ${mode}`);
   });
 
+  // ⋯ (MORE): the playing track's sheet — Play next, Add to the queue, Add to
+  // Playlist, Share, Report a problem (_common.js trackActions, without "Play
+  // now": it plays) — and Go to its artist / its album: the Library opens it
+  // (views/library.js 'sb:m-open-group'), its Back to that list.  The album
+  // is the track's own (``of``: not every album of that name — the desktop's
+  // "Go to album" rule).
+  const moreBtn = root.querySelector('#m-np-more');
+  const gctx = { player: Player, toast: ctx.toast, showSheet: ctx.showSheet };
+  function openIn(kind, value, extra = {}) {
+    ctx.navigate('library', () => {
+      document.dispatchEvent(new CustomEvent('sb:m-open-group', { detail: { kind, value, ...extra } }));
+    });
+  }
+  // The sleep timer (js/player/sleep_timer.js — one per page, the desktop's
+  // rules): "Sleep timer" in this sheet, a station's included; SLEEP lit on
+  // the VFD while it is set.  A station stops (MobileRadio.stop); iOS ignores
+  // the volume, so there the timed stop doesn't fade (it stops at its end).
+  const Sleep = attachSleepTimer({
+    Player, toast: Toast,
+    isStation: () => MobileRadio.active || !!Player.stationMode,
+    stopStation: () => { if (MobileRadio.active) MobileRadio.stop(); else Player.stopStation(); },
+    isCasting: () => !!window.SoniqBoomCastPicker?.casting,
+    castPause: () => window.SoniqBoomCastPicker?.pause?.(),
+    // (the station plays on its own element: that one fades)
+    fadeElement: () => (MobileRadio.active ? MobileRadio.el : Player.audio),
+  });
+  // A station: its element steps the timer too (the Player's is parked and
+  // silent, and a locked phone's timers run late), and "End of this track"
+  // set before it doesn't apply to it (the Player says no 'trackchange').
+  const _ticking = new WeakSet();
+  MobileRadio.on('change', () => {
+    const el = MobileRadio.el;
+    if (el && !_ticking.has(el)) { _ticking.add(el); el.addEventListener('timeupdate', () => Sleep.tick()); }
+    if (MobileRadio.active) Sleep.stationStarted();
+  });
+  const paintSleep = () => {
+    const w = Sleep.status();
+    np.dataset.sleep = w.on ? 'on' : 'off';
+    moreBtn.setAttribute('aria-label', w.on ? `More for this track \u2014 ${w.long}` : 'More for this track');
+  };
+  Sleep.on(paintSleep);
+  function sleepSheet() {
+    const st = Sleep.state;
+    const actions = SLEEP_CHOICES
+      .filter((c) => c.id !== 'end' || Sleep.endOffered)
+      .map((c) => ({ label: `${st.choice === c.id ? '\u2713 ' : ''}${c.label}`, onSelect: () => Sleep.arm(c.id) }));
+    ctx.showSheet({ title: 'Sleep timer', text: Sleep.status().long, actions });
+  }
+  const sleepAction = () => ({ label: `\u263E Sleep timer \u00b7 ${Sleep.status().short}`, onSelect: sleepSheet });
+  moreBtn.addEventListener('click', () => {
+    if (MobileRadio.active) {          // (a station: no track actions — the sleep timer)
+      ctx.showSheet({ title: MobileRadio.station?.name || 'Station', actions: [sleepAction()] });
+      return;
+    }
+    const t = Player.currentTrack || Player.cuedTrack || null;
+    if (!t || !t.id) {
+      ctx.toast('Tap a song to start playing');
+      return;
+    }
+    const actions = trackActions(t, gctx, { nowPlaying: true });
+    const artist = String(t.artist || '').trim();
+    const album = String(t.album || '').trim();
+    if (artist) actions.push({ label: `\u2192 Go to artist \u00b7 ${artist}`, onSelect: () => openIn('artist', artist) });
+    if (album) {
+      const of = { id: t.id, artist: t.artist || '', album: t.album, album_artist: t.album_artist || '',
+                   path: t.path || '' };
+      actions.push({ label: `\u2192 Go to album \u00b7 ${album}`, onSelect: () => openIn('album', album, { of }) });
+    }
+    actions.push(sleepAction());
+    ctx.showSheet({ title: t.title || 'Track', actions });
+  });
+
   // The deck's cast key: the mini player's (#btn-cast) does the work — the
   // picker opens, its focus returns here — and its state shows here too.
   const castBtn = root.querySelector('#m-np-cast');
@@ -556,6 +649,7 @@ export function mountNowPlaying(root, ctx) {
   visuals = mountNpVisuals({ root, np, ctx });
 
   // Initial paint
+  paintSleep();
   renderTrack(Player.currentTrack);
   renderTunes(Player.currentTrack);
   paintRepeat();

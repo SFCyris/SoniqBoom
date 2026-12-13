@@ -156,6 +156,13 @@ test('play from here starts at the picked track inside the window, else the load
 
 // ── Play from here, run as it is ─────────────────────────────────────────────
 
+/** The list's own filter and order (an album's: ``order=album``), as the file has them. */
+const CRUMB_FNS = ['isAlbumCrumb', 'crumbFilter', 'crumbOrdered', 'listSource'].map((name) => {
+  const m = SRC.match(new RegExp(`\\n  function ${name}\\(\\) \\{(?:[^\\n]*\\}\\n|[\\s\\S]*?\\n  \\}\\n)`));
+  assert.ok(m, `${name} not found`);
+  return m[0];
+}).join('');
+
 /** ``playFrom`` out of the file, over the given list / answer.  ``answer`` is
  *  one answer for every request, or a function of the address; ``pos`` holds
  *  where a row stood in the server's order (row → position). */
@@ -170,7 +177,7 @@ function playFromOver({ tracks, answer, crumb = null, pos = new Map() }) {
     return a === null ? { ok: false, json: async () => null } : { ok: true, json: async () => a };
   };
   const playFrom = new Function('crumb', 'tracks', 'QUEUE_WINDOW', 'Player', 'fetch', '_posOf',
-    `${fn}\nreturn playFrom;`)(crumb, tracks, 100, Player, fetch, pos);
+    `${CRUMB_FNS}\n${fn}\nreturn playFrom;`)(crumb, tracks, 100, Player, fetch, pos);
   return { playFrom, calls, urls };
 }
 /** An answer per window start (``offset`` of the address); none listed → no rows. */
@@ -325,6 +332,8 @@ function pagerOver({ pages, pageSize = 3, crumb = null }) {
     const tracks = [], _posOf = new WeakMap(), appended = [], errors = [];
     const appendTracks = (rows) => { appended.push(rows.map(t => t.id)); tracks.push(...rows); };
     const showLoadError = (gen) => { errors.push(gen); };
+    const noteAlbumRows = () => {}, paintListHead = () => {}, noteListSize = () => {}, loadAlbumOf = () => {};
+    ${CRUMB_FNS}
     ${fn}
     return { load: loadTrackPage, tracks, appended, errors, pos: (t) => _posOf.get(t),
              leave: () => { viewGen++; },
@@ -411,6 +420,6 @@ test('a filtered list pages its own address with its filter', async () => {
   const crumb = { field: 'artist', value: 'Whiskas', label: 'Whiskas' };
   const p = pagerOver({ pages: { 0: rowsOf(['a']) }, crumb });
   await p.load(); await p.settle();
-  assert.deepEqual(p.urls, ['/api/search/filter?limit=3&offset=0&artist=Whiskas']);
+  assert.deepEqual(p.urls, ['/api/search/filter?artist=Whiskas&limit=3&offset=0&fields=list']);
   assert.deepEqual(ids(p.tracks), ['a']);
 });

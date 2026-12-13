@@ -236,3 +236,35 @@ test('a blocked autoplay after the wait is said, and the UI stays Paused', async
   assert.deepEqual(states(c), [false]);
   assert.ok(c.env.toasts.some(([k, m]) => k === 'error' && /autoplay/.test(m)));
 });
+
+test('stopped during the wait (the sleep timer\'s pauseNow): loaded again when back, not played; Play lifts it', async () => {
+  assert.equal(typeof makeCore()._holdRestartWait, 'function', '_holdRestartWait missing in render-core');
+  const c = makeCore({ server: restartingServer({ healthSeq: ['down', 'down', 'ok'] }) });
+  const t = flac();
+  const seq = c.start(t);
+  assert.equal(c._waitServerRestart(t, seq, '/api/stream/f1', 93.5, 2), true);
+  c._holdRestartWait(true);                                            // (pauseNow)
+  await c.run(8);
+  assert.equal(c._restartWaitFor(seq), false, 'the wait is over');
+  assert.ok(/^\/api\/stream\/f1\?r=/.test(c.audio.src), `the source is loaded again: ${c.audio.src}`);
+  assert.equal(c.audio.plays, 0, 'not played');
+  assert.deepEqual(states(c), [false, false], 'says not playing');
+  c.audio.fire('loadedmetadata');
+  assert.equal(c.audio.currentTime, 93.5, 'Play goes on where it was');
+
+  // Play during the wait (the element's 'play'): it plays when back, as before.
+  const c2 = makeCore({ server: restartingServer({ healthSeq: ['down', 'ok'] }) });
+  const seq2 = c2.start(t);
+  c2._waitServerRestart(t, seq2, '/api/stream/f1', 10, 2);
+  c2._holdRestartWait(true);
+  c2._holdRestartWait(false);
+  await c2.run(8);
+  assert.equal(c2.audio.plays, 1);
+  // no wait under way: nothing to hold (a later wait is not held)
+  const c3 = makeCore({ server: restartingServer({ healthSeq: ['ok'] }) });
+  const seq3 = c3.start(t);
+  c3._holdRestartWait(true);
+  c3._waitServerRestart(t, seq3, '/api/stream/f1', 0, 2);
+  await c3.run(3);
+  assert.equal(c3.audio.plays, 1);
+});

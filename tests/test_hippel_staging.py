@@ -13,6 +13,13 @@ from soniqboom.core import uade_formats as uf
 from soniqboom.core import xpk
 
 
+@pytest.fixture(autouse=True)
+def _own_player_map_memo(monkeypatch):
+    """A test here that points ``conf_path`` at its own conf would leave that
+    conf's map in the 5 s ``player_map`` memo for the tests after it."""
+    monkeypatch.setattr(uf, "_map_memo", {"at": 0.0, "map": None})
+
+
 # ── a PowerPacker 2.0 stream built by hand ───────────────────────────────────
 
 def _pp20(fields, dest: bytes, widths=(9, 10, 11, 11)) -> bytes:

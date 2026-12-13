@@ -13,8 +13,10 @@ Settings › System's save-as-you-go rows (review R1, P7 + U6).
   imports, may.
 * The confirm and alias dialogs stay outside the template — admin.js opens the
   confirm on its own (playlist delete, DLNA toggle, ffmpeg download).
-* Every control in Settings › System's settings grids has a save path in
-  admin.js ``_SYSTEM_ROWS`` (there is no Save button to fall back on).
+* Every control in Settings' instant grids (``.settings-instant``, on any of
+  its 13 pages) has a save path in admin.js ``_SYSTEM_ROWS`` (there is no Save
+  button to fall back on), and every other control of every page is used by
+  some module.
 """
 from __future__ import annotations
 
@@ -99,7 +101,10 @@ def test_load_admin_mounts_the_panel_before_importing_admin_js():
 
 
 # (app.js _mountAdminPanel: "is the panel in place yet?" — null is the answer it wants)
-_ALLOWED = {("app.js", "admin-panel")}
+_ALLOWED = {("app.js", "admin-panel"),
+            # share_dialog.js openServiceSwitch: clicks the gear, then polls until
+            # the panel and its services list are mounted (null = not yet)
+            ("share_dialog.js", "admin-panel"), ("share_dialog.js", "services-section")}
 
 
 def test_no_early_module_looks_up_an_element_of_the_template():
@@ -117,20 +122,56 @@ def test_no_early_module_looks_up_an_element_of_the_template():
     assert bad == [], "looked up before Settings opens (null then): " + ", ".join(bad)
 
 
-def test_every_system_setting_row_has_a_save_path():
+def _template() -> str:
+    html = (FRONTEND / "index.html").read_text(encoding="utf-8")
+    start = html.index('<template id="admin-panel-tpl">')
+    return html[start:html.index("</template>", start)]
+
+
+def test_every_settings_control_on_every_page_has_a_save_path():
+    """Settings' pages (W2: 13 of them, System dissolved): every row of an
+    instant grid (``.settings-instant``, on whichever page it sits) saves
+    through ``_SYSTEM_ROWS``; every other control of every page is wired by
+    some module (no control is left without a way to be saved or used)."""
     html = (FRONTEND / "index.html").read_text(encoding="utf-8")
     admin = (JS / "admin.js").read_text(encoding="utf-8")
     assert "btn-save-settings" not in html and "btn-save-settings" not in admin
-    start = html.index('id="tab-system"')
-    end = html.index('id="services-section"', start)
-    system = html[start:end]
-    controls = set(re.findall(r'<(?:input|select|textarea)\b[^>]*\bid="([\w-]+)"', system))
+    tpl = _template()
+    panes = re.findall(r'<div class="admin-tab-pane"[^>]*\bid="(tab-[\w-]+)"', tpl)
+    assert len(panes) == 13, panes
+    assert 'id="tab-system"' not in tpl
+    # The instant grids of every page (their controls, by page)
+    instant: dict[str, set[str]] = {}
+    for m in re.finditer(r'<div class="admin-settings-grid settings-instant[^"]*">', tpl):
+        depth, i = 0, m.start()
+        for t in re.finditer(r"<div\b|</div>", tpl[i:]):
+            depth += 1 if t.group(0) == "<div" else -1
+            if depth == 0:
+                grid = tpl[i:i + t.end()]
+                break
+        pane = re.findall(r'id="(tab-[\w-]+)" role="region"', tpl[:m.start()])[-1]
+        instant.setdefault(pane, set()).update(
+            re.findall(r'<(?:input|select|textarea)\b[^>]*\bid="([\w-]+)"', grid))
+    controls = set().union(*instant.values())
+    # (the rows of the old System tab now sit on seven pages; Storage's cache
+    # sizes are Apply forms since the W3 redesign — FormGuard, not instant rows)
+    assert {"tab-playback", "tab-appearance", "tab-music-folders", "tab-library-options",
+            "tab-metadata", "tab-renderers", "tab-log"} <= set(instant), instant.keys()
+    assert "setting-remote-cache-mb" not in controls
+    assert re.search(r"remotecache: \{[^}]*setting-remote-cache-mb", admin)
     rows_src = admin[admin.index("const _SYSTEM_ROWS = {"):]
     rows_src = rows_src[:rows_src.index("\n};")]
     rows = set(re.findall(r"^  '([\w-]+)':", rows_src, re.M))
     assert len(controls) >= 25, controls
     assert controls - rows == set(), f"no save path: {sorted(controls - rows)}"
     assert rows - controls == set(), f"stale rows: {sorted(rows - controls)}"
+    # Every other control of every page is wired by some module.
+    js = "".join(p.read_text(encoding="utf-8") for p in JS.rglob("*.js") if "vendor" not in p.parts)
+    paths = re.search(r"const _RENDERER_PATH_NAMES = \[([^\]]+)\]", admin).group(1)
+    path_ids = {f"setting-path-{n}" for n in re.findall(r"'([\w-]+)'", paths)}
+    unwired = [c for c in re.findall(r'<(?:input|select|textarea)\b[^>]*\bid="([\w-]+)"', tpl)
+               if c not in path_ids and not any(q in js for q in (f"'{c}'", f'"{c}"', f"`{c}`", f"#{c}"))]
+    assert unwired == [], f"no module uses: {unwired}"
     # A server row's PUT goes through the one-at-a-time chain.
     assert "function _putSettings(body)" in admin and "_sysPut.then(" in admin
     # close() saves a field still being edited, and the panel is a modal dialog.

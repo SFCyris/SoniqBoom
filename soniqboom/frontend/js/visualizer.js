@@ -8,7 +8,8 @@
  * The canvas sits `position:absolute; inset:0` inside #content and is
  * non-interactive (pointer-events: none). Opacity transitions in/out with playback.
  *
- * Modes (cycled via the V key):
+ * Modes (V: the next one, Shift+V: the previous one; the player bar's
+ * ⋯ › Visualizer picks one or Off — js/viz/vis_modes.js holds the lists):
  *   - 'oscilloscope' — time-domain waveform (Retro hi-fi: one amber phosphor
  *                      trace with persistence over a printed graticule)
  *   - 'crt'          — retro phosphor-green CRT scope (persistence trail,
@@ -43,23 +44,25 @@ import { cssAlpha } from './eq/engine.js';
 // phone's Now Playing display.
 import { AN_THIRDS, AN_OCTAVES, bandBins, readBands, stepBands } from './viz/bands.js';
 import { createPhosphor } from './viz/phosphor.js';
+import { VIS_MODES, RETRO_VIS_MODES, VIS_MODE_KEY, VIS_OFF_KEY, stepMode, visLabel }
+  from './viz/vis_modes.js';
 
 const canvas = document.getElementById('visualizer-canvas');
 const ctx2d  = canvas.getContext('2d');
 let rafId    = null;
 
 // ── Mode management ─────────────────────────────────────────────────────────
-const MODES = [
-  'oscilloscope', 'crt', 'spectrogram', 'analyser',
-  'hyperspace', 'synthwave', 'globe', 'cosmic', 'lavalamp', 'raccoon',
-];
-let _mode = localStorage.getItem('sb_vis_mode') || 'oscilloscope';
+const MODES = VIS_MODES;
+let _mode = localStorage.getItem(VIS_MODE_KEY) || 'oscilloscope';
 if (!MODES.includes(_mode)) _mode = 'oscilloscope';
 let _look = getUiStyle();          // 'modern' | 'retro'
 // Retro hi-fi keeps to the modes that are hi-fi instruments — an oscilloscope,
 // a spectrum analyser, a CRT scope; a Modern-only mode chosen there stays saved
 // and shows as the oscilloscope here.
-const RETRO_MODES = ['oscilloscope', 'analyser', 'crt'];
+const RETRO_MODES = RETRO_VIS_MODES;
+// Off (⋯ › Visualizer › Off, ``sb_vis_off``): hidden like the Settings gate,
+// the mode kept; V or a mode picked turns it on again.
+let _off = (() => { try { return localStorage.getItem(VIS_OFF_KEY) === '1'; } catch (_) { return false; } })();
 const _modes = () => (_look === 'retro' ? RETRO_MODES : MODES);
 const _eff = () => (_modes().includes(_mode) ? _mode : 'oscilloscope');
 canvas.dataset.visMode = _eff();
@@ -286,8 +289,18 @@ function _resetModeState() {
 function setMode(mode) {
   if (!MODES.includes(mode)) mode = 'oscilloscope';
   _mode = mode;
-  localStorage.setItem('sb_vis_mode', mode);
+  localStorage.setItem(VIS_MODE_KEY, mode);
   _showMode();
+  if (_off) setOff(false);         // (a mode picked: on again)
+}
+
+// Off / on again (``sb_vis_off``, per browser).  The mode stays.
+function setOff(on) {
+  on = !!on;
+  _off = on;
+  try { if (on) localStorage.setItem(VIS_OFF_KEY, '1'); else localStorage.removeItem(VIS_OFF_KEY); } catch (_) {}
+  if (on) stop();
+  else if (Player.playing) start();
 }
 
 // The canvas shows the effective mode: a clean canvas, the analyser's tap
@@ -301,11 +314,35 @@ function _showMode() {
   if (_frozenKey) _freeze();       // reduced motion: a still of the new mode
 }
 
-function toggleMode() {
-  const list = _modes();
-  const next = list[(list.indexOf(_eff()) + 1) % list.length];
-  setMode(next);
-  return next;
+// V / Shift+V: the next / previous mode of this look — from Off, on again
+// with the mode it had.  The label at the foot of #content says which.
+function _step(dir) {
+  if (_off) setOff(false);
+  else setMode(stepMode(_modes(), _eff(), dir));
+  const m = _eff();
+  _sayMode(vizGroupEnabled('nowPlaying') ? visLabel(m)
+    : `${visLabel(m)} \u2014 visualizations are off in Settings`);
+  return m;
+}
+function toggleMode() { return _step(1); }
+function prevMode() { return _step(-1); }
+
+// The mode's name, shown for 1.5 s at the bottom centre of #content (and read
+// out: role=status).  Made once, on first use.
+let _labelEl = null, _labelTimer = 0;
+function _sayMode(text) {
+  if (!_labelEl) {
+    const host = canvas.parentElement || document.body;
+    _labelEl = document.createElement('div');
+    _labelEl.id = 'vis-mode-label';
+    _labelEl.setAttribute('role', 'status');
+    _labelEl.setAttribute('aria-live', 'polite');
+    host.appendChild(_labelEl);
+  }
+  _labelEl.textContent = text;
+  _labelEl.classList.add('show');
+  clearTimeout(_labelTimer);
+  _labelTimer = setTimeout(() => _labelEl.classList.remove('show'), 1500);
 }
 
 // ── Resize canvas to fill its parent ─────────────────────────────────────────
@@ -2975,7 +3012,7 @@ function start() {
   // most prominent now-playing visualization, so the "Enable visualizations"
   // master switch and the "Now-playing" group toggle must turn it off (they
   // previously only governed the smaller embeds + VU meter).  Off → hidden.
-  if (!vizGroupEnabled('nowPlaying')) {
+  if (!vizGroupEnabled('nowPlaying') || _off) {
     canvas.style.opacity = '0';
     _wantRunning = false;
     _suspend();
@@ -3037,13 +3074,14 @@ Player.on('trackchange', () => { resize(); _spectroColumn = 0; start(); });
 // turning it back ON resumes it if a track is playing — without this the
 // full-screen visualizer kept animating until the next play/track change.
 window.addEventListener('sb:viz-settings', () => {
-  if (!vizGroupEnabled('nowPlaying')) stop();
+  if (!vizGroupEnabled('nowPlaying') || _off) stop();
   else if (Player.playing) start();
 });
 
 export const Visualizer = {
-  start, stop, toggleMode, setMode,
+  start, stop, toggleMode, prevMode, setMode, setOff,
   get mode() { return _eff(); },
+  get off() { return _off; },
   get modes() { return _modes().slice(); },
   // debug / verification: the analyser's bands, levels and peaks (0…1)
   analyserState() {

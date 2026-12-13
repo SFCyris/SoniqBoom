@@ -155,7 +155,7 @@ def unregister_open_ws(user_id: str, ws) -> None:
     """Drop ``ws`` from the open-socket registry for ``user_id``.
 
     Safe to call when the user_id has no entry (handler tearing down after
-    auth failure / unauth WS arrives in pre-bootstrap state).
+    auth failure).
     """
     _ws_admitted.pop(ws, None)
     if not user_id:
@@ -290,6 +290,13 @@ class LoginBody(BaseModel):
 
 
 class RegisterBody(BaseModel):
+    username: str = _NAME_FIELD
+    password: str = _PW_FIELD
+    display_name: str | None = _DISPLAY_FIELD
+
+
+class SetupBody(BaseModel):
+    code: str = Field(max_length=64)
     username: str = _NAME_FIELD
     password: str = _PW_FIELD
     display_name: str | None = _DISPLAY_FIELD
@@ -445,7 +452,8 @@ def has_edit_role(user: User | None) -> bool:
 # ── Public endpoints ─────────────────────────────────────────────────────────
 
 def _registration_open(store) -> bool:
-    """Self-registration needs an admin to exist (bootstrap is CLI-only) and
+    """Self-registration needs an admin to exist (the first one comes from
+    ``soniqboom-setadm`` or the setup code, ``/auth/setup``) and
     the "Allow self-registration" setting (Settings → Users) to be on."""
     from soniqboom.config import is_self_registration_enabled
     from soniqboom.core.sso import password_hidden
@@ -462,7 +470,8 @@ async def auth_status(request: Request):
 def _auth_status_doc(request: Request, cli: bool = False) -> dict:
     """Public summary of the auth setup — used by the login UI to decide
     whether to show the "Create account" link (only when at least one
-    admin already exists; bootstrap creation is via CLI).
+    admin already exists) or, before that, "Create the first administrator"
+    (``browser_setup``, ``POST /auth/setup``) and the setup hint.
 
     ``data_dir`` (the folder the server reads users.json from) is included
     for an admin, and — while no admin account is loaded (first run, or
@@ -494,10 +503,51 @@ def _auth_status_doc(request: Request, cli: bool = False) -> dict:
         "strong_passwords": is_strong_passwords_required(),
         "session_cookie": _SESSION_COOKIE,
         "data_dir":      str(get_data_dir().absolute()) if show_dir else None,
+        # No admin yet: how this server is installed (the hint shows that
+        # install's commands), and whether "Create the first administrator"
+        # with the setup code from the server log is open (``POST
+        # /auth/setup``).  The code itself is never in any answer.
+        "install_kind":  None if store.has_any_admin() else _install_kind(),
+        "browser_setup": _browser_setup_open(store),
         # Single sign-on: the "Sign in with …" button, whether the password
         # form is for administrators only, a refused proxy sign-in (api/sso.py)
         "sso":           _sso_status(request),
     }
+
+
+_INSTALL_KIND: list = []
+
+
+def _install_kind() -> str | None:
+    """``update_check.install_type()`` (docker / docker-prebuilt /
+    docker-source / app / git / zip), looked up once per process."""
+    if not _INSTALL_KIND:
+        try:
+            from soniqboom.core.update_check import install_type
+            _INSTALL_KIND.append(install_type())
+        except Exception:                               # noqa: BLE001
+            log.debug("install type", exc_info=True)
+            return None
+    return _INSTALL_KIND[0]
+
+
+def _browser_setup_open(store) -> bool:
+    """``POST /auth/setup`` can create the first admin now: a setup code was
+    issued, no enabled admin exists, the store is not in recovery.  A code
+    still held once an admin exists (made by ``soniqboom-setadm``, or a
+    restored users.json) is dropped here for good — it never comes back to
+    life when that admin is later disabled.  (Every status answer and every
+    reload — setadm's included — passes here.)"""
+    from soniqboom.core import setup_code
+    if not setup_code.active():
+        return False
+    if store.has_any_admin():
+        setup_code.discard("an administrator exists")
+        return False
+    if getattr(store, "recovery_required", False):
+        setup_code.discard("the user accounts file could not be read")
+        return False
+    return True
 
 
 def _sso_status(request: Request) -> dict | None:
@@ -763,6 +813,10 @@ async def login(body: LoginBody, request: Request, response: Response):
     if user.role != "admin" and _sso.password_hidden():
         # (demoted or option turned on meanwhile)
         raise HTTPException(401, wrong)
+    if user.auth_source and not user.local_password:
+        # (an account single sign-on created, signed in with a password an
+        # administrator gave it: its Account page offers a change now)
+        await asyncio.to_thread(store.note_local_password, user.id)
     # (bound to the hash just verified: a reset that ran meanwhile ends it)
     token, expiry = _issue_session(store, user.id, verified)
     _set_session_cookie(response, request, token)
@@ -783,7 +837,8 @@ async def register(body: RegisterBody, request: Request, response: Response):
         raise HTTPException(
             403,
             "Registration is closed — an administrator must exist first. "
-            "Run `soniqboom-setadm -user <name> -passwd <pass>` on the server.",
+            "Create one with the setup code from the server log, or with "
+            "`soniqboom-setadm --setup-admin` on the server.",
         )
     if not _registration_open(store):
         raise HTTPException(403, "Registration is turned off. Ask an administrator for an account.")
@@ -826,10 +881,150 @@ async def register(body: RegisterBody, request: Request, response: Response):
     return {"user": _pub(user), "expires_at": expiry}
 
 
+# One first-admin setup at a time (``POST /auth/setup``): the checks, the code
+# comparison and the account's creation run under it, so two requests with the
+# right code make one admin, and a burst of wrong codes from one client is
+# counted one by one.  Held only for that — never across the wrong-code delay,
+# so a flood of wrong codes can't keep the owner's right one waiting.
+_setup_gate: dict = {"loop": None, "lock": None}
+
+
+def _setup_lock() -> asyncio.Lock:
+    loop = asyncio.get_running_loop()
+    if _setup_gate["loop"] is not loop:
+        _setup_gate.update(loop=loop, lock=asyncio.Lock())
+    return _setup_gate["lock"]
+
+
+def _setup_client_key(request: Request) -> str:
+    """The setup code's per-address key: ``request_client_key``, with a
+    global IPv6 client by its /48 instead of its /64 (a site is often given a
+    whole /48 to rotate through)."""
+    from soniqboom.core.users import request_client_key
+    key = request_client_key(request)
+    if key.endswith("/64"):
+        import ipaddress
+        try:
+            return str(ipaddress.ip_network(key).supernet(new_prefix=48))
+        except ValueError:
+            pass
+    return key
+
+
+class _WrongSetupCode(Exception):
+    """A wrong code, counted under the lock; answered (403) after the delay,
+    outside it."""
+
+
+_SETUP_CLOSED = ("An administrator exists already — sign in, or ask an "
+                 "administrator for an account.")
+
+
+@router.post("/auth/setup")
+async def first_admin_setup(body: SetupBody, request: Request, response: Response):
+    """"Create the first administrator" in the browser, with the one-time
+    setup code the server wrote to its log at start (``core/setup_code``).
+
+    Open only while no enabled admin exists and the store is not in recovery
+    (409 / 403 otherwise; the code is then dropped).  Per client address
+    ``setup_code._PER_CLIENT_FAILS`` wrong codes per 15 minutes, then 429 with
+    Retry-After (an IPv6 client by its /48, ``_setup_client_key``); a wrong
+    code is counted and answered 403 after ``setup_code.WRONG_CODE_DELAY_SEC``
+    — waited outside the lock, so wrong codes never hold up anyone else's
+    request; the code is never replaced; invalid account fields (400) are judged before the code
+    and count nothing; a users.json that can't be read or written is 503.
+    Accounts may exist already (none an enabled admin): the setup is then
+    logged as a recovery.  The checks and the creation run under
+    one lock, and the account is created by ``create_first_admin``, which
+    checks again under the users.json flock — so with two right requests at
+    once, or ``soniqboom-setadm`` creating an admin meanwhile, exactly one
+    admin is made by this path.  On success the code is spent, the new admin
+    is signed in (session cookie) and listening data without an owner goes
+    to them, as after the CLI's first admin."""
+    from soniqboom.core import setup_code
+    store = get_user_store()
+    client = _setup_client_key(request)
+    try:
+        async with _setup_lock():
+            user, accounts_before = await _first_admin_setup_locked(body, store, client)
+    except _WrongSetupCode:
+        # (the slow-down, outside the lock: this caller waits, nobody else)
+        await asyncio.sleep(setup_code.WRONG_CODE_DELAY_SEC)
+        raise HTTPException(403, "Wrong setup code. Copy it from the server log "
+                                 "(the line with \"First-run setup code\").")
+    token, expiry = _issue_session(store, user.id, user.password_hash)
+    _set_session_cookie(response, request, token)
+    claim_unowned_user_data()
+    if accounts_before:
+        log.warning("Administrator '%s' created in the browser with the setup code while "
+                    "no administrator was enabled — a recovery setup; %d account(s) "
+                    "existed (client %s)", user.username, accounts_before, client)
+    else:
+        log.warning("First administrator '%s' created in the browser with the setup code "
+                    "(client %s)", user.username, client)
+    return {"user": _pub(user), "expires_at": expiry}
+
+
+async def _first_admin_setup_locked(body: SetupBody, store, client: str):
+    """``first_admin_setup``'s checks and the account's creation, under the
+    setup lock.  Returns (the new admin, the number of accounts before it)."""
+    from soniqboom.core import setup_code
+    from soniqboom.core.users import FirstAdminExists, validate_display_name
+    if getattr(store, "recovery_required", False):
+        setup_code.discard("the user accounts file could not be read")
+        raise HTTPException(403, "The user accounts file could not be read — restore "
+                                 "users.json or create an admin on the server.")
+    if store.has_any_admin():
+        setup_code.discard("an administrator exists")
+        raise HTTPException(409, _SETUP_CLOSED)
+    if not setup_code.active():
+        if setup_code.expired():
+            raise HTTPException(409, "The setup code has expired — restart SoniqBoom "
+                                     "for a new one, or create the first "
+                                     "administrator on the server.")
+        raise HTTPException(409, "Setup in the browser isn't available — create the "
+                                 "first administrator on the server.")
+    wait = setup_code.retry_after(client)
+    if wait:
+        mins = max(1, int(wait // 60) + 1)
+        raise HTTPException(429, f"Too many wrong setup codes — try again in about "
+                                 f"{mins} minute" + ("s" if mins != 1 else "") + ".",
+                            headers={"Retry-After": str(int(wait) + 1)})
+    try:
+        validate_username(body.username)
+        validate_password(body.password)
+        validate_display_name(body.display_name)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    if not setup_code.matches(body.code):
+        setup_code.note_failure(client)
+        raise _WrongSetupCode()
+    accounts_before = store.count()
+    try:
+        # (scrypt + a durable users.json write: off the event loop)
+        user = await asyncio.to_thread(store.create_first_admin, body.username,
+                                       body.password, body.display_name)
+    except FirstAdminExists:
+        setup_code.discard("an administrator exists")
+        raise HTTPException(409, _SETUP_CLOSED)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    except OSError as e:
+        # (UsersFileUnreadable: users.json changed on disk and can't be read
+        # now — nothing was written; or the write itself failed)
+        log.error("First administrator not created: the user accounts file "
+                  "couldn't be saved (%s)", e)
+        raise HTTPException(503, "The user accounts file (users.json) couldn't be "
+                                 "read or saved — nothing was created. Check the "
+                                 "server log, then try again.")
+    setup_code.consume()
+    return user, accounts_before
+
+
 @router.get("/auth/me")
 async def me(user: User | None = Depends(current_user)):
     """Returns the current user, plus server-level scrobble readiness so
-    the My Account UI can honestly report whether tokens will actually
+    Settings › Account can honestly report whether tokens will actually
     fire (a session-key set with no server API key silently no-ops)."""
     if user is None:
         raise HTTPException(401, "Not signed in.")

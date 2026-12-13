@@ -6550,11 +6550,11 @@ async def _render_midirender(path: Path, synth: str, *, live_key: "str | None" =
         state = await _pb(mt32_rom_state)
         if state["state"] == "not_set":
             raise HTTPException(501, "MT-32 ROMs not set — an administrator chooses the folder "
-                                     "holding the MT-32 control and PCM ROMs in Settings → "
-                                     "Renderers → MIDI synths.")
+                                     "holding the MT-32 control and PCM ROMs in Settings › "
+                                     "Renderers › MIDI synths.")
         if state["state"] != "ok":
             raise HTTPException(503, f"MT-32 ROMs not usable: {state.get('error', '')} Check "
-                                     "the MT-32 ROM folder in Settings → Renderers → MIDI "
+                                     "the MT-32 ROM folder in Settings › Renderers › MIDI "
                                      "synths.")
     tmp_wav = tempfile.NamedTemporaryFile(dir=_rtmp(), suffix=".wav", delete=False)
     tmp_wav.close()
@@ -6602,8 +6602,8 @@ async def _render_midi(path: Path, *, live_key: str | None = None,
             # the admin's — Renderers → Soundfonts says where it was)
             raise HTTPException(503, f"The chosen SoundFont “{Path(gone).name}” can't be "
                                      "found — reconnect its drive, or choose another one "
-                                     "under gear → Renderers → Soundfonts.")
-        raise HTTPException(501, "No soundfont available — upload one in Admin settings")
+                                     "under Settings › Renderers › Soundfonts.")
+        raise HTTPException(501, "No soundfont available — upload one in Settings › Renderers › Soundfonts")
 
     smf = None
     if Path(path).suffix.lower() == ".rmi":
@@ -6656,7 +6656,7 @@ _DSM_EARLY_DETAIL = ("This Digital Sound Interface Kit module is an early DSM va
                      "that only milkyrender plays, and milkyrender isn't installed. With "
                      "Docker, pull the current SoniqBoom image (it includes milkyrender); "
                      "on a native install, re-run install.sh (it builds milkyrender) or "
-                     "set its path under gear → Renderers → Renderer binaries.")
+                     "set its path under Settings › Renderers › Advanced: engine paths.")
 
 
 def _dsik_v1_milky(path: Path) -> bool:
@@ -15764,9 +15764,8 @@ async def _require_stream_auth(
         from soniqboom.core.users import get_user_store
         store = get_user_store()
     except Exception:
-        return  # store not initialised — let through
-    if not store.has_any():
-        return  # fresh install, no users, no auth
+        # (store not initialised: very early boot — nothing is open)
+        raise HTTPException(503, "SoniqBoom is starting — try again in a moment.")
     if sb_session:
         user = store.lookup_session(sb_session)
         if user and user.enabled:
@@ -16340,7 +16339,7 @@ def _refuse_cache_flood(path_str: str, track) -> None:
     if need > _remote_cache_half():
         raise HTTPException(
             413, f"Too large to download ({need // (1024 * 1024)} MB): more than half of the "
-                 "remote cache (System → Settings → Remote cache). It plays only as it is, "
+                 "remote cache (Settings › Storage & backup › Remote cache). It plays only as it is, "
                  "straight from the archive.")
 
 

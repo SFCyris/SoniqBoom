@@ -82,6 +82,34 @@ test('missing and null are the same; a field only the page set is not compared',
   assert.equal(_sameRow(fresh, shown), true);
 });
 
+// A row read without a field (a re-tag cleared it, the record lost the key)
+// still differs from a shown row that holds a value for it; an empty value on
+// the shown row is the same as none.
+test('a field cleared on the server and missing from the fresh row is a change', () => {
+  const fresh = { id: 'a', title: 'T' };
+  assert.equal(_sameRow(fresh, { id: 'a', title: 'T', year: 1990 }), false);
+  assert.equal(_sameRow(fresh, { id: 'a', title: 'T', genre: ['Chip'] }), false);
+  assert.equal(_sameRow(fresh, { id: 'a', title: 'T', year: null }), true);
+  assert.equal(_sameRow(fresh, { id: 'a', title: 'T', album: '' }), true);
+  assert.equal(_sameRow(fresh, { id: 'a', title: 'T', genre: [] }), true);
+  // keys the page sets itself on its rows are not the server's
+  assert.equal(_sameRow(fresh, { id: 'a', title: 'T', __tid: 'x', _flash: 1 }), true);
+  // (``channels`` is the server's too: a stored count it no longer has is a change)
+  assert.equal(_sameRow(fresh, { id: 'a', title: 'T', channels: 6 }), false);
+  // what Track Info / the player read onto the row a list row never carries
+  assert.equal(_sameRow(fresh, { id: 'a', title: 'T', stil: 'note', instruments: ['bass'], subsong: 2 }), true);
+});
+
+test('the page-only keys include every field a fields=list row drops (core/search_sets.py LIST_DROP)', () => {
+  const py = readFileSync(resolve(HERE, '../../soniqboom/core/search_sets.py'), 'utf8');
+  const m = py.match(/LIST_DROP = frozenset\(\(([\s\S]*?)\)\)/);
+  assert.ok(m, 'LIST_DROP not found');
+  const drop = [...m[1].matchAll(/"(\w+)"/g)].map((x) => x[1]);
+  assert.ok(drop.length >= 10);
+  const keys = region('folder-refresh').match(/const _PAGE_KEYS = new Set\(\[([\s\S]*?)\]\)/)[1];
+  for (const k of drop) assert.ok(keys.includes(`'${k}'`), `_PAGE_KEYS lacks ${k}`);
+});
+
 test('another track or another offline mark is never the same row', () => {
   assert.equal(_sameRow(row('a'), row('b')), false);
   assert.equal(_sameRow(row('a', { offline: 'drive' }), row('a')), false);

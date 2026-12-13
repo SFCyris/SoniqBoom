@@ -2,20 +2,24 @@
 <!-- SPDX-FileCopyrightText: 2026 S.F. Cyris -->
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 <!-- A share link's page (/s/<token>) and its embed (/s/<token>/embed): a small
-     Retro player for the shared tracks (js/share/share_page.js).  Rendered by
-     api/shares.py, which fills the __SB_…__ marks (escaped).  No sign-in, no
-     service worker, none of the app's other modules. -->
-<html lang="en" data-ui-style-fixed="retro" data-ui-style="retro" class="__SB_MODE__">
+     player for the shared tracks (js/share/share_page.js) in the link's look —
+     Retro hi-fi (css/np-medium.css + css/share.css) or Modern
+     (css/share-modern.css).  Rendered by api/shares.py, which fills the
+     __SB_…__ marks (escaped) and puts the app's import map in (every module by
+     its hashed URL; its hash is in the page's script-src).  No sign-in, none
+     of the app's other modules; the app's service worker leaves the page and
+     its requests to the network (sw.js _fromSharePage). -->
+<html lang="en" data-ui-style-fixed="__SB_LOOK__" data-ui-style="__SB_LOOK__" class="__SB_MODE__ sb-share-__SB_LOOK__">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="robots" content="noindex, nofollow">
-  <meta name="color-scheme" content="dark">
+  <meta name="color-scheme" content="__SB_SCHEME__">
   <title>__SB_TITLE__</title>
   __SB_META__
   <link rel="icon" href="/assets/icons/icon-192.png">
-  <link rel="stylesheet" href="__SB_CSS_MEDIUM__">
-  <link rel="stylesheet" href="__SB_CSS_SHARE__">
+  __SB_STYLES__
+  __SB_IMPORTMAP__
   <script type="module" src="__SB_JS__"></script>
 </head>
 <body>

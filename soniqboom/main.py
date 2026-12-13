@@ -501,6 +501,7 @@ _PUBLIC_API_PATHS = frozenset({
     "/api/auth/reload",
     "/api/auth/login",
     "/api/auth/register",
+    "/api/auth/setup",           # first admin with the setup code (api/users.py)
     "/api/auth/me",
     "/api/auth/logout",          # idempotent on a missing session
     "/api/auth/oidc/start",      # OIDC sign-in: state bound to the browser
@@ -531,7 +532,7 @@ def _session_cookie(scope: Scope) -> "str | None":
     return value
 
 
-def _api_auth_refused(scope: Scope, path: str) -> bool:
+def _api_auth_refused(scope: Scope, path: str) -> "bool | str":
     """Gate every ``/api/*`` endpoint on a valid session, with a small
     public allowlist (login / register / ping / health / SPA shell).
 
@@ -542,9 +543,10 @@ def _api_auth_refused(scope: Scope, path: str) -> bool:
     enumerate the entire library, listening history, and download cover
     art without logging in).
 
-    On a fresh install with no users yet, the allowlist is wider so the
-    bootstrap UI can finish setting up the first admin.  Once any user
-    exists, only the explicit public paths slip through.
+    Also before an administrator exists (a fresh install, or accounts with
+    no enabled admin among them) only the public paths are open: the first
+    administrator is made with the setup code (``POST /api/auth/setup``) or
+    ``soniqboom-setadm`` on the server, never through an open API.
     """
     # Anything outside /api passes through unconditionally — static SPA
     # assets, websockets (they have their own gate), and /rest/* (Subsonic
@@ -566,13 +568,9 @@ def _api_auth_refused(scope: Scope, path: str) -> bool:
     try:
         store = _core_users.get_user_store()
     except Exception:
-        # User store not initialised yet (very early boot).  Let through
-        # so health/status work.
-        return False
-    # Pre-bootstrap: no users → allowlist is effectively everything so the
-    # operator can finish the first-time setup without auth.
-    if not store.has_any():
-        return False
+        # User store not initialised yet (very early boot): nothing but the
+        # public paths above — answered 503 (``_STARTING``), not 401.
+        return _STARTING
     cookie = _session_cookie(scope)
     user = store.lookup_session(cookie) if cookie else None
     if user is None:
@@ -581,7 +579,21 @@ def _api_auth_refused(scope: Scope, path: str) -> bool:
     return False
 
 
-def _add_cache_headers(message: dict, path: str) -> dict:
+_STARTING = "starting"         # (``_api_auth_refused``: the user store isn't loaded yet)
+
+
+def _api_refusal_text() -> str:
+    """The 401's text: "not set up yet" while no enabled admin exists."""
+    try:
+        if not _core_users.get_user_store().has_any_admin():
+            from soniqboom.core.setup_code import NOT_SET_UP
+            return NOT_SET_UP
+    except Exception:                                   # noqa: BLE001
+        pass
+    return "Sign in to access this endpoint."
+
+
+def _add_cache_headers(message: dict, path: str, query: bytes = b"") -> dict:
     """Attach sensible Cache-Control to each response class.
 
     Rules, in precedence order:
@@ -594,13 +606,18 @@ def _add_cache_headers(message: dict, path: str) -> dict:
         buffered, no shared cache may) so byte-range audio buffering stays
         healthy.
       * Other ``/api/*``: ``no-store`` so admin/library state stays fresh.
-      * The frontend's own files (``/assets/*``, ``/manual/*``) and HTML
+      * A frontend JS or CSS file asked for by its content-hashed URL
+        (``/assets/js|css/…?v=<hash>``, the URLs the served shells name —
+        ``core.shell_html``) when ``v`` is the file's hash NOW:
+        ``public, max-age=31536000, immutable`` — those bytes never change
+        under that URL, so a reload asks for nothing.  A ``v`` that is not
+        the current hash (a hand-set ``?v=N``, an older hash) or no ``v``
+        falls to the next rule.
+      * The frontend's other files (``/assets/*``, ``/manual/*``) and HTML
         shells (``/``, ``/m``, ``/multiroom``): ``no-cache`` — the browser
         may keep a copy but asks again on every use, and an unchanged file
-        comes back as a 304 against its ETag / Last-Modified.  Not
-        ``immutable``: the JS URLs in the shells carry content hashes
-        (``core.shell_html``), but the CSS ``?v=`` tags are set by hand,
-        so an edit without a bump must still reach the next load.
+        comes back as a 304 against its ETag / Last-Modified.  The shells
+        must be: they name the hashed URLs.
       * Everything else (``/rest``, ``/dlna``, ``/cast``, …): ``no-store``.
     """
     raw = message.get("headers") or ()
@@ -623,11 +640,35 @@ def _add_cache_headers(message: dict, path: str) -> dict:
         headers["Cache-Control"] = _API_NO_STORE
         headers["Pragma"] = "no-cache"
         headers["Expires"] = "0"
+    elif _hashed_asset(message, path, query):
+        headers["Cache-Control"] = _IMMUTABLE
     elif _revalidated_static(path):
         headers["Cache-Control"] = "no-cache"
     else:
         headers["Cache-Control"] = "no-store"
     return {**message, "headers": headers.raw}
+
+
+_IMMUTABLE = "public, max-age=31536000, immutable"
+_HASHED_PREFIXES = ("/assets/js/", "/assets/css/")
+
+
+def _hashed_asset(message: dict, path: str, query: bytes) -> bool:
+    """A 200 / 304 for a frontend JS or CSS file whose ``?v=`` is the file's
+    current content hash (``shell_html.asset_hash``)."""
+    if not path.startswith(_HASHED_PREFIXES) or message.get("status") not in (200, 304):
+        return False
+    if not query or b"v=" not in query:
+        return False
+    from urllib.parse import parse_qs
+    from soniqboom.core import shell_html
+    try:
+        vs = parse_qs(query.decode("latin-1")).get("v") or []
+    except Exception:                                       # noqa: BLE001
+        return False
+    if len(vs) != 1 or not vs[0]:
+        return False
+    return vs[0] == shell_html.asset_hash(FRONTEND_DIR, path[len("/assets/"):])
 
 
 # Frontend files and HTML shells (``_add_cache_headers``): revalidated, not
@@ -774,7 +815,7 @@ class _RequestGateMiddleware:
         async def _send(message) -> None:
             nonlocal ended
             if message["type"] == "http.response.start":
-                message = _add_cache_headers(message, path)
+                message = _add_cache_headers(message, path, scope.get("query_string") or b"")
                 message = _add_security_headers(message, path)
                 if proxy_sso:
                     message = _proxy_session_cookie(message, scope, proxy_sso)
@@ -800,9 +841,14 @@ class _RequestGateMiddleware:
             elif _body_too_large(scope, limit):
                 await JSONResponse({"detail": "Request body too large."},
                                    status_code=413)(scope, receive, _send)
-            elif _api_auth_refused(scope, path):
-                await JSONResponse({"detail": "Sign in to access this endpoint."},
-                                   status_code=401)(scope, receive, _send)
+            elif (refused := _api_auth_refused(scope, path)):
+                if refused is _STARTING:
+                    await JSONResponse({"detail": "SoniqBoom is starting — try again in a "
+                                                  "moment."}, status_code=503,
+                                       headers={"Retry-After": "5"})(scope, receive, _send)
+                else:
+                    await JSONResponse({"detail": _api_refusal_text()},
+                                       status_code=401)(scope, receive, _send)
             else:
                 # The account's library access (core/access.py) for everything
                 # this request reads — None (the fast path) unless restricted.
@@ -974,7 +1020,10 @@ app.include_router(_stations_api.router, prefix="/api")
 # the SPA's index.html (HTML to a JSON client is a hard-to-diagnose
 # misconfiguration).
 from soniqboom.config import is_service_enabled as _svc_on
+from soniqboom.config import record_running_services as _record_running_services
 
+# (the switches this run starts with: GET /admin/services ``running``)
+_record_running_services()
 # (read once: the routes are mounted at start — ui-config tells the pages
 # whether this run serves multi-room, for their entry points to it)
 _MULTIROOM_ON = bool(_svc_on("multiroom"))
@@ -984,9 +1033,12 @@ else:
     @app.get("/api/multiroom/{rest:path}", include_in_schema=False)
     @app.post("/api/multiroom/{rest:path}", include_in_schema=False)
     async def _multiroom_disabled(rest: str = ""):
-        raise HTTPException(404, "Multiroom service is disabled — enable it in Settings → Services.")
+        raise HTTPException(404, "Multiroom service is disabled — enable it in Settings › Services.")
 
-if _svc_on("cast"):
+# (read once, like multi-room: ui-config's ``cast`` tells the pages whether
+# this run serves the Cast API — cast_picker.js asks for sessions only then)
+_CAST_ON = bool(_svc_on("cast"))
+if _CAST_ON:
     app.include_router(cast.router, prefix="/api")
     # Anonymous byte-server for Cast / DLNA / AirPlay renderers.  Lives
     # OUTSIDE /api/ so the cookie-auth middleware doesn't block dumb
@@ -998,7 +1050,7 @@ else:
     @app.get("/api/cast/{rest:path}", include_in_schema=False)
     @app.post("/api/cast/{rest:path}", include_in_schema=False)
     async def _cast_disabled(rest: str = ""):
-        raise HTTPException(404, "Cast service is disabled — enable it in Settings → Services.")
+        raise HTTPException(404, "Cast service is disabled — enable it in Settings › Services.")
     @app.api_route("/cast/{rest:path}", methods=["GET", "HEAD"], include_in_schema=False)
     async def _cast_stream_disabled(rest: str = ""):
         # Mirrors the disabled-service handler so a stale signed URL
@@ -1015,7 +1067,7 @@ if _svc_on("dlna_server"):
 else:
     @app.api_route("/dlna/{rest:path}", methods=["GET", "POST", "SUBSCRIBE", "UNSUBSCRIBE"], include_in_schema=False)
     async def _dlna_disabled(rest: str = ""):
-        raise HTTPException(404, "DLNA Media Server is disabled — enable it in Settings → Services.")
+        raise HTTPException(404, "DLNA Media Server is disabled — enable it in Settings › Services.")
 
 # Public share links (Settings → Services → Public share links): always
 # mounted — the switch is read at every request (off: every route 404s), so
@@ -1031,7 +1083,10 @@ from soniqboom.api import channels as _channels_api  # noqa: E402
 app.include_router(_channels_api.router, prefix="/api")
 app.include_router(_channels_api.public)
 
-if _svc_on("subsonic"):
+# (read once, like multi-room: ui-config's ``subsonic`` tells Settings ›
+# Account whether this run serves the Subsonic API at /rest)
+_SUBSONIC_ON = bool(_svc_on("subsonic"))
+if _SUBSONIC_ON:
     # Subsonic mounts under /rest/* (not /api), matching the Subsonic spec
     # so DSub / Symfonium / Substreamer can talk to SoniqBoom unmodified.
     app.include_router(subsonic.router)
@@ -1110,16 +1165,15 @@ async def _ampache_probe_reject():
 
 
 def _signed_in_or_fresh(request: Request) -> bool:
-    """The caller is signed in — or no account exists yet (a fresh install:
-    everything is open).  ``request`` None: an in-process call."""
+    """The caller is signed in.  (A fresh install is no longer open: before
+    the first administrator exists nobody is signed in.)  ``request`` None:
+    an in-process call."""
     if request is None:
         return True
     try:
         store = _core_users.get_user_store()
     except Exception:                                   # noqa: BLE001
         return False
-    if not store.has_any():
-        return True
     cookie = request.cookies.get("sb_session")
     return bool(cookie) and store.lookup_session(cookie) is not None
 
@@ -1135,12 +1189,16 @@ async def health(request: Request):
     # the run.sh / restart.sh banner can render "Services:" without
     # needing to parse the Python log.  Public — no PII, just on/off.
     # ``version`` / ``db_version`` (the library database's format,
-    # ``persistence.DB_VERSION`` — Settings → System → About): for a
+    # ``persistence.DB_VERSION`` — Settings › About): for a
     # signed-in caller and for the server's own host (run.sh, the menu-bar
-    # app); null for anyone else.
+    # app); null for anyone else.  ``started`` (same rule): when this run's
+    # start began (``startup_status`` ``started_at``, epoch seconds) — a
+    # restart's page (restart.js) tells the new run from the old one still
+    # answering while it stops.
     from soniqboom.config import (
         SERVICE_NAMES, SERVICE_LABELS, is_service_enabled,
     )
+    from soniqboom.core import startup_status as _ss
     # Folder watcher: counts only (no paths — this endpoint is public).
     try:
         from soniqboom.core import watcher as _watcher
@@ -1153,6 +1211,7 @@ async def health(request: Request):
         "status":  "ok",
         "version": __version__ if show_version else None,
         "db_version": _persistence_db_version() if show_version else None,
+        "started": _ss.get_status().get("started_at") if show_version else None,
         "watcher": watch,
         "services": [
             {
@@ -1341,10 +1400,15 @@ async def ui_config(request: Request = None):
         # Settings → Services → Multi-room, as this run serves it (/multiroom):
         # the header ⋯ menu, the Services row and the phone Settings link to it.
         "multiroom": _MULTIROOM_ON,
+        # Settings → Services → Cast (Beta), as this run serves it (/api/cast).
+        "cast": _CAST_ON,
         # Settings → Services → Public share links (read now: it applies at once).
         "sharing": _svc_on("sharing"),
         # Settings → Services → Channels (read now: it applies at once).
         "channels": _svc_on("channels"),
+        # Settings → Services → OpenSubsonic REST API, as this run serves it
+        # (/rest): Settings › Account says so when apps can't connect.
+        "subsonic": _SUBSONIC_ON,
     }
 
 
@@ -1867,8 +1931,9 @@ async def _watch_for_restored_accounts() -> None:
                 await asyncio.to_thread(store.check_restored)
                 if store.count():
                     # (the first account — the plays made without one go to it)
-                    from soniqboom.api.users import claim_unowned_user_data
+                    from soniqboom.api.users import _browser_setup_open, claim_unowned_user_data
                     claim_unowned_user_data()
+                    _browser_setup_open(store)      # (an admin among them: the setup code goes)
         except asyncio.CancelledError:
             raise
         except Exception:                                   # noqa: BLE001
@@ -1922,6 +1987,9 @@ async def startup():
 
     from soniqboom.core import forksafe as _fs_start
     _fs_start.open_spawns()
+    # (an earlier run's stop in this process ended the shares' index re-warm)
+    from soniqboom.api import fstree as _fstree_start
+    _fstree_start.reopen_rewarms()
     # Offline mode (SONIQBOOM_OFFLINE / conf ``offline``): no request to an
     # internet host — the clients check ``netpolicy``; this is the safety net.
     from soniqboom.core import netpolicy as _netpolicy
@@ -2179,7 +2247,13 @@ async def startup():
     # users.json never opens the server, see ``UserStore._load``).
     _ss_phase("loading_users", "Loading user accounts")
     from soniqboom.core.users import init_user_store
-    init_user_store(data_dir)
+    _users = init_user_store(data_dir)
+    # No admin yet (a first run, or every admin gone): the one-time setup code
+    # for "Create the first administrator" in the browser, written to the log
+    # (core/setup_code).  Not in recovery: users.json is restored or an admin
+    # made on the server there.
+    from soniqboom.core import setup_code
+    setup_code.at_start(_users)
     # Plays made while no account existed (or the data of a database converted
     # before the first account) go to the legacy owner once there is one.
     from soniqboom.api.users import claim_unowned_user_data
@@ -2366,7 +2440,7 @@ async def startup():
                     log.warning(
                         "ffmpeg: bundled binary at %s EXISTS but failed to execute — "
                         "falling back to system ffmpeg (%s, missing %s).  Re-download the "
-                        "bundled ffmpeg from Admin → Renderers, or run "
+                        "bundled ffmpeg from Settings › Renderers, or run "
                         "`soniqboom fetch-ffmpeg --force`.",
                         bundled, system, missing_sys,
                     )
@@ -2728,6 +2802,28 @@ async def startup():
     if _svc_on("subsonic"):
         asyncio.get_running_loop().call_later(_SUBSONIC_PREWARM_DELAY_SEC,
                                               _prewarm_subsonic_catalogue)
+
+    # Network shares, once the search indexes are built: their folder indexes
+    # (``fstree.warm_remote_roots`` — the first open of a share's folders is
+    # then warm), then the covers their scans stored no copy of
+    # (``core/cover_fill``).  Neither reads a share to start with.
+    async def _after_ready_shares() -> None:
+        sx = getattr(get_store(), "_sx_task", None)
+        if sx is not None:
+            await asyncio.wait({sx})            # (its outcome is its own concern)
+        await asyncio.sleep(8.0)
+        try:
+            from soniqboom.api import fstree as _fstree
+            await asyncio.to_thread(_fstree.warm_remote_roots)
+        except Exception:                       # noqa: BLE001 — best effort
+            log.warning("Share folder warm-up after start failed", exc_info=True)
+        try:
+            from soniqboom.core import cover_fill
+            cover_fill.start()
+        except Exception:                       # noqa: BLE001 — best effort
+            log.warning("Share cover fill could not start", exc_info=True)
+    app.state.shares_after_ready = asyncio.get_running_loop().create_task(
+        _after_ready_shares(), name="shares-after-ready")
 
     # Consolidated startup-health line — one greppable record carrying the bind
     # address and the up/down state of every optional service, so an operator
@@ -3392,7 +3488,12 @@ def _background_writer_tasks() -> list:
 async def quiesce_for_exec() -> None:
     """The source install's restart (``admin._graceful_pre_exec_flush``, on
     this loop), before the journal is sealed: what the stop's first steps
-    stop — the playback work (renderers, temp files: ``core.playback_stop``),
+    stop — the conversion-cache packer (its ffmpeg killed, its temp file
+    removed), the shares' post-start work (the pending warm-up, the index
+    re-warm timers, the cover rounds — the cover reads still running in
+    worker threads are waited for, 2 s at most: one that ends after the stop
+    stores nothing, so ``os.execv`` cuts no cover write), the
+    playback work (renderers, temp files: ``core.playback_stop``),
     the share health monitor, the folder watcher and its supervisor,
     the remote freshness loops, the availability watch (it re-probes local
     roots and records their status), the index-integrity sweep, a pending
@@ -3409,6 +3510,22 @@ async def quiesce_for_exec() -> None:
         except Exception:                                   # noqa: BLE001 (incl. timeout)
             log.warning("Pre-restart stop of the %s failed or timed out — continuing",
                         name, exc_info=True)
+
+    # As the stop's first steps: the packer (before the playback stop closes
+    # spawns — a pack starting its ffmpeg then failed with a traceback), then
+    # the shares' post-start work.
+    from soniqboom.core.conversion_cache import stop_packer_and_wait
+    await _bounded("conversion cache packer", stop_packer_and_wait(1.0), 1.5)
+    try:
+        t = getattr(app.state, "shares_after_ready", None)
+        if t is not None:
+            t.cancel()
+        from soniqboom.api import fstree as _fs_q
+        _fs_q.cancel_rewarms()
+    except Exception:                                       # noqa: BLE001
+        log.debug("pre-restart stop of the share warm-up failed", exc_info=True)
+    from soniqboom.core import cover_fill
+    await _bounded("share cover rounds", cover_fill.stop_and_wait(2.0), 2.5)
 
     # Renders, transcodes, pumps and prewarms first: ``os.execv`` keeps the
     # pid, so a renderer left running would stay this process's child — never
@@ -3480,6 +3597,17 @@ async def shutdown():
         stop_packer()
     except Exception:
         log.debug("Conversion cache packer stop failed", exc_info=True)
+    try:
+        # The shares' post-start work: cover rounds, index re-warm timers.
+        t = getattr(app.state, "shares_after_ready", None)
+        if t is not None:
+            t.cancel()
+        from soniqboom.core import cover_fill
+        from soniqboom.api import fstree as _fs
+        cover_fill.stop()
+        _fs.cancel_rewarms()
+    except Exception:
+        log.debug("Share background work stop failed", exc_info=True)
 
     # Per-step health, collected for the single consolidated "stopped" line at
     # the end so an operator (or a log-scraping monitor) can see at a glance

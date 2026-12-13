@@ -277,7 +277,7 @@ def test_cli_first_run_mentions_what_is_already_there(tmp_path):
     assert ("HVSC is already in your library as the root folder /music/C64Music "
             "— left as is.") in out
     assert "scene.org is already on — left as is." in out
-    assert "To add it anyway: Settings → Collections" in out
+    assert "To add it anyway: Settings › Online collections" in out
     assert setup["pending"] == K(collections=["modland"], scene_info=[])
     assert "Online collections: modland" in out
 

@@ -34,7 +34,7 @@ test('the style switch: one button in the top bar, wired to the shared style, Se
   assert.ok(actions.indexOf('id="btn-ui-style"') < actions.indexOf('id="btn-admin"'), 'next to the gear');
   assert.match(A, /btn\?\.addEventListener\('click', \(\) => setUiStyle\(getUiStyle\(\) === 'retro' \? 'modern' : 'retro'\)\)/);
   assert.match(A, /onUiStyleChange\(paint\)/);
-  assert.match(AD, /onUiStyleChange\(\(style\) => \{\s*for \(const id of \['setting-ui-style', 'dp-ui-style'\]\)/);
+  assert.match(AD, /onUiStyleChange\(\(style\) => \{\s*const el = document\.getElementById\('setting-ui-style'\);/);
   assert.doesNotMatch(M, /btn-ui-style/, 'the phone page is Retro only');
 });
 

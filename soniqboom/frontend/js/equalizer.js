@@ -31,7 +31,7 @@
  * style name to its renderer module (it registers itself with the engine),
  * loaded when the look is first shown.  The look is the app-wide UI style
  * (js/ui_style.js — shared with Stations and Playlists, kept in
- * 'sb_ui_style'; Settings and Preferences set it too): the Style switch
+ * 'sb_ui_style'; Settings › Appearance sets it too): the Style switch
  * (#eq-style, a radiogroup in the header)
  * calls setUiStyle, and the panel follows every change (onUiStyleChange),
  * whichever panel made it.  Modern: knobs on the graph.

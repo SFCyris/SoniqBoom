@@ -1769,7 +1769,16 @@ async def _packer_loop() -> None:
             await asyncio.sleep(0.2)
         except asyncio.CancelledError:
             raise
-        except Exception:                               # noqa: BLE001
+        except Exception as exc:                        # noqa: BLE001
+            from soniqboom.core import forksafe
+            if isinstance(exc, forksafe.SpawnsClosed):
+                # The server stops (its stop ends this task): not the entry's
+                # fault — it is packed another time.
+                log.debug("Conversion cache packer: %s", exc)
+                if key is not None:
+                    _queue_pack(key, 10.0)
+                await asyncio.sleep(5.0)
+                continue
             log.exception("Conversion cache packer (%s)", key)
             if key is not None:
                 _mark_unpackable(key)
@@ -1798,6 +1807,23 @@ def stop_packer() -> None:
     t, _packer_task = _packer_task, None
     if t is not None and not t.done():
         t.cancel()
+
+
+async def stop_packer_and_wait(timeout: float) -> bool:
+    """``stop_packer``, then wait (up to ``timeout`` s) for the packer task to
+    end — its ffmpeg killed, its temp file removed (the source install's
+    restart, before ``os.execv``; on the packer's loop).  True when it ended."""
+    t = _packer_task
+    stop_packer()
+    if t is None or t.done():
+        return True
+    try:
+        if t.get_loop() is not asyncio.get_running_loop():
+            return False
+    except RuntimeError:
+        return False
+    done, _ = await asyncio.wait({t}, timeout=timeout)
+    return bool(done)
 
 
 # ── Core cache operations ───────────────────────────────────────────────────

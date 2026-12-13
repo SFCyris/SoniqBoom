@@ -837,6 +837,42 @@ function _computeArtPlaceholderEmoji(track) {
 }
 
 
+// ── Scroll within one box ───────────────────────────────────────────────────
+/**
+ * Bring ``el`` into view by scrolling its nearest scrolling ancestor only
+ * (``overflow-y`` auto / scroll, with something to scroll).  Unlike
+ * ``el.scrollIntoView()``, no other ancestor moves: a dialog whose body
+ * scrolls keeps its header in place (``scrollIntoView`` also scrolled the
+ * clipped dialog box itself, taking the header and its close button out of
+ * view).  ``block``: 'start' | 'center' | 'nearest' (the default: only as far
+ * as needed).  ``smooth``: animated, unless reduced motion is asked for.
+ * Returns the box scrolled, or null (none, or already in view).
+ */
+export function scrollIntoScroller(el, { block = 'nearest', smooth = false } = {}) {
+  if (!el || !el.isConnected) return null;
+  let box = el.parentElement;
+  while (box && box !== document.body && box !== document.documentElement) {
+    const oy = getComputedStyle(box).overflowY;
+    if ((oy === 'auto' || oy === 'scroll') && box.scrollHeight > box.clientHeight) break;
+    box = box.parentElement;
+  }
+  if (!box || box === document.body || box === document.documentElement) return null;
+  const b = box.getBoundingClientRect();
+  const r = el.getBoundingClientRect();
+  const viewTop = b.top + box.clientTop;                 // the box's content edge on screen
+  const at = r.top - viewTop + box.scrollTop;            // el's offset in the box's content
+  let to;
+  if (block === 'start') to = at;
+  else if (block === 'center') to = at - (box.clientHeight - r.height) / 2;
+  else if (r.top < viewTop) to = at;
+  else if (r.bottom > viewTop + box.clientHeight) to = at + r.height - box.clientHeight;
+  else return null;
+  const reduce = typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches;
+  box.scrollTo({ top: Math.max(0, Math.round(to)), behavior: smooth && !reduce ? 'smooth' : 'auto' });
+  return box;
+}
+
+
 // ── Focus trap ──────────────────────────────────────────────────────────────
 /**
  * Trap focus inside ``rootEl`` — used by modal overlays (auth, trackinfo,
@@ -868,6 +904,7 @@ export function trapFocus(rootEl, extra = null) {
     'a[href], button:not([disabled]), '
     + 'input:not([disabled]):not([type="hidden"]), '
     + 'select:not([disabled]), textarea:not([disabled]), '
+    + 'details > summary, '
     + '[tabindex]:not([tabindex="-1"])'
   );
   if (typeof extra === 'function') {
@@ -933,15 +970,26 @@ export function trapFocus(rootEl, extra = null) {
 // ``?size=…&…``) → ``/api/art/{id}/{size}.jpg?…`` — the same response, at a
 // path a reverse proxy's security tool (CrowdSec) counts as a static file
 // rather than as crawling (GitHub #40).  Anything else is returned as is.
-export function staticArtUrl(u) {
+// ``size``: the size when ``u`` names none (``artTier``); default ``sm``.
+export function staticArtUrl(u, size) {
   if (typeof u !== 'string') return u;
   const m = /^((?:https?:\/\/[^/]+)?\/api\/art\/)([^/?#]+)(?:\?([^#]*))?$/.exec(u);
   if (!m) return u;
   const qs = new URLSearchParams(m[3] || '');
-  const size = qs.get('size') || 'sm';
+  size = qs.get('size') || size || 'sm';
   qs.delete('size');
   const rest = qs.toString();
   return `${m[1]}${m[2]}/${size}.jpg${rest ? `?${rest}` : ''}`;
+}
+
+// The cover size for a picture drawn ``cssPx`` CSS pixels square: ``xs`` (64
+// device pixels on its shorter side, about a fifth of ``sm``'s bytes) when the
+// screen draws it with at most that many — a 28 px list row up to a device
+// pixel ratio of 2.28, the 32 px search preview up to 2 — else ``sm`` (200).
+// ``dpr`` changes with the browser zoom and the screen the window is on.
+export const XS_ART_PX = 64;
+export function artTier(cssPx, dpr = (typeof window !== 'undefined' && window.devicePixelRatio) || 1) {
+  return cssPx * dpr <= XS_ART_PX ? 'xs' : 'sm';
 }
 
 // ── Lyrics (LRC) ───────────────────────────────────────────────────────────

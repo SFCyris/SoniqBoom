@@ -215,7 +215,10 @@ def test_the_renderer_is_a_setting():
     html = (ROOT / "soniqboom/frontend/index.html").read_text()
     assert 'id="renderer-soundmonrender"' in html and 'id="setting-path-soundmonrender"' in html
     js = (ROOT / "soniqboom/frontend/js/admin.js").read_text()
-    assert js.count("'soundmonrender'") == 3
+    # (once in the Renderers probe list, once in _RENDERER_PATH_NAMES, which
+    # the engine-path fill, save and unsaved-changes guard all read)
+    assert js.count("'soundmonrender'") == 2
+    assert "const _RENDERER_PATH_NAMES" in js
 
 
 # ── Renders (the uade route) ─────────────────────────────────────────────────

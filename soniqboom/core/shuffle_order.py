@@ -28,6 +28,10 @@ only interleaves it with the event loop (``main.py`` shortens the GIL switch
 interval for that reason).  Big orders are sorted in 256 digest buckets
 (``_bucketed_order``) so no single uninterruptible C call is long.  Concurrent cold requests for the SAME order are
 single-flighted, and sorts for different orders run one at a time (``_sort_lock``).
+A cold request for one of the first pages (``page``) gets its slice once
+every id is hashed (~0.2 s at 530 K ids, half the whole order's time); the
+rest of the order is sorted from the same digests in the background — the
+order is the same either way.
 
 Cache keys deliberately carry NO store version: a seed is drawn per shuffle
 session, so an entry only ever serves the later pages of the session that
@@ -39,9 +43,12 @@ backfill and re-paid the full sort for an unchanged id set.)
 from __future__ import annotations
 
 import hashlib
+import logging
 import threading
 from collections import OrderedDict
 from typing import Callable, Hashable, Iterable
+
+log = logging.getLogger(__name__)
 
 # Bounded by TOTAL ids held, not just entries: a filtered order (one artist's
 # tracker tunes) costs almost nothing, a full-library one ~2 MB of id references,
@@ -140,6 +147,30 @@ def _bucketed_order(ids: list[str] | tuple[str, ...], prefix: bytes) -> list[str
     return out
 
 
+def _digests(ids: list[str] | tuple[str, ...], prefix: bytes) -> list[bytes]:
+    """``SHA1(prefix ‖ id)`` of every id, in ``ids`` order — the sort keys of
+    :func:`seeded_order`."""
+    sha1 = hashlib.sha1
+    return [sha1(prefix + tid.encode("utf-8", "surrogatepass"),
+                 usedforsecurity=False).digest() for tid in ids]
+
+
+def _bucketed_from_digests(ids: list[str] | tuple[str, ...],
+                           digests: list[bytes]) -> list[str]:
+    """:func:`_bucketed_order` from digests already computed (``_digests``)."""
+    buckets: list[list[bytes]] = [[] for _ in range(256)]
+    by_digest: dict[bytes, str] = {}
+    for tid, d in zip(ids, digests):
+        buckets[d[0]].append(d)
+        by_digest[d] = tid
+    out: list[str] = []
+    get = by_digest.__getitem__
+    for b in buckets:
+        b.sort()
+        out.extend(map(get, b))
+    return out
+
+
 def peek(cache_key: Hashable) -> list[str] | None:
     """Return the cached order for ``cache_key`` (refreshing its LRU slot), or
     ``None`` on a miss — lets a caller skip building the id snapshot on a hit."""
@@ -191,6 +222,118 @@ def cached_order(cache_key: Hashable, ids_factory: Callable[[], Iterable[str]],
         with _lock:
             _store(cache_key, order)
         return order
+    finally:
+        with _lock:
+            _inflight.pop(cache_key, None)
+        waiter.set()
+
+
+def page(cache_key: Hashable, ids_factory: Callable[[], Iterable[str]], seed: int,
+         offset: int, limit: int) -> tuple[int, list[str]]:
+    """``(total, order[offset:offset + limit])`` of the :func:`cached_order`
+    order for ``cache_key`` — the same order, served sooner when cold.
+
+    A cold request for one of the first pages (``offset + limit`` ≤
+    ``_PAGE_FAST_MAX``) of a big set (≥ ``_SORT_LOCK_MIN_IDS`` ids) does not
+    wait for the whole order: it hashes every id (the keys the whole order is
+    sorted by), sorts only the digests below a threshold on their first 8
+    bytes — a prefix of the order holding ~4× the ids it needs, widened
+    when it holds too few — and returns its slice.  A background thread sorts
+    the rest from the same digests (``_bucketed_from_digests``) and caches the
+    whole order; the key stays in flight meanwhile, so a second request for
+    it waits for that order (as :func:`cached_order` waits for a sort in
+    progress).  If that thread fails, the key is released uncached and the
+    next request computes it again.  Any other miss computes the whole order
+    here, as :func:`cached_order` does.
+
+    Blocking — call it from a worker thread, not the event loop."""
+    offset = max(0, int(offset))
+    end = offset + max(0, int(limit))
+    for _ in range(_INFLIGHT_ATTEMPTS):
+        with _lock:
+            hit = _cache.get(cache_key)
+            if hit is not None:
+                _cache.move_to_end(cache_key)
+                return len(hit), hit[offset:end]
+            waiter = _inflight.get(cache_key)
+            if waiter is None:
+                waiter = _inflight[cache_key] = threading.Event()
+                break                               # this thread computes
+        waiter.wait(_INFLIGHT_WAIT_S)
+    else:
+        order = seeded_order(ids_factory(), seed)  # (as ``cached_order``: never got a turn)
+        with _lock:
+            _store(cache_key, order)
+        return len(order), order[offset:end]
+    handed_off = False
+    try:
+        ids = ids_factory()
+        ids = ids if isinstance(ids, (list, tuple)) else list(ids)
+        n = len(ids)
+        if n < _SORT_LOCK_MIN_IDS or end > _PAGE_FAST_MAX:
+            order = seeded_order(ids, seed)
+            with _lock:
+                _store(cache_key, order)
+            return n, order[offset:end]
+        prefix = normalize_seed(seed).to_bytes(8, "big")
+        with _sort_lock:
+            digests = _digests(ids, prefix)
+        head = _order_head(ids, digests, end)
+        try:
+            threading.Thread(target=_finish_order, args=(cache_key, ids, digests, waiter),
+                             name="shuffle-order", daemon=True).start()
+            handed_off = True
+        except RuntimeError:                    # (no thread to be had: sort it here)
+            with _sort_lock:
+                order = _bucketed_from_digests(ids, digests)
+            with _lock:
+                _store(cache_key, order)
+        return n, head[offset:end]
+    finally:
+        if not handed_off:
+            with _lock:
+                _inflight.pop(cache_key, None)
+            waiter.set()
+
+
+# ``page`` serves a cold page from a prefix of the order only this far in; the
+# prefix it sorts holds about ``_HEAD_SLACK`` times the ids it needs.
+_PAGE_FAST_MAX = 1_000
+_HEAD_SLACK = 4
+
+
+def _order_head(ids: list[str] | tuple[str, ...], digests: list[bytes],
+                k: int) -> list[str]:
+    """The first ``k`` (or more) ids of the order ``digests`` define — exactly
+    ``seeded_order``'s first ``k`` — without sorting them all: a digest sorts
+    below the 8-byte threshold ``tb`` iff its first 8 bytes do, so the
+    digests below it are the order's prefix.  The threshold expects
+    ``_HEAD_SLACK`` × k of them and is raised (× 4) until at least ``k`` are
+    found."""
+    n = len(digests)
+    if k <= 0 or n == 0:
+        return []
+    t = ((_HEAD_SLACK * k) << 64) // n + 1
+    while t < (1 << 64):
+        tb = t.to_bytes(8, "big")
+        sel = sorted((d, j) for j, d in enumerate(digests) if d < tb)
+        if len(sel) >= k:
+            return [ids[j] for _d, j in sel]
+        t *= 4
+    return [ids[j] for _d, j in sorted(zip(digests, range(n)))]
+
+
+def _finish_order(cache_key: Hashable, ids, digests: list[bytes],
+                  waiter: threading.Event) -> None:
+    """``page``'s background half: the whole order from the digests, cached;
+    then the key leaves flight (cached or, on a failure, not)."""
+    try:
+        with _sort_lock:
+            order = _bucketed_from_digests(ids, digests)
+        with _lock:
+            _store(cache_key, order)
+    except BaseException:                       # noqa: BLE001 — the next request recomputes
+        log.exception("Shuffle order: sorting the rest of an order failed")
     finally:
         with _lock:
             _inflight.pop(cache_key, None)

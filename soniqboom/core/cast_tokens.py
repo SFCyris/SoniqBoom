@@ -64,7 +64,7 @@ log = logging.getLogger(__name__)
 # room as long as the track itself, plus the old fixed 30 min), an unknown
 # duration counted as an hour, never under 30 min nor over the cap
 # (``max_link_seconds``: conf ``cast_link_max_hours``, default 24 h, 1–168 h,
-# set live in Settings → System → Cast).  ``issue_token`` clamps every link to
+# set live in Settings › Services › Cast).  ``issue_token`` clamps every link to
 # it; a DLNA Media Server browse link lives exactly that long.
 _TOKEN_TTL_SECONDS = 30 * 60
 _TTL_CAP_SECONDS = 24 * 3600          # (the default cap)

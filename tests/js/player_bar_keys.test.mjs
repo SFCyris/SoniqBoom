@@ -55,7 +55,7 @@ function layout({ cl = 374, cr = 727, colL = 743, colR = 1085, base = 214, keys 
   const col = { getBoundingClientRect: () => R(colL, line.col, colR, line.col + 90) };
   // the keys, where they lie uncapped (a capped row scrolls them, their span stays), and a hidden one
   const key = (l, r) => ({ getClientRects: () => [1], getBoundingClientRect: () => R(l, line.col, r, line.col + 38) });
-  // (hidden last, like ⋯ above 1100 px — the row's last child)
+  // (a hidden one last — a key a width folds away, or Cast's pill with nothing cast)
   const children = [key(colR - keys, colR - keys + 38), key(colR - 38, colR),
                     { getClientRects: () => [], getBoundingClientRect: () => R(0, 0, 0, 0) }];
   const row = {
@@ -202,4 +202,19 @@ test('toasts are left out of print', () => {
   assert.ok(sels.includes('#player-bar'), 'print hide list not found');
   assert.ok(sels.includes('.sb-toast-host'), `.sb-toast-host not hidden in print: ${sels.join(' | ')}`);
   assert.match(read('js/utils.js'), /className = 'sb-toast-host'/);
+});
+
+test('⋯ shows at every width; the four keys fold at ≤1100 px, in Retro hi-fi at ≤1199 px', () => {
+  assert.match(APP_CSS, /#player-bar #btn-bar-more \{ display: flex;[^}]*min-width: 37px; \}/);   // (⋯ and ☾ one width)
+  const folds = [...APP_CSS.matchAll(/@media \(max-width: (\d+)px\) \{\s*([^{]*?)#player-bar :is\(#btn-radio, #btn-download, #btn-np-art, #btn-cast\) \{ display: none; \}/g)]
+    .map((m) => [Number(m[1]), m[2].trim()]);
+  assert.deepEqual(folds, [[1100, ''], [1199, ':root[data-ui-style="retro"]']]);
+  // ⋯ is not shown only in a narrow window any more (no ≤1100 px-only rule for it)
+  assert.doesNotMatch(APP_CSS, /@media \(max-width: 1100px\) \{[^}]*#btn-bar-more/);
+  const html = read('index.html');
+  const menu = html.slice(html.indexOf('<div id="bar-more-menu"'), html.indexOf('</div>\n  </div>', html.indexOf('<div id="bar-more-menu"')));
+  assert.match(menu, /id="bar-more-sleep" data-sub="sleep"/);
+  assert.match(menu, /id="bar-more-vis" data-sub="vis"/);
+  // the fold menu's items include the radio items of its choices
+  assert.match(APP, /const items = \(\) => \[\.\.\.menu\.querySelectorAll\('\[role\^="menuitem"\]'\)\]/);
 });

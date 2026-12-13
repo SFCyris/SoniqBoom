@@ -83,7 +83,9 @@ def test_spa_routes_register_when_the_manual_is_missing(repo_root, tmp_path):
     assert paths.index(_FALLBACK) > max(paths.index(p) for p in _SPA_ROUTES)
     assert _errors(out) == []
     assert out["hits"]["/some/spa/route"] == [200, "text/html; charset=utf-8"]
-    assert out["hits"]["/api/does-not-exist"] == [404, "application/json"]
+    # (an /api path never falls through to the page; the probe loads no user
+    # store, and the gate answers 503 "starting" until one is loaded)
+    assert out["hits"]["/api/does-not-exist"] == [503, "application/json"]
     assert out["hits"]["/m"][0] == 200 and out["hits"]["/sw.js"][0] == 200
 
 

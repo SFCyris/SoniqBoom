@@ -17,12 +17,14 @@ let _api = null;
 let _showMsg = null;
 let _host = null;
 let _doc = null;
+let _onRender = null;   // told after every drawing (admin.js: the form's baseline)
 
 const MSG = 'sso-msg';
 
 function _field(id, label, value, { type = 'text', placeholder = '', tip = '', max = 512 } = {}) {
   return `<div class="admin-setting">
-      <label for="${id}">${esc(label)}${tip ? ` <span class="setting-info" tabindex="0" role="img" aria-label="Info" data-tip="${esc(tip)}">&#9432;</span>` : ''}</label>
+      <label for="${id}">${esc(label)}</label>${tip ? `
+      <p class="setting-desc">${esc(tip)}</p>` : ''}
       <input id="${id}" type="${type}" maxlength="${max}" value="${esc(value ?? '')}"
              placeholder="${esc(placeholder)}" autocomplete="off" autocapitalize="off"
              autocorrect="off" spellcheck="false" data-1p-ignore data-lpignore="true">
@@ -31,7 +33,8 @@ function _field(id, label, value, { type = 'text', placeholder = '', tip = '', m
 
 function _check(id, label, on, tip = '') {
   return `<div class="admin-setting">
-      <label for="${id}">${esc(label)}${tip ? ` <span class="setting-info" tabindex="0" role="img" aria-label="Info" data-tip="${esc(tip)}">&#9432;</span>` : ''}</label>
+      <label for="${id}">${esc(label)}</label>${tip ? `
+      <p class="setting-desc">${esc(tip)}</p>` : ''}
       <input id="${id}" type="checkbox"${on ? ' checked' : ''}>
     </div>`;
 }
@@ -54,7 +57,8 @@ function _render() {
       : `On, but not available: ${o.reason || 'incomplete settings.'}`;
   _host.innerHTML = `
     <p class="admin-hint">Both ways end in an ordinary SoniqBoom session. Password sign-in stays
-      available; Subsonic apps keep using API keys and app passwords (My Account).</p>
+      available; Subsonic apps keep using API keys and app passwords
+      (<button type="button" class="settings-link" data-settings-page="account" data-settings-anchor="my-api-keys">Settings › Account</button>).</p>
 
     <h4 class="sso-sub">Public address</h4>
     <div class="admin-settings-grid sso-grid">
@@ -63,8 +67,8 @@ function _render() {
 
     <h4 class="sso-sub">Reverse-proxy header</h4>
     <div class="admin-settings-grid sso-grid">
-      ${_check('sso-p-enabled', 'Sign in with the proxy’s user header', p.enabled, 'For a proxy that signs every request in (Authelia, Authentik, Caddy forward_auth, nginx auth_request). The header is honoured only from the addresses below.')}
-      ${_field('sso-p-trusted', 'Trusted proxy addresses', p.trusted, { placeholder: '172.18.0.5', max: 2048, tip: 'The proxy’s own address(es), or a network of at most /16 (IPv6 /64) holding only proxies. A request from any other address is never signed in by the header. Never a Docker gateway while SoniqBoom’s port is published.' })}
+      ${_check('sso-p-enabled', 'Sign in with the proxy’s user header', p.enabled, 'Signs requests from the trusted proxy addresses below in as the user named in the proxy’s user header, for a proxy that signs every request in (Authelia, Authentik, Caddy forward_auth, nginx auth_request); from any other address the header is ignored.')}
+      ${_field('sso-p-trusted', 'Trusted proxy addresses', p.trusted, { placeholder: '172.18.0.5', max: 2048, tip: 'The proxy’s own address(es), or a network of at most /16 (IPv6 /64) holding only proxies — never a Docker gateway while SoniqBoom’s port is published. A request from any other address is never signed in by the header.' })}
       ${_field('sso-p-header', 'User header', p.user_header, { placeholder: 'Remote-User', max: 64 })}
       ${_field('sso-p-groups', 'Groups header', p.groups_header, { placeholder: 'Remote-Groups (optional)', max: 64 })}
       ${_field('sso-p-admin', 'Admin group', p.admin_group, { placeholder: 'optional', max: 128, tip: 'Members of this group are administrators. An account the header created goes back to the default role when it leaves the group.' })}
@@ -89,9 +93,9 @@ function _render() {
       ${_field('sso-o-admin', 'Admin group', o.admin_group, { placeholder: 'optional', max: 128, tip: 'Members of this group are administrators. An account the provider created goes back to the default role when it leaves the group.' })}
       ${_check('sso-o-auto', 'Create accounts for new users', o.auto_create)}
       ${_role('sso-o-role', o.default_role)}
-      ${_check('sso-o-linkname', 'Link an existing account by user name', o.link_by_username, 'Off by default. At the first sign-in, an account with the same user name is linked to the provider. Turn it on only when the provider controls the user names — your own Authelia, Authentik or Keycloak. With a provider where people pick their own name, someone could take over a matching account. An administrator’s account is linked this way only for a member of the admin group.')}
-      ${_check('sso-o-linkmail', 'Link an existing account by verified email', o.link_by_email, 'At the first sign-in, the account whose email (below) is the provider’s verified email is linked.')}
-      ${_check('sso-o-hide', 'Password sign-in for administrators only', o.hide_password, 'Other users sign in with the provider, and their account password works nowhere else either: Subsonic apps that use it stop working and need a Subsonic app password or an API key; stream links need an app password (gear → Preferences). Administrators keep their password, so they can always get in.')}
+      ${_check('sso-o-linkname', 'Link an existing account by user name', o.link_by_username, 'At the first sign-in, links the account with the same user name to the provider — turn it on only when the provider controls the user names (your own Authelia, Authentik or Keycloak): with a provider where people pick their own name, someone could take over a matching account. Off by default. An administrator’s account is linked this way only for a member of the admin group.')}
+      ${_check('sso-o-linkmail', 'Link an existing account by verified email', o.link_by_email, 'At the first sign-in, links the account whose email (below) is the provider’s verified email to the provider.')}
+      ${_check('sso-o-hide', 'Password sign-in for administrators only', o.hide_password, 'Other users sign in with the provider, and their account password works nowhere else either: Subsonic apps that use it stop working and need a Subsonic app password or an API key; stream links need an app password (Settings › Account). Administrators keep their password, so they can always get in.')}
     </div>
     <div class="admin-hint">Return address to register at the provider:
       <code>${esc(o.redirect_uri || 'set the public address first')}</code></div>
@@ -109,15 +113,16 @@ function _render() {
   _host.querySelector('#sso-save').addEventListener('click', _save);
   _host.querySelector('#sso-test').addEventListener('click', _test);
   _loadAccounts();
+  try { _onRender?.(); } catch (_) { /* the caller's */ }
 }
 
 function _val(id) { return _host.querySelector(`#${id}`)?.value ?? ''; }
 function _on(id) { return !!_host.querySelector(`#${id}`)?.checked; }
 
 async function _save(e) {
-  const btn = e.currentTarget;
+  const btn = e?.currentTarget || _host?.querySelector('#sso-save');
+  if (!btn) return false;
   const body = {
-    public_base_url: _val('sso-base'),
     proxy: {
       enabled: _on('sso-p-enabled'), trusted: _val('sso-p-trusted'),
       user_header: _val('sso-p-header'), groups_header: _val('sso-p-groups'),
@@ -133,22 +138,33 @@ async function _save(e) {
       link_by_email: _on('sso-o-linkmail'), hide_password: _on('sso-o-hide'),
     },
   };
+  // (the public address only while its field is here: a body without it
+  // leaves the saved one as it is — an absent field must never clear it)
+  if (_host.querySelector('#sso-base')) body.public_base_url = _val('sso-base');
   const secret = _val('sso-o-secret');
   if (secret) body.oidc.client_secret = secret;
   if (body.proxy.enabled && !body.proxy.trusted.trim()) {
     _showMsg(MSG, 'Enter the trusted proxy address first.', 'err');
-    return;
+    return false;
   }
   btn.disabled = true;
   try {
     _doc = await (await _api('/auth/sso/settings', { method: 'PUT', body: JSON.stringify(body) })).json();
     _render();
     _showMsg(MSG, 'Saved.', 'ok');
+    return true;
   } catch (err) {
     _showMsg(MSG, `Not saved: ${err.message}`, 'err');
+    return false;
   } finally {
-    btn.disabled = false;
+    if (btn.isConnected) btn.disabled = false;
   }
+}
+
+/** Save the Sign-in form as its Save button does (admin.js: the unsaved-changes
+ *  bar and the close question).  True when saved. */
+export function saveSsoSettings() {
+  return _host ? _save() : Promise.resolve(false);
 }
 
 async function _test(e) {
@@ -211,11 +227,12 @@ function _accountRow(u) {
   return row;
 }
 
-export async function loadSsoSettings(host, { api, showMsg }) {
+export async function loadSsoSettings(host, { api, showMsg, onRender = null }) {
   if (!host) return;
   _host = host;
   _api = api;
   _showMsg = showMsg;
+  _onRender = onRender;
   try {
     _doc = await (await api('/auth/sso/settings')).json();
     _render();

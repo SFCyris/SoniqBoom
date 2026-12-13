@@ -66,17 +66,29 @@ mkdir -p music
 #    SONIQBOOM_SOUNDFONTS / SONIQBOOM_GAME_TITLES in docker-compose.yml (see Step 2).
 docker compose up -d
 
-# 4. Create your login — replace 'me' and the password with your own (keep the quotes)
-docker compose exec soniqboom soniqboom-setadm -user me -passwd 'change-this-password'
-#    You'll see:  Created user 'me' …  ·  Notified the running server (port 8080) — the change is live now
+# 4. Create your administrator login — it asks for a username and a password
+docker compose exec soniqboom soniqboom-setadm --setup-admin
+#    You'll see:  ✓ Admin '…' created  ·  Notified the running server (port 8080) — the change is live now
 ```
 
 That's it — the server is running. Go to **Step 2** to open it.
 
-> **Do step 4 right away** — create your login before anyone else on your network opens
-> SoniqBoom. Once it exists, anyone who can reach SoniqBoom can create a Read-only account
-> on the sign-in page; to turn that off, untick gear → **Users → Sign-up & passwords →
-> Allow self-registration**.
+> **Until an administrator exists, SoniqBoom is locked:** the web app, the API and the
+> Subsonic apps refuse everything but the first-run page. Once the administrator exists,
+> anyone who can reach SoniqBoom can create a Read-only account on the sign-in page; to
+> turn that off, untick gear → **Users → Sign-up & passwords → Allow self-registration**.
+>
+> **Or create it in the browser.** Until an administrator exists, the first page is
+> **Set up SoniqBoom**: it asks for a one-time **setup code** and the new administrator's
+> name and password. The server writes the code to its log at every start while no
+> administrator exists; show it with
+> `docker compose logs soniqboom 2>&1 | grep "First-run setup code" | tail -n 1`.
+> Don't share the code: whoever has it can create that administrator. It works for 24 hours
+> (restart SoniqBoom for a new one) and only until an administrator exists. Each wrong code
+> takes half a second, and after 50 wrong codes from one address that address waits up to
+> 15 minutes. Behind a reverse proxy, set `FORWARDED_ALLOW_IPS` to the proxy's address
+> (see [Configuration](#configuration)), or every visitor counts as that one
+> address.
 
 > **Is it running?** `docker compose ps` should list `soniqboom` as **Up**, and as
 > **healthy** once it has finished starting. To watch it start, run
@@ -95,9 +107,10 @@ That's it — the server is running. Go to **Step 2** to open it.
 ## Step 2 — Open it and add your music
 
 1. On **the same computer**, open a browser to **<http://localhost:8080>**.
-2. Sign in with the username and password you made in Step 1.
-3. Click the **gear icon** (top-right) → **Library** → **Music Folders** → type
-   **`/music`** → **+ Add**.
+2. Sign in with the username and password you made in Step 1 — or, if you skipped step 4,
+   enter the setup code on the **Set up SoniqBoom** page to create your administrator.
+3. Click the **gear icon** (top-right) → **Music folders** → **Folders** → **Add /music**
+   (shown while no folder of your own is added; or type **`/music`** → **+ Add**).
 4. Wait for the scan (about 2 minutes per 50,000 tracks). Done — press play.
 
 The **📖** button in the header opens the user guide (also at
@@ -206,8 +219,11 @@ docker run -d --name soniqboom \
   --stop-timeout 90 \
   "$IMAGE"
 
-docker exec soniqboom soniqboom-setadm -user me -passwd 'change-this-password'
+docker exec -it soniqboom soniqboom-setadm --setup-admin
 ```
+
+The last command asks for the administrator's username and password. (Or open SoniqBoom and
+enter the setup code from `docker logs soniqboom 2>&1 | grep "First-run setup code"`.)
 
 The `soniqboom-data` volume keeps everything — see [What goes where](#what-goes-where).
 
@@ -274,9 +290,9 @@ Inside `/data`:
 
 - `/data/soniqboom` holds the settings file `SoniqBoom.conf` (network shares, folder
   aliases, services, sign-up and password rules, renderer, SID and HVSC settings, cache
-  sizes), `prefs.json` and the cover-art and render caches (gear → **System → Disk Usage**
+  sizes), `prefs.json` and the cover-art and render caches (gear → **Storage & backup → Disk usage**
   counts these caches under **Library Data**; the render cache grows up to the size set
-  under gear → **Renderers → Transcode & render cache**).
+  under gear → **Storage & backup → Conversion cache**).
 - `/data/soniqboom/soundfonts` holds the SoundFonts you add under gear → **Renderers →
   Soundfonts**. While it holds none, the General-MIDI SoundFont FluidR3_GM is added there
   when the server starts, so MIDI plays out of the box.
@@ -296,7 +312,7 @@ Its SoundFonts go with the old container: to keep them, copy them out before you
 (`docker cp soniqboom:/app/soundfonts ./old-soundfonts`), then add them again under
 gear → **Renderers → Soundfonts** (**↑ Upload .sf2/.sf3**). The new container can't read
 that container's last.fm / ListenBrainz logins either: enter them again under gear →
-**System → My Account** (admin accounts only).
+**Account → Scrobbling**.
 
 ---
 
@@ -313,7 +329,11 @@ and `/data/soniqboom/cache`. Backups and restores
 
 If `users.json` is damaged, it is moved aside as `users.json.corrupt-<time>` and SoniqBoom
 uses its copy `users.json.bak` (a damaged copy is moved aside as
-`users.json.bak.corrupt-<time>`). If no account can be loaded although accounts existed
+`users.json.bak.corrupt-<time>`). If accounts load but none of them is an enabled
+administrator (for example after `users.json` was edited by hand), the server writes a
+setup code to its log at the next start, and **Create an administrator with the setup code**
+on the sign-in page makes a new administrator; the other accounts keep working, and the log
+records it as a recovery setup. If no account can be loaded although accounts existed
 before — both files are damaged or gone, or `users.json` can't be read at all (for example a
 permission error; the copy isn't used then) — sign-in stays locked for every account (the
 DLNA Media Server, Beta, doesn't list or play anything either) until you put a good
@@ -322,11 +342,11 @@ DLNA Media Server, Beta, doesn't list or play anything either) until you put a g
 list (the accounts in the unreadable file are not brought back):
 
 ```bash
-docker compose exec soniqboom soniqboom-setadm -user me -passwd 'change-this-password' -role admin
+docker compose exec soniqboom soniqboom-setadm --setup-admin
 ```
 
 **Portable export.** For a self-contained copy of the library index — tracks, playlists,
-ratings, play history and the music folder list — use gear → **Backup → Export .sbz**.
+ratings, play history and the music folder list — use gear → **Storage & backup → Backup → Export .sbz**.
 `docker compose run --rm -v "${PWD}:/backup" soniqboom soniqboom export /backup/soniqboom.sbz`
 writes one into the SoniqBoom folder instead (it only reads, so the server can keep running).
 Each account's radio Favorites are in the `.sbz`; user accounts, the settings file and the
@@ -354,7 +374,7 @@ docker run --rm -v soniqboom-data:/data -v "$PWD":/backup:ro ghcr.io/sfcyris/son
 docker start soniqboom
 ```
 
-You can also restore from the browser: **↑ Import .sbz** on the Backup tab replaces the
+You can also restore from the browser: **↑ Import .sbz** under gear → **Storage & backup → Backup** replaces the
 library index of the running server the same way and reports *Import complete* with the
 number of tracks restored.
 
@@ -388,7 +408,7 @@ in-memory indexes from `library.json` on boot. A fresh start also refreshes
 ## Updating to a newer version
 
 Once a day SoniqBoom asks GitHub for the latest release (never in offline mode; switch it
-off under gear → **System → About** → *Check for updates daily*). When a newer one is out,
+off under gear → **About** → *Check for updates daily*). When a newer one is out,
 admins see it there and in a notice, with the update commands for the image they run.
 (Without Docker — a release ZIP or a `git clone`, see the README — the same place has a
 one-click **Upgrade**, with a health check that puts the previous version back, and the library
@@ -456,7 +476,7 @@ Then run the same `docker run` command as before. (With an image you built yours
 
 **One click, with Watchtower (prebuilt image).** [Watchtower](https://watchtower.nickfedor.com/)
 (the maintained `nickfedor/watchtower`) can pull the new image and recreate the container when
-you click **Update with Watchtower** under gear → **System → About**. Add it to the
+you click **Update with Watchtower** under gear → **About**. Add it to the
 `docker-compose.yml` that runs the prebuilt image, label the SoniqBoom service, and pick a long
 random token:
 
@@ -482,7 +502,7 @@ services:
 ```
 
 Run `docker compose up -d`, then enter `http://watchtower:8080` and the token under gear →
-**System → About → Watchtower** and **Save**. The button asks Watchtower's HTTP API to update the
+**About → Watchtower** and **Save**. The button asks Watchtower's HTTP API to update the
 SoniqBoom image only (`ghcr.io/sfcyris/soniqboom`). The Docker socket goes to Watchtower's own
 container, never to SoniqBoom's; don't publish Watchtower's port (8080, the same as
 SoniqBoom's). With its HTTP API on, Watchtower updates only when asked. An image built from
@@ -493,7 +513,7 @@ accounts, settings and SoundFonts. After the first update from an image before 1
 the settings and last.fm / ListenBrainz logins once more (see [What goes where](#what-goes-where)).
 Browser sign-ins are kept on `/data` too (`sessions.json`), so browsers stay signed in across
 a restart; Subsonic apps sign in with every request. The version you're running is shown in
-gear → **System → About**.
+gear → **About**.
 
 An update that changes the library database's format first copies its files to
 `/data/backups/db-v<old>-<date-time>/`. An older SoniqBoom refuses to start on a database a
@@ -519,13 +539,16 @@ The repo ships a Caddy setup that gets a real Let's Encrypt certificate automati
    with every `docker compose` command for this setup. An HTTPS setup first started
    without `-p` uses its own volume, `deploy_soniqboom-data`: keep leaving `-p` out for
    that one.
-4. On a new install, create your login before the first start (until an account exists,
-   the server lets anyone set it up):
+4. On a new install, create your login before the first start (or, after the launch, in
+   the browser with the setup code from
+   `docker compose -p soniqboom -f deploy/docker-compose.https.yml logs soniqboom 2>&1 | grep "First-run setup code"`):
 
    ```bash
    docker compose -p soniqboom -f deploy/docker-compose.https.yml run --rm soniqboom \
-     soniqboom-setadm -user me -passwd 'change-this-password'
+     soniqboom-setadm --setup-admin
    ```
+
+   It asks for the administrator's username and password.
 
 5. Launch:
 
@@ -666,7 +689,7 @@ Besides its own passwords, SoniqBoom signs people in through a reverse proxy's u
 header or through an OpenID Connect provider. Both are off until an admin turns them
 on under gear → **Users → Sign-in**, and both end in an ordinary SoniqBoom sign-in.
 Password sign-in stays available. Subsonic apps don't use either: they sign in with
-an API key or an app password from **My Account** (an account the single sign-on created
+an API key or an app password from gear → **Account** (an account the single sign-on created
 makes one without a password, right after signing in through the proxy, or within 10
 minutes of signing in with the provider).
 
@@ -692,7 +715,9 @@ trusted gateway or a trusted Docker network would let anyone send the header. Th
 - With an **Admin group** and the groups header set, a member of that group is an admin.
   An account the header created goes back to the chosen role when it leaves the group;
   the last enabled admin stays one. A request without the groups header leaves the role
-  as it is; an empty groups header means no groups.
+  as it is; an empty groups header means no groups. While no enabled admin exists, single
+  sign-on creates no account and makes nobody an admin: create the first admin with the
+  setup code or `soniqboom-setadm`.
 - A request with the user header or the groups header twice is refused.
 - The header always wins: a browser still signed in as someone else is signed in as the
   header's user (the other sign-in ends), and a name with no usable account signs the
@@ -809,7 +834,7 @@ client secret is stored encrypted in `SoniqBoom.conf` and never shown again.
   of everyone else then signs in nowhere: not on the page, not in Subsonic apps (`p=`,
   HTTP Basic, or a token made from the account password), not in stream links. Their
   Subsonic apps sign in with a Subsonic app password or an API key, and stream links
-  with an app password (gear → **Preferences**); an app that still sends the account
+  with an app password (gear → **Account**); an app that still sends the account
   password gets "Wrong username or password" with that advice. An app password can't be
   the same as the account password.
 - In offline mode a provider on the internet can't be reached, and the sign-in page says
@@ -827,7 +852,7 @@ client secret is stored encrypted in `SoniqBoom.conf` and never shown again.
 | `SONIQBOOM_CREDENTIAL_KEY_FILE` | `/data/credential.key` | The file holding the key saved network-share passwords and last.fm / ListenBrainz logins are encrypted with (set in the image). |
 | `SONIQBOOM_CONF` | not set | Full path of the settings file, e.g. `/data/SoniqBoom.conf` — wins over `XDG_DATA_HOME` for that one file. |
 | `TZ` | container default | Set e.g. `Europe/Berlin` for correct log/scan timestamps. |
-| `FORWARDED_ALLOW_IPS` | `127.0.0.1,::1` | The reverse proxy whose `X-Forwarded-For` / `-Proto` are trusted (uvicorn's setting): the visitor address the sign-in lockout and the share links' limits count. Exactly your proxy's address (the HTTPS compose file sets Caddy's); never `*` — the leftmost entry, which the client writes, would count. |
+| `FORWARDED_ALLOW_IPS` | `127.0.0.1,::1` | The reverse proxy whose `X-Forwarded-For` / `-Proto` are trusted (uvicorn's setting): the visitor address the sign-in lockout, the setup code's limit and the share links' limits count. Exactly your proxy's address (the HTTPS compose file sets Caddy's); never `*` — the leftmost entry, which the client writes, would count. |
 | `SONIQBOOM_COLLECTIONS` | `yes` | Read at a new deployment's first start only: which online collections to switch on — `yes`, `no`, or a comma-separated list of `modland`, `hvsc`, `aminet`, `sceneorg`. Any other value adds none. |
 | `SONIQBOOM_SCENE_INFO` | `yes` | Read at a new deployment's first start only: which scene information to download — `yes`, `no`, or a comma-separated list of `hvsc`, `modland`, `songdb`, `demozoo`. Any other value adds none. |
 | `SONIQBOOM_SOUNDFONTS` | `yes` (the image) | Read at a new deployment's first start only: which SoundFonts to download — `yes`, `no`, or a comma-separated list of `generaluser`, `fluidr3`, `musescore`, `timgm6mb`. Any other value adds none. Outside the Docker image (not set): none. |
@@ -835,7 +860,7 @@ client secret is stored encrypted in `SoniqBoom.conf` and never shown again.
 | `SONIQBOOM_SUBSONIC_CORS` | `1` | Set to `0` to stop web-based Subsonic players hosted on other sites from calling `/rest`. Native apps are not affected. |
 | `SONIQBOOM_CORS_ORIGINS` | not set | Comma-separated list of web origins (e.g. `https://dashboard.example.com`) allowed to call `/api` from a browser, with the browser's SoniqBoom sign-in. By default only SoniqBoom's own pages can; a page of any other origin — another port of the same host included — can't change anything through `/api` or open its live connections (403). |
 | `SONIQBOOM_FRAME_ANCESTORS` | not set | Space- or comma-separated list of web origins whose pages may show SoniqBoom's web UI in a frame (by default only SoniqBoom's own pages can). |
-| `SONIQBOOM_LASTFM_API_KEY`, `SONIQBOOM_LASTFM_API_SECRET` | not set | Your last.fm API account's key and shared secret. last.fm scrobbling only works when both are set; ListenBrainz needs neither. The last.fm session key entered under gear → **System → My Account** must be one issued for this same API key (last.fm's `auth.getSession`). |
+| `SONIQBOOM_LASTFM_API_KEY`, `SONIQBOOM_LASTFM_API_SECRET` | not set | Your last.fm API account's key and shared secret. last.fm scrobbling only works when both are set; ListenBrainz needs neither. The last.fm session key entered under gear → **Account** must be one issued for this same API key (last.fm's `auth.getSession`). |
 | `SONIQBOOM_SCAN_WORKERS` | half the usable CPUs (2–16) | Number of parallel scan processes (1–64). |
 | `SONIQBOOM_RENDER_SLOTS` | half the usable CPUs (at least 2) | Number of retro-format renders and cached ffmpeg conversions that can run at once (2–64). |
 | `SONIQBOOM_PLAYBACK_IO_THREADS` | 4 × the usable CPUs (32–128) | Number of threads that read the files being played (4–256). |
@@ -911,7 +936,7 @@ Modland checksum list filled in, until the file is read again. For `hvsc`, the d
 song lengths and STIL are no longer used for your own SID files — the values already
 stored on your SID tracks stay — and the download is deleted while the HVSC collection is
 off (the collection keeps it for its own tunes). `remove` needs one or more names, or
-`all`. Their progress shows under gear → **Collections** (where each collection can be
+`all`. Their progress shows under gear → **Online collections** (where each collection can be
 switched off again), gear → **Metadata** and gear → **Renderers → HVSC SID database**.
 
 `add` leaves what is already there as it is, and says so: a collection that is on, or
@@ -919,7 +944,7 @@ that your library already holds as a root folder — a network share of its site
 mirror, or a folder named after it (Aminet, Modland, HVSC or C64Music, scene.org) — and
 scene information already downloaded (for HVSC, also when it comes from your HVSC folder
 or the HVSC collection). To add such a collection anyway, switch it on under gear →
-**Collections** (for a share of Modland's own `/pub/modules`, remove that share first).
+**Online collections** (for a share of Modland's own `/pub/modules`, remove that share first).
 
 `soniqboom-setadm` flags are spelled in full (`-user`, `-passwd`, `-role`,
 `-display-name`, `-disable`, `-enable`). With **Require strong passwords** on (gear →
@@ -958,7 +983,7 @@ in for 15 minutes, even with the right password; `docker compose restart` ends t
   milkyrender, mlrender, mdxrender, xmprender, sawteethrender, soundmonrender or midirender (on OPL3 and OPN2) renders its short test tune as silence, or if gt2reloc
   with sidplayfp, sunvoxrender or furnace-headless renders an example song of its own
   source as silence (unless built with
-  `--build-arg ALLOW_MISSING_RENDERERS=1`). gear → **Renderers → Renderer Status** shows
+  `--build-arg ALLOW_MISSING_RENDERERS=1`). gear → **Renderers → Show all engines** shows
   each one and the version it reports.
 - **LHA archives.** The image reads `.lha` / `.lzh` archives with its built-in readers —
   header levels 0–3 and the methods `-lh0-`, `-lh1-`, `-lh4-` … `-lh7-`, `-lz4-`, `-lz5-`
@@ -975,14 +1000,14 @@ in for 15 minutes, even with the right password; `docker compose restart` ends t
 - **Memory** scales with library size (the whole index is held in RAM). Budget accordingly
   for six-figure collections.
 - **Modland catalogue** (optional; a new deployment switches it on unless
-  `SONIQBOOM_COLLECTIONS` leaves it out — gear → **Collections**): the container
+  `SONIQBOOM_COLLECTIONS` leaves it out — gear → **Online collections**): the container
   reaches `ftp.modland.com` over HTTPS for the index and over FTP (port 21, passive mode)
   for index updates and for the tunes it downloads — when you play a tune or open its
   Track Info (for most formats), and, with *For tunes shown in lists*, the SC68, SNDH and
   console chiptune files (NSF, NSFe, GBS, HES, KSS, AY, SAP) shown in a list. A firewall in
   front of it must allow both. With the catalogue on, plan for about 1 GB more memory.
 - **Online collections** (optional; a new deployment switches them on unless
-  `SONIQBOOM_COLLECTIONS` leaves them out — gear → **Collections**), over
+  `SONIQBOOM_COLLECTIONS` leaves them out — gear → **Online collections**), over
   HTTPS: `6581.nl` (HVSC: its song-length list and STIL, then the `.sid` files), `aminet.net`
   (Aminet: its index and category names, then the uploads with their readme) and
   `archive.scene.org` (scene.org: its folder listings, then the files). Each reads its index
@@ -1024,7 +1049,7 @@ in for 15 minutes, even with the right password; `docker compose restart` ends t
     from startup on);
   - downloads you start under gear → **Renderers** (the SoundFonts also at a new
     deployment's first start, unless `SONIQBOOM_SOUNDFONTS` leaves them out): the SoundFonts
-    under **Download Known Soundfonts** come from Dropbox (`dropbox.com`,
+    under **Download known soundfonts** come from Dropbox (`dropbox.com`,
     `dropboxusercontent.com`), SourceForge (`sourceforge.net` and its download mirrors),
     `ftp.osuosl.org` and `raw.githubusercontent.com` (three more there are links to their own pages, for your
     browser), and **Download bundled ffmpeg** (offered when ffmpeg is missing or incomplete)

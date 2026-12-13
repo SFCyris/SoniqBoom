@@ -42,7 +42,7 @@ class User:
     # records: None.
     library_access: dict | None = None
     # Per-user scrobble tokens (filled when the user enables scrobbling
-    # under Settings → My Account in the UI).  Kept here so they migrate
+    # under Settings › Account in the UI).  Kept here so they migrate
     # with the user record on backup/restore.
     listenbrainz_token: str | None = None
     lastfm_session_key: str | None = None
@@ -73,6 +73,13 @@ class User:
     email: str | None = None
     oidc_iss: str | None = None
     oidc_sub: str | None = None
+    # A password someone knows: set by ``UserStore.set_password`` (an
+    # administrator setting it, the account changing it, ``soniqboom-setadm``)
+    # and by a sign-in with the account password.  For an account single
+    # sign-on created (``auth_source``) it says whether Settings › Account
+    # offers a password change — which still asks for the current password.
+    # Absent in older records: False.
+    local_password: bool = False
 
     def to_public(self) -> dict:
         """Fields safe to return over the API (no password hash)."""
@@ -112,6 +119,7 @@ class User:
             email=_opt_str(d.get("email")),
             oidc_iss=_opt_str(d.get("oidc_iss")),
             oidc_sub=_opt_str(d.get("oidc_sub")),
+            local_password=d.get("local_password") is True,
         )
 
 

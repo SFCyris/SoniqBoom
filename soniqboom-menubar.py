@@ -373,16 +373,29 @@ class _CloseMessageHandler(NSObject):
             self._window.performClose_(None)
 
 
-# JS injected into the settings webview: hides everything except the admin
-# overlay, auto-opens the admin panel, and posts `closeWindow` whenever the
-# overlay gets re-hidden (close button, cancel, escape, click outside).
+# JS injected into the settings webview: hides the page except what Settings
+# shows (an allow-list: the Settings overlay with its confirms; the password
+# dialog — Change password, a user's password; the sign-in card; the dialogs
+# Settings opens on the page — share links, channels; the restart overlay; the
+# toasts), and posts `closeWindow` whenever the overlay gets re-hidden after it
+# was shown (close button, escape, click outside).  The window opens the page
+# at `/#settings/<page>` (_SETTINGS_PATH): the page opens Settings there itself
+# once signed in (app.js, settings_link.js).
+# The page the Settings window opens at (settings_link.js: ``#settings`` with no
+# page is Settings' own choice — the last page, or Music folders for an admin
+# with an empty library, else Playback).
+_SETTINGS_PATH = "/#settings"
+_SETTINGS_SHOWN = (
+    "#admin-overlay", "#password-dialog", "#auth-overlay", "#restart-overlay",
+    ".pl-modal-backdrop", ".sb-toast-host",
+)
 _SETTINGS_INJECT_JS = """
 (function () {
   try { localStorage.setItem('sb_skip_auth', '1'); } catch (e) {}
 
   var style = document.createElement('style');
   style.textContent =
-    'body > *:not(#admin-overlay):not(script):not(style):not(link) { display: none !important; }' +
+    'body > *__SHOWN__:not(script):not(style):not(link) { display: none !important; }' +
     'html, body { background: #000 !important; }' +
     '#admin-overlay { background: #000 !important; }';
   (document.head || document.documentElement).appendChild(style);
@@ -394,15 +407,16 @@ _SETTINGS_INJECT_JS = """
   }
 
   function init(tries) {
-    var btn = document.getElementById('btn-admin');
     var overlay = document.getElementById('admin-overlay');
-    if (!btn || !overlay) {
+    if (!overlay) {
       if (tries > 0) setTimeout(function () { init(tries - 1); }, 100);
       return;
     }
-    btn.click();
+    var shown = !overlay.classList.contains('hidden');
     var obs = new MutationObserver(function () {
-      if (overlay.classList.contains('hidden')) closeNative();
+      var hidden = overlay.classList.contains('hidden');
+      if (!hidden) { shown = true; return; }
+      if (shown) closeNative();
     });
     obs.observe(overlay, { attributes: true, attributeFilter: ['class'] });
   }
@@ -413,12 +427,12 @@ _SETTINGS_INJECT_JS = """
     init(50);
   }
 })();
-"""
+""".replace("__SHOWN__", "".join(f":not({sel})" for sel in _SETTINGS_SHOWN))
 
 
 def _show_webview_window(title: str, width: float, height: float,
                           min_width: float, min_height: float,
-                          inject_js: str | None = None) -> None:
+                          inject_js: str | None = None, path: str = "/") -> None:
     """Open a native NSWindow hosting a WKWebView pointing at the local app."""
     if not _HAS_WEBKIT:
         rumps.alert(
@@ -455,7 +469,7 @@ def _show_webview_window(title: str, width: float, height: float,
     web = WKWebView.alloc().initWithFrame_configuration_(frame, config)
     web.setAutoresizingMask_(NSViewWidthSizable | NSViewHeightSizable)
 
-    url = NSURL.URLWithString_(f"http://127.0.0.1:{PORT}/")
+    url = NSURL.URLWithString_(f"http://127.0.0.1:{PORT}{path}")
     web.loadRequest_(NSURLRequest.requestWithURL_(url))
 
     content.addSubview_(web)
@@ -474,6 +488,7 @@ def _show_settings_window() -> None:
     # there (there is no longer a server-side auth-skip to bypass the prompt).
     _show_webview_window(
         "SoniqBoom — Settings", 1180, 820, 880, 600, inject_js=_SETTINGS_INJECT_JS,
+        path=_SETTINGS_PATH,
     )
 
 

@@ -143,11 +143,22 @@ function _wordStart(s, i) {
  *  a script without spaces (Japanese, Chinese, Korean, Thai) — appear
  *  anywhere in it.  Empty text: every name. */
 export function folderMatcher(query) {
+  const m = foldedMatcher(query);
+  return m ? (name) => m(foldName(folderLabel(name))) : () => true;
+}
+
+/** A name as the filters compare it: folded (``foldText``), spaces as one. */
+export function foldName(name) {
+  return foldText(name).replace(/\s+/g, ' ');
+}
+
+/** The same test over a name already folded (``foldName``) — the Library's
+ *  group lists fold each name once, not at every key.  Empty text: null. */
+export function foldedMatcher(query) {
   const q = foldText(query).trim().replace(/\s+/g, ' ');
-  if (!q) return () => true;
+  if (!q) return null;
   const anywhere = _NO_SPACES.test(q);
-  return (name) => {
-    const s = foldText(folderLabel(name)).replace(/\s+/g, ' ');
+  return (s) => {
     if (anywhere) return s.includes(q);
     for (let i = s.indexOf(q); i >= 0; i = s.indexOf(q, i + 1)) {
       if (_wordStart(s, i)) return true;

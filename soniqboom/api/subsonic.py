@@ -14,7 +14,7 @@ OpenSubsonic extensions: https://opensubsonic.netlify.app/docs/
 **Auth.** ``u + p`` (password plain or ``enc:hex``), ``u + s + t`` (salt +
 md5 token), OpenSubsonic ``apiKey`` (per-user keys), HTTP Basic, or the web
 session cookie.  Token mode needs a plaintext secret: the user's Subsonic app
-password (``subsonic_password`` — generated under My Account, or seeded with
+password (``subsonic_password`` — generated under Settings › Account, or seeded with
 the login password for accounts that never set one).  ``p=`` accepts the login
 password or the app password; both are O(1) after the first scrypt check,
 which runs off the event loop.
@@ -2488,8 +2488,8 @@ def _require_user(
                 raise _SubsonicError(40, _wrong_credentials("Wrong username or password."))
             raise _SubsonicError(40, "Wrong username or password. Apps that sign in with "
                                      "a token use your SoniqBoom password, or your Subsonic "
-                                     "app password if you generated one (My Account; "
-                                     "Preferences for non-admin accounts).")
+                                     "app password if you generated one (SoniqBoom: "
+                                     "Settings \u203a Account).")
         if not _has_basic_auth(request) and (not u or (p is None and (s is None or t is None))):
             raise _SubsonicError(10, "Required parameter 'u' and 'p' (or 't' and 's') "
                                      "is missing.")

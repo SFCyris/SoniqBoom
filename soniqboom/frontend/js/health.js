@@ -39,6 +39,7 @@ import { Player } from './player.js';
 import { Auth } from './auth.js';
 import { Offline } from './offline.js';
 import { esc } from './utils.js';
+import { addSettingsLinkToToast, openSettings, isAdminNow } from './settings_open.js';
 
 
 // A defect found when an archive was opened (core/online_catalog.py), not at scan.
@@ -244,11 +245,11 @@ export async function mark(track, state, note = null, { quiet = false } = {}) {
     const copies = ids.length > 1 ? ` (and ${ids.length - 1} identical ${ids.length === 2 ? 'copy' : 'copies'})` : '';
     const msg = state === 'broken'
       ? (hiding
-        ? `Marked ${name}${copies} broken — it’s left out of the lists now (Settings → Tracks that can’t be played) and passed by when a list plays through.`
+        ? `Marked ${name}${copies} broken — it’s left out of the lists now (Settings › Library options › Tracks that can’t be played) and passed by when a list plays through.`
         : `Marked ${name}${copies} broken — from now on it’s passed by when a list plays through.`)
       : state === 'glitched' ? `Marked ${name}${copies} glitched.`
       : `Cleared the report on ${name}${copies}.`;
-    window.Toast?.action?.(msg, 'Undo', async () => {
+    const toast = window.Toast?.action?.(msg, 'Undo', async () => {
       // (Puts the earlier state and note back; a restored report is stamped
       // with who restored it and when.)
       try {
@@ -257,6 +258,9 @@ export async function mark(track, state, note = null, { quiet = false } = {}) {
         if (_hidesUnplayable() && (state === 'broken') !== (before.health === 'broken')) _refreshLists();
       } catch (e) { window.Toast?.error?.(e.message || 'Couldn’t undo.'); }
     });
+    if (state === 'broken' && hiding) {
+      addSettingsLinkToToast(toast, 'Library options', 'library-options', 'setting-unplayable-tracks');
+    }
   }
   return res.fields || {};
 }
@@ -278,7 +282,7 @@ const TEACH = {
   corrupt: 'it can’t be decoded. Tracks that can’t be decoded are passed by when a list plays through',
   unplayable: 'its player can’t play it. Tracks a player refused are passed by when a list plays through',
   empty: 'it has no tunes SoniqBoom plays and is no longer listed',
-  short: (secs) => `it’s shorter than ${secs} s. Tunes that short are passed by when a list plays through (Settings → Skip short tunes)`,
+  short: (secs) => `it’s shorter than ${secs} s. Tunes that short are passed by when a list plays through (Settings › Library options › Skip short tunes)`,
 };
 function _onDealtSkip(e) {
   try { if (localStorage.getItem(TAUGHT_KEY) === '1') return; } catch (_) { return; }
@@ -291,7 +295,11 @@ function _onDealtSkip(e) {
   const tail = first.reason === 'empty' ? '.'
     : first.reason === 'unplayable' ? '; a track you pick is tried again.'
     : '; a track you pick still plays.';
-  window.Toast?.info?.(`Skipped “${_title(first.track)}” — ${why}${tail}`);
+  const text = `Skipped “${_title(first.track)}” — ${why}${tail}`;
+  // (the short-tune rule is an admin's: they get a way to it)
+  if (first.reason === 'short' && isAdminNow()) {
+    window.Toast?.action?.(text, 'Open Library options', () => openSettings('library-options', 'setting-skip-short-tunes'));
+  } else window.Toast?.info?.(text);
 }
 
 // A track marked broken that the listener picked: once it has played 15 s —

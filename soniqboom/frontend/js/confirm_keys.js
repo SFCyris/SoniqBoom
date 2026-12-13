@@ -16,15 +16,16 @@
  */
 
 /**
- * What a key does in a confirm: 'ok', 'cancel', 'none' (one of its keys, but
- * no answer — the focus is on neither button) or null (not a confirm key:
- * Tab and the rest go on as usual).
+ * What a key does in a confirm: 'ok', 'cancel', 'alt' (a choice's third
+ * button, ``altBtn``), 'none' (one of its keys, but no answer — the focus is on
+ * no button) or null (not a confirm key: Tab and the rest go on as usual).
  */
-export function confirmKeyAction(key, focused, okBtn, cancelBtn) {
+export function confirmKeyAction(key, focused, okBtn, cancelBtn, altBtn = null) {
   if (key === 'Escape' || key === 'Esc') return 'cancel';
   if (key === 'Enter' || key === ' ' || key === 'Spacebar') {
     if (focused && focused === okBtn) return 'ok';
     if (focused && focused === cancelBtn) return 'cancel';
+    if (focused && altBtn && focused === altBtn) return 'alt';
     return 'none';
   }
   return null;

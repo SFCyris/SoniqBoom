@@ -8,7 +8,7 @@ import { artPlaceholderEmoji, staticArtUrl, Toast } from '../../utils.js';
 import { offlineKind, offlineBadge } from '../../offline.js';
 import { healthBadge, canReport, mark as healthMark, isUnplayable } from '../../health.js';
 import { playNow, playNext, addToEnd } from '../queue_ops.js';
-import { canShare, quickShare, shareItems } from '../../share_link.js';
+import { quickShare, shareItems, serviceEntry, sharingOn, sharingKnown } from '../../share_link.js';
 
 // "1 track", "2 tracks", "1,234 tracks" — a count with its noun.
 export function countNoun(n, one, many = `${one}s`) {
@@ -256,8 +256,9 @@ actionToast.dismiss = (el) => { if (el) Toast.dismiss(el); };
  *  and (edit rights) reporting a playback problem, which is no tag edit.
  *  The queue actions keep the queue (queue_ops.js): "Play now" plays the track
  *  right after the current one, "Play next" / "Add to end of queue" offer an
- *  Undo. */
-export function trackActions(track, ctx) {
+ *  Undo.  ``nowPlaying``: the sheet of the track that plays (Now Playing's
+ *  ⋯) — without "Play now". */
+export function trackActions(track, ctx, { nowPlaying = false } = {}) {
   // (Not for a track that doesn't play at all — health.js isUnplayable —
   // unless a report is on it to clear.)
   const report = canReport() && (!isUnplayable(track) || track.health) ? [
@@ -265,7 +266,7 @@ export function trackActions(track, ctx) {
   ] : [];
   const name = `\u201c${track.title || 'track'}\u201d`;
   return [
-    { label: '\u25B6\uFE0E Play now', onSelect: () => { playNow(ctx.player, track); } },
+    ...(nowPlaying ? [] : [{ label: '\u25B6\uFE0E Play now', onSelect: () => { playNow(ctx.player, track); } }]),
     { label: '\u21AA\uFE0E Play next', onSelect: () => {
       const op = playNext(ctx.player, track);
       if (op && op.started) Toast.info(`Playing ${name}.`);
@@ -277,13 +278,33 @@ export function trackActions(track, ctx) {
     }},
     { label: '♫ Add to Playlist…', onSelect: () => addToPlaylistSheet(track, ctx) },
     // A public link (Settings › Services › Public share links; admin / edit):
-    // the system share sheet, else the clipboard (share_link.js).
-    ...(canShare() ? [{ label: '↗︎ Share…', onSelect: () => {
-      const item = shareItems(track);
-      if (item) quickShare([item], track.title || '');
-    } }] : []),
+    // the system share sheet, else the clipboard (share_link.js).  The service
+    // off: an admin's entry says how to turn it on (as on the desktop); no
+    // entry for anyone else.
+    ...shareEntry(track, ctx),
     ...report,
   ];
+}
+
+// The track sheet's "Share…" (share_link.js serviceEntry): 'use' — a link;
+// 'explain' (an admin, the service off, once that is known) — a note on
+// where it is turned on; none for anyone else.
+export const SHARING_OFF_NOTE = 'A share link lets anyone with its address listen in a browser, without an '
+  + 'account. Turn on Public share links on the desktop under Settings › Services, then '
+  + 'choose Share… again.';
+function shareEntry(track, ctx) {
+  const how = serviceEntry(sharingOn());
+  if (how === 'use') {
+    return [{ label: '↗︎ Share…', onSelect: () => {
+      const item = shareItems(track);
+      if (item) quickShare([item], track.title || '');
+    } }];
+  }
+  if (how === 'explain' && sharingKnown() && ctx && ctx.showSheet) {
+    return [{ label: '↗︎ Share…', onSelect: () => ctx.showSheet({
+      title: 'Public share links are off', text: SHARING_OFF_NOTE, actions: [] }) }];
+  }
+  return [];
 }
 
 /** "Report a problem": No problem · Glitched · Broken (health.js). */
@@ -313,6 +334,12 @@ export function playlistEntry(track) {
     ? { id: track.id, subsong: track.subsong } : track.id;
 }
 
+/** A playlist was made or took tracks here: the Library's kept list of
+ *  playlists (its Back) is read again ('sb:m-playlists-changed'). */
+function playlistsChanged() {
+  try { document.dispatchEvent(new CustomEvent('sb:m-playlists-changed')); } catch (_) { /* no DOM */ }
+}
+
 /** Fetch the user's playlists, or `[]`. */
 export async function fetchPlaylists() {
   try {
@@ -339,6 +366,7 @@ export async function addToPlaylistSheet(track, ctx) {
           body: JSON.stringify({ name, track_ids: [playlistEntry(track)] }),
         });
         if (!r.ok) throw new Error();
+        playlistsChanged();
         ctx.toast(`Created "${name}"`);
       } catch { ctx.toast('Could not create playlist', 'error'); }
     }},
@@ -351,6 +379,7 @@ export async function addToPlaylistSheet(track, ctx) {
             body: JSON.stringify({ track_ids: [playlistEntry(track)] }),
           });
           if (!r.ok) throw new Error();
+          playlistsChanged();
           ctx.toast(`Added to "${p.name}"`);
         } catch { ctx.toast('Could not add to playlist', 'error'); }
       },

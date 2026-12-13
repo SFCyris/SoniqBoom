@@ -12,7 +12,18 @@
  *
  * Going into a folder or a group puts one entry in the browser's history, so
  * the system Back (Android, Safari's edge swipe) goes up a level instead of
- * leaving the page (the desktop library does the same).
+ * leaving the page (the desktop library does the same).  Back from a group's
+ * tracks shows the group list as it was left — its rows, filter and scroll —
+ * without reading it again (``groupSnap``).  The chip chosen last is kept on
+ * the device (``sb_m_lib_chip``).
+ *
+ * A group list (Artists, Albums, Genres …) has a filter field under the chips
+ * and, by name and long, an A–Z strip at the right edge (../lists.js).  A
+ * list's tracks (All, a group's, a playlist's) are headed by Play / Shuffle;
+ * an album's come in album order (disc, track number — ``order=album``), each
+ * row with its number.  An album another view opens by one of its tracks
+ * (Now Playing's "Go to album", a Search album row) is that one album, as the
+ * desktop's Album link opens it (../lists.js ``albumOfTrack``).
  *
  * Track lists, group lists and a playlist's tracks are a pooled virtual list
  * (../../vlist.js): only the rows around the viewport exist, and one delegated
@@ -28,6 +39,9 @@ import { offlineKind, offlineBadge, Offline } from '../../offline.js';
 import { healthBadge } from '../../health.js';
 import { folderLabel, isArchiveFolder, rootKind, rootLabel, rootOf, parentsText, folderScope,
          folderMatcher, savePath, restorePath } from '../folders.js';
+import { AZ_LETTERS, AZ_GROUPS, AZ_MIN_ROWS, initialOf, indexForLetter, letterAt, filterItems,
+         isMultiDisc, trackNumberLabel, albumOfTrack } from '../lists.js';
+import { autoRetry, retryFocus } from '../nav.js';
 
 const countTracks = (n) => countNoun(n, 'track');   // "1 track", "2 tracks"
 
@@ -48,7 +62,15 @@ export function mountLibrary(root, ctx) {
   let tracks  = [];
   // A loaded row → its position in the server's order when its page came.
   const _posOf = new WeakMap();
-  let groupItems = [];
+  let groupItems = [];        // the group list's rows shown (``groupAll`` through the filter)
+  let groupAll   = [];        // the group list as the server sent it
+  let gFilter    = '';        // the filter text over it
+  // The group list left for one of its groups: {group, all, filter, scrollTop,
+  // stale} — Back shows it again as it was (``stale``: the library changed
+  // meanwhile — read again in place once shown).
+  let groupSnap  = null;
+  let crumbMulti = false;     // an album's page: on several discs (its numbers say the disc)
+  let _errRetry  = null;      // what the error on screen's Try again runs
   let groupField = '';
   let offset  = 0;
   let exhausted = false;
@@ -90,6 +112,16 @@ export function mountLibrary(root, ctx) {
       <button class="m-group-chip hidden" data-g="platforms">Platforms</button>
       <button class="m-group-chip hidden" data-g="parties">Parties</button>
       <button class="m-group-chip"        data-g="playlists">Playlists</button>
+    </div>
+    <div class="m-ffilter m-gfilter hidden" id="lib-gfilter">
+      <input class="m-search-input" id="lib-gfilter-input" type="search" enterkeyhint="done"
+             autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false"
+             placeholder="Filter" aria-label="Filter this list">
+      <span class="m-ffilter-count" id="lib-gfilter-count" aria-live="polite"></span>
+    </div>
+    <div class="m-az hidden" id="lib-az" role="group" aria-label="Jump to a letter">
+      ${AZ_LETTERS.map((ch) => `<button type="button" class="m-az-letter" tabindex="-1" data-ch="${ch}" aria-label="${ch === '#' ? 'Numbers and signs' : ch}">${ch}</button>`).join('')}
+      <span class="m-az-bubble" aria-hidden="true"></span>
     </div>
     <div class="m-lib-sticky" id="lib-sticky">
       <div class="m-crumb-bar hidden" id="lib-crumb">
@@ -135,15 +167,25 @@ export function mountLibrary(root, ctx) {
   const headShuf  = root.querySelector('#lib-fshuf');
   const headMore  = root.querySelector('#lib-fmore');
   const headText  = root.querySelector('#lib-fhead-text');
+  const gFilterRow = root.querySelector('#lib-gfilter');
+  const gFilterIn  = root.querySelector('#lib-gfilter-input');
+  const gFilterNum = root.querySelector('#lib-gfilter-count');
+  const azEl       = root.querySelector('#lib-az');
+  const azBubble   = azEl.querySelector('.m-az-bubble');
 
   // ── Virtual list ─────────────────────────────────────────────────────
   // The list starts below the (sticky) chip bar and the crumb bar; both are
   // read once per list shown, not per frame.  Inside a folder the chip bar
   // steps aside and the folder bar (with the filter under it) is what sticks.
+  // A group list's filter row sticks under the chips (its top: their height).
   let listTop = 0, barH = 0;
   function measureChrome() {
+    const chipsH = groupBar.offsetHeight;
+    const gf = !gFilterRow.classList.contains('hidden');
+    if (gf) gFilterRow.style.top = `${chipsH}px`;
     listTop = listEl.offsetTop;
-    barH = inFolder() ? stickyEl.offsetHeight : groupBar.offsetHeight;
+    barH = inFolder() ? stickyEl.offsetHeight : chipsH + (gf ? gFilterRow.offsetHeight : 0);
+    placeAz();
   }
 
   // One row shell for every kind of row; fillRow shows the parts a kind uses.
@@ -170,15 +212,54 @@ export function mountLibrary(root, ctx) {
 
   function show(el, on) { el.style.display = on ? '' : 'none'; }
 
-  // A list request failed (and its view is still the one shown): say so.
-  function showLoadError(gen) {
+  // A list request failed (and its view is still the one shown): say so, with
+  // Try again — which runs by itself too, once, when the connection comes
+  // back, the page is shown again or the Library is (``autoRetry`` below).
+  function showLoadError(gen, retry = () => render()) {
     if (gen !== viewGen) return;
-    emptyEl.textContent = crumb
-      ? 'Couldn’t load this list — go back and open it again.'
-      : 'Couldn’t load this list — tap its chip again to retry.';
+    showError('Couldn’t load this list. Check the connection, then try again.', 'Try again', retry);
+  }
+  function showError(text, key, retry) {
+    const p = document.createElement('div');
+    p.textContent = text;
+    const parts = [p];
+    let b = null;
+    if (retry) {
+      b = retryKey(key, () => retry());
+      parts.push(b);
+    }
+    _errRetry = key === 'Try again' ? retry : null;
+    emptyEl.replaceChildren(...parts);
     emptyEl.dataset.kind = 'error';          // (shown red on the display, mobile.css)
     emptyEl.classList.remove('hidden');
+    takeRetryFocus(b);
   }
+  // A Try again key: pressed, the focus it held goes to a key that stays (the
+  // Back key, else the chip shown) — and back to the next Try again should
+  // the same list fail again (``_retryFocusGen``: that list's render).
+  let _retryFocusGen = -1;
+  function steadyKey() {
+    return !crumbBar.classList.contains('hidden') ? backBtn : groupBar.querySelector('.m-group-chip.active');
+  }
+  function retryKey(label, run) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'm-retry';
+    b.textContent = label;
+    b.addEventListener('click', () => {
+      const had = retryFocus(b, steadyKey);
+      run();
+      if (had) _retryFocusGen = viewGen;
+    });
+    return b;
+  }
+  function takeRetryFocus(b) {
+    if (!b || _retryFocusGen !== viewGen) return;
+    _retryFocusGen = -1;
+    try { b.focus({ preventScroll: true }); } catch (_) { /* gone */ }
+  }
+  autoRetry(root, () => !!_errRetry && emptyEl.dataset.kind === 'error'
+                         && !emptyEl.classList.contains('hidden'), () => _errRetry && _errRetry());
 
   // ``id``: the row's track carries no embedded cover — its image is asked
   // only when the batched status request (cover_status.js) does not know it
@@ -295,9 +376,15 @@ export function mountLibrary(root, ctx) {
     row.__item = t;
     setFolderRow(row, null);
     if (t.id) row.dataset.trackId = t.id; else delete row.dataset.trackId;
-    // Art: the emoji placeholder always paints; the cover fades in over it.
-    setArt(row, artPlaceholderEmoji(t), freshArt(staticArtUrl(t.cover_art) || (t.id ? `/api/art/${t.id}/sm.jpg?fallback=none` : '')),
-           t.cover_art ? null : t.id);
+    if (mode === 'tracks' && isAlbumCrumb()) {
+      // An album's page: the track's number in the bezel (one cover for all
+      // of them says nothing a row's number doesn't).
+      setArt(row, trackNumberLabel(t, crumbMulti), '');
+    } else {
+      // Art: the emoji placeholder always paints; the cover fades in over it.
+      setArt(row, artPlaceholderEmoji(t), freshArt(staticArtUrl(t.cover_art) || (t.id ? `/api/art/${t.id}/sm.jpg?fallback=none` : '')),
+             t.cover_art ? null : t.id);
+    }
     setTitle(row, t.title || '—', healthBadge(t), offlineKind(t));
     // (a party's list: the compo and place beside the artist)
     const compo = crumb && crumb.field === 'party' ? compoLabel(t, { party: false }) : '';
@@ -328,7 +415,9 @@ export function mountLibrary(root, ctx) {
   function showList(kind, count) {
     mode = kind;
     // The album column (a wide list): not for groups, nor inside one album.
-    listEl.dataset.album = (kind === 'groups' || (crumb && crumb.field === 'album')) ? 'off' : 'on';
+    listEl.dataset.album = (kind === 'groups' || isAlbumCrumb()) ? 'off' : 'on';
+    // (an album's page: numbers in the bezels — mobile.css)
+    listEl.dataset.num = kind === 'tracks' && isAlbumCrumb() ? 'on' : 'off';
     measureChrome();
     vl.setCount(count);
     vl.render(true);
@@ -426,12 +515,24 @@ export function mountLibrary(root, ctx) {
   groupBar.addEventListener('click', (e) => {
     const chip = e.target.closest('.m-group-chip');
     if (!chip) return;
-    group = chip.dataset.g;
-    crumb = null;
-    [...groupBar.children].forEach(c => c.classList.toggle('active', c === chip));
-    saveFolders();
+    chooseChip(chip.dataset.g);
     render();
   });
+  // Another chip: its list from the top, without the last one's filter; the
+  // choice is kept on the device (the Library opens on it next time).
+  // (``remember`` false: a group another view opened here — the chip the user
+  // chose stays the one kept)
+  const CHIP_KEY = 'sb_m_lib_chip';
+  function chooseChip(g, { remember = true } = {}) {
+    group = g;
+    crumb = null;
+    groupSnap = null;
+    gFilter = '';
+    gFilterIn.value = '';
+    [...groupBar.children].forEach(c => c.classList.toggle('active', c.dataset.g === g));
+    if (remember) { try { localStorage.setItem(CHIP_KEY, g); } catch (_) { /* storage off: not kept */ } }
+    saveFolders();
+  }
 
   // Back: one level up.  While a history entry stands for the level (see
   // "History" below), Back goes through it, so the system Back and this key
@@ -478,6 +579,7 @@ export function mountLibrary(root, ctx) {
   // Show: the same rows — their flags are re-read in place, the scroll kept.
   document.addEventListener('soniqboom:availability-changed', (e) => {
     const d = (e && e.detail) || {};
+    snapStale();                               // (the group list kept for Back: its counts may move)
     if (d.mode === 'hide' || d.prevMode === 'hide' || d.removed
         || d.unplayable === 'hide' || d.prevUnplayable === 'hide') { render(); return; }
     // (a folder lists every file — tracks that can't play are marked there,
@@ -501,6 +603,7 @@ export function mountLibrary(root, ctx) {
   // Events in a burst are answered once.
   let _rereadTimer = null, _rereading = false, _rereadAgain = false;
   document.addEventListener('soniqboom:catalogue-changed', () => {
+    snapStale();                               // (a group list kept for Back: read again once shown)
     clearTimeout(_rereadTimer);
     _rereadTimer = setTimeout(rereadInPlace, 600);
   });
@@ -608,22 +711,30 @@ export function mountLibrary(root, ctx) {
   }
 
   async function rereadGroups() {
-    const gen = viewGen, shown = groupItems;
+    const gen = viewGen, all = groupAll;
     const res = await fetch(GROUP_ENDPOINTS[group]);
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const items = await res.json();
-    if (gen !== viewGen || groupItems !== shown || mode !== 'groups') return;
-    if (!Array.isArray(items) || _same(items, shown)) return;
+    if (gen !== viewGen || groupAll !== all || mode !== 'groups') return;
+    if (!Array.isArray(items) || _same(items, all)) return;
     if (!items.length) { render(); return; }              // (nothing left: the empty note)
-    // The rows already showing an entry that did not change keep their paint.
-    const before = new Map(shown.map((it) => [JSON.stringify(it), it]));
-    groupItems = items.map((it) => before.get(JSON.stringify(it)) || it);
+    // The rows already showing an entry that did not change keep their paint
+    // (and the filter shows the new list through the same text).
+    const before = new Map(all.map((it) => [JSON.stringify(it), it]));
+    groupAll = items.map((it) => before.get(JSON.stringify(it)) || it);
+    groupItems = filterItems(groupAll, groupName, gFilter);
     vl.setCount(groupItems.length);
     vl.render(true);
+    paintGroupFilter();
+    paintGroupEmpty();
+    paintAz();
   }
 
   // ── Render dispatcher ────────────────────────────────────────────────
-  function render() {
+  // ``restore``: a group list kept when one of its groups was opened (Back
+  // shows it again — groupSnap) or the playlists' place: no request for the
+  // group list, its filter and scroll as they were.
+  function render({ restore = null } = {}) {
     cleanupGestures();
     // The same folder (or the Folders home) drawn again in place — a re-read,
     // a drive that came back — keeps its scroll position.
@@ -634,6 +745,7 @@ export function mountLibrary(root, ctx) {
     // first Scene entries since: the chips are asked again)
     if (!crumb && !inFolder()) revealSceneChips();
     delete emptyEl.dataset.kind;
+    _errRetry = null;
     vl.reset();
     mode = null;
     shownLevel = undefined;
@@ -652,6 +764,14 @@ export function mountLibrary(root, ctx) {
       headEl.classList.add('hidden');
       plainCrumb(crumb ? crumb.label : '');
     }
+    // (the ⋯ of the Play / Shuffle head: a folder's only)
+    headMore.classList.toggle('hidden', !inF);
+    // The group filter: a group list's only; the A–Z strip: once a list by
+    // name is shown (paintAz).
+    const groupList = !inF && !crumb && group !== 'all' && group !== 'folders' && group !== 'playlists';
+    gFilterRow.classList.toggle('hidden', !groupList);
+    azShow(false);
+    crumbMulti = false;
 
     if (group === 'folders') {
       crumbBar.classList.toggle('hidden', !inF);
@@ -666,7 +786,7 @@ export function mountLibrary(root, ctx) {
         loadPlaylistTracks();
       } else {
         crumbBar.classList.add('hidden');
-        loadPlaylistList();
+        loadPlaylistList(restore);
       }
       return;
     }
@@ -674,16 +794,35 @@ export function mountLibrary(root, ctx) {
     if (group === 'all' || crumb) {
       crumbBar.classList.toggle('hidden', !crumb);
       if (crumb) crumbText.textContent = crumb.label;
+      // All, a group's tracks: Play / Shuffle head them (hidden again when none
+      // come; an album picked by one of its tracks: once its rows are here —
+      // its Play / Shuffle queue them).
+      if (crumb && crumb.of) paintListHead(0);
+      else paintListHead(crumb ? crumb.count : null);
       loadTrackPage();
     } else {
       crumbBar.classList.add('hidden');
-      loadGroupList();
+      if (restore && restore.group === group && Array.isArray(restore.all)) restoreGroupList(restore);
+      else loadGroupList();
     }
   }
 
+  function isAlbumCrumb() { return !!(crumb && crumb.field === 'album' && !crumb.url); }
+  function snapStale() { if (groupSnap) groupSnap.stale = true; }
+  document.addEventListener('sb:m-playlists-changed', snapStale);
+
   // ── Playlists (CRUD) ─────────────────────────────────────────────────
-  async function loadPlaylistList() {
+  // Back from a playlist: the list kept when it was opened (``restore.pls``)
+  // shows again where it was, with no request — unless something changed it
+  // meanwhile (``stale``: a playlist edited or added to here, a smart one
+  // opened — playing moves what it holds —, the library changed).
+  async function loadPlaylistList(restore = null) {
     const gen = viewGen;
+    if (restore && restore.group === 'playlists' && Array.isArray(restore.pls) && !restore.stale) {
+      renderPlaylistList(restore.pls);
+      root.scrollTop = restore.scrollTop || 0;
+      return;
+    }
     loadEl.classList.remove('hidden');
     try {
       const res = await fetch('/api/playlists');
@@ -691,6 +830,8 @@ export function mountLibrary(root, ctx) {
       const pls = await res.json();
       if (gen !== viewGen) return;
       renderPlaylistList(Array.isArray(pls) ? pls : (pls.playlists || []));
+      // (Back from a playlist: where the list was)
+      if (restore && restore.group === 'playlists') root.scrollTop = restore.scrollTop || 0;
     } catch (err) {
       console.error('Playlist load failed', err);
       showLoadError(gen);
@@ -700,7 +841,9 @@ export function mountLibrary(root, ctx) {
   }
 
   // The (short) list of playlists is plain rows, not the virtual list.
+  let _plShown = null;                 // (the playlists listed: kept for a Back)
   function renderPlaylistList(pls) {
+    _plShown = pls;
     emptyEl.classList.add('hidden');
     // "New playlist" affordance always at the top.
     const newRow = document.createElement('div');
@@ -749,12 +892,13 @@ export function mountLibrary(root, ctx) {
           <div class="m-row-art"><span>${p.smart ? '⚡' : '🎵'}</span></div>
           <div class="m-row-meta">
             <div class="m-row-title">${esc(p.name || 'Playlist')}</div>
-            <div class="m-row-artist">${countTracks(p.track_count || 0)}${p.smart ? ' · smart' : ''}${sub}</div>
+            <div class="m-row-artist">${p.smart ? 'Smart playlist' : countTracks(p.track_count || 0)}${sub}</div>
           </div>
           <span class="m-row-chev" aria-hidden="true">›</span>
         </div>`;
       const cleanup = attachRowGestures(row, {
         onTap: () => {
+          groupSnap = { group: 'playlists', scrollTop: root.scrollTop, pls: _plShown, stale: !!p.smart };
           crumb = { label: p.name, playlistId: p.id, smart: !!p.smart, readOnly: !!p.read_only };
           render();
         },
@@ -909,6 +1053,11 @@ export function mountLibrary(root, ctx) {
       const pl = await res.json();
       if (gen !== viewGen) return;
       const plTracks = (pl && (pl.tracks || pl.items)) || [];
+      // (its count in the list kept for Back no longer right — changed on
+      // another device, say: that list is read again on Back)
+      const shown = groupSnap && Array.isArray(groupSnap.pls)
+        ? groupSnap.pls.find((x) => x && x.id === crumb.playlistId) : null;
+      if (shown && Number(shown.track_count || 0) !== plTracks.length) snapStale();
       renderPlaylistTracks(plTracks);
     } catch (err) {
       console.error('Playlist tracks load failed', err);
@@ -926,6 +1075,7 @@ export function mountLibrary(root, ctx) {
       return;
     }
     emptyEl.classList.add('hidden');
+    paintListHead(tracks.length);
     showList('pltracks', tracks.length);
     // Drag-handle reorder (regular playlists only) — the drag snaps the row back,
     // so onReorder re-renders in the new order and persists it.  The rows are a
@@ -965,6 +1115,7 @@ export function mountLibrary(root, ctx) {
       });
       if (!r.ok) throw new Error();
       ctx.toast('Removed');
+      snapStale();                           // (its count in the list kept for Back)
       render();
     } catch { ctx.toast('Could not remove', 'error'); }
   }
@@ -972,15 +1123,16 @@ export function mountLibrary(root, ctx) {
   // ── Track list (flat or filtered) ─────────────────────────────────────
   async function loadTrackPage() {
     if (loadingGen === viewGen || exhausted) return;
+    if (crumb && crumb.of) { loadAlbumOf(); return; }
     const gen = viewGen;
+    const first = offset === 0;
     loadingGen = gen;
     if (offset === 0) loadEl.classList.remove('hidden');
 
     let url;
     if (crumb) {
-      const params = new URLSearchParams({ limit: String(PAGE_SIZE), offset: String(offset) });
-      params.set(crumb.field, crumb.value);
-      if (crumb.extraField) params.set(crumb.extraField, crumb.extraValue);
+      const params = new URLSearchParams({ ...crumbOrdered(), limit: String(PAGE_SIZE), offset: String(offset),
+                                           fields: 'list' });
       url = `${crumb.url || '/api/search/filter'}?${params}`;
     } else {
       url = `/api/tracks?limit=${PAGE_SIZE}&offset=${offset}&fields=list`;
@@ -1000,27 +1152,148 @@ export function mountLibrary(root, ctx) {
           emptyEl.textContent = crumb ? 'No tracks here.'
             : 'No tracks yet — add music from the desktop app.';
           emptyEl.classList.remove('hidden');
+          paintListHead(0);
         }
       } else {
         emptyEl.classList.add('hidden');
         // (where each row stands in the server's order, for "play from here")
         page.forEach((t, i) => { if (t && typeof t === 'object') _posOf.set(t, offset + i); });
         const rows = _unseen(tracks, page);   // (only the rows the list does not hold)
+        noteAlbumRows(rows);
         if (rows.length) appendTracks(rows);
         offset += page.length;
         if (page.length < PAGE_SIZE) exhausted = true;
+        if (first) noteListSize(gen);
         // A page that added nothing moved no row into view: no scroll will
         // ask for the next one.
         again = !rows.length && !exhausted;
       }
     } catch (err) {
       console.error('Library load failed', err);
-      if (offset === 0) showLoadError(gen);
+      if (offset === 0 && gen === viewGen) { paintListHead(0); showLoadError(gen); }
     } finally {
       if (loadingGen === gen) loadingGen = -1;
       if (gen === viewGen) loadEl.classList.add('hidden');
     }
     if (again && gen === viewGen) loadTrackPage();
+  }
+
+  // An album found to be on several discs: its numbers say the disc too (the
+  // rows painted before repaint).
+  function noteAlbumRows(rows) {
+    if (!isAlbumCrumb() || crumbMulti || !isMultiDisc(rows)) return;
+    crumbMulti = true;
+    for (const r of vl.rows()) r.__item = null;
+  }
+
+  // An album opened by one of its tracks that has no album artist
+  // (``crumb.of``): every track of the name, in album order, and the album
+  // the desktop's Album link opens — a compilation folder whole, else the
+  // track's artist's own (../lists.js albumOfTrack).  Its rows are the whole
+  // list (Play / Shuffle / a row's tap queue them as a playlist's are).  A
+  // name on more tracks than one read holds is read page after page
+  // (readAlbumPages); only a name on ALBUM_MAX tracks or more lists the
+  // track's artist's tracks of it, page by page (the desktop does the same).
+  const ALBUM_READ = 2000;                 // (/api/search/filter's cap)
+  const ALBUM_MAX = 100000;                // (the desktop's _COMPOSER_MAX)
+  // [m-album-read:begin] — tests/js/m_album_scope.test.mjs runs this region as is
+  // Every track of an album name: ``first`` (its first read), then page after
+  // page of ``read(offset)`` while a page comes back full (``page`` rows), up
+  // to ``max`` rows — in the server's album order.  null when ``live()`` turned
+  // false meanwhile (another list opened: no more pages).
+  async function readAlbumPages(first, read, page, max, live) {
+    const all = first.slice();
+    let last = first;
+    while (last.length >= page && all.length < max) {
+      last = await read(all.length);
+      if (!live()) return null;
+      if (!Array.isArray(last)) throw new Error('bad page');
+      all.push(...last);
+    }
+    return all;
+  }
+  // [m-album-read:end]
+  async function loadAlbumOf() {
+    const gen = viewGen, c = crumb, of = c.of;
+    let handed = false;                    // (to loadTrackPage: its load now)
+    loadingGen = gen;
+    loadEl.classList.remove('hidden');
+    try {
+      const params = new URLSearchParams({ album: c.value, order: 'album', fields: 'list',
+                                           limit: String(ALBUM_READ) });
+      const readAt = async (off) => {
+        params.set('offset', String(off));
+        const res = await fetch(`/api/search/filter?${params}`);
+        const rows = res.ok ? await res.json() : null;
+        if (gen === viewGen && !Array.isArray(rows)) throw new Error(`HTTP ${res.status}`);
+        return rows;
+      };
+      const first = await readAt(0);
+      if (gen !== viewGen) return;
+      const all = await readAlbumPages(first, readAt, ALBUM_READ, ALBUM_MAX, () => gen === viewGen);
+      if (!all || gen !== viewGen) return;
+      const artist = String(of.artist || '').trim();
+      if (all.length >= ALBUM_MAX) {
+        delete c.of;
+        delete c.count;                    // (the album's: this list's is counted)
+        if (artist) {
+          c.extraField = 'artist';
+          c.extraValue = artist;
+          c.label = `${artist} \u2014 ${c.value}`;
+          crumbText.textContent = c.label;
+        }
+        loadingGen = -1;
+        handed = true;
+        loadTrackPage();
+        return;
+      }
+      // (the track's own row — its folder, its numbers — when the read has it)
+      const me = all.find((t) => t && t.id === of.id) || of;
+      const pick = albumOfTrack(me, all);
+      c.label = pick.whole || !artist ? c.value : `${artist} \u2014 ${c.value}`;
+      crumbText.textContent = c.label;
+      c.count = pick.rows.length;
+      exhausted = true;
+      offset = pick.rows.length;
+      if (!pick.rows.length) {
+        emptyEl.textContent = 'No tracks here.';
+        emptyEl.classList.remove('hidden');
+        paintListHead(0);
+        return;
+      }
+      emptyEl.classList.add('hidden');
+      pick.rows.forEach((t, i) => { if (t && typeof t === 'object') _posOf.set(t, i); });
+      noteAlbumRows(pick.rows);
+      appendTracks(pick.rows);
+      paintListHead(c.count);
+    } catch (err) {
+      console.error('Library load failed', err);
+      if (gen === viewGen) paintListHead(0);
+      showLoadError(gen);
+    } finally {
+      if (!handed) {
+        if (loadingGen === gen) loadingGen = -1;
+        if (gen === viewGen) loadEl.classList.add('hidden');
+      }
+    }
+  }
+
+  // The size said under Play / Shuffle of a list opened without one (All; a
+  // group Now Playing or the Search opened): the list itself when it came
+  // whole in its first page, else the server's count of the same filter.
+  function noteListSize(gen) {
+    if (gen !== viewGen || (crumb && (crumb.playlistId || crumb.of))) return;
+    if (crumb && typeof crumb.count === 'number' && crumb.count > 0) return;
+    if (exhausted) { setListSize(offset); return; }
+    const p = new URLSearchParams(crumbFilter()).toString();
+    fetch(`/api/tracks/count${p ? `?${p}` : ''}`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((j) => { if (gen === viewGen && j && Number(j.visible) > 0) setListSize(Number(j.visible)); })
+      .catch(() => { /* not said */ });
+  }
+  function setListSize(n) {
+    if (crumb) crumb.count = n;
+    paintListHead(n);
   }
 
   // "Play from here": build the queue as a bounded forward WINDOW fetched from
@@ -1033,20 +1306,40 @@ export function mountLibrary(root, ctx) {
   // with shuffle on, through a seeded shuffle of EVERY track matching the filter
   // (a fixed 500-row window made shuffle pick only among those 500).
   const QUEUE_WINDOW = 100;
-  async function playFrom(startIdx) {
+  const HEAD_SETTLE_MS = 500;     // (paintListHead)
+  // A group's filter (the shuffle's params), and the same in the list's order
+  // (an album's: ``order=album`` — the page, the queue and Play alike).
+  function crumbFilter() {
     const filter = {};
-    if (crumb) {
+    if (crumb && crumb.field) {
       filter[crumb.field] = crumb.value;
       if (crumb.extraField) filter[crumb.extraField] = crumb.extraValue;
     }
-    const orderedUrl = crumb ? (crumb.url || '/api/search/filter') : '/api/tracks';
-    const source = {
-      ordered: { url: orderedUrl, params: filter },
+    return filter;
+  }
+  function crumbOrdered() {
+    return isAlbumCrumb() ? { ...crumbFilter(), order: 'album' } : crumbFilter();
+  }
+  // The queue source of the list shown (All, or a group's tracks).
+  function listSource() {
+    const filter = crumbFilter();
+    return {
+      ordered: { url: crumb ? (crumb.url || '/api/search/filter') : '/api/tracks', params: crumbOrdered() },
       shuffle: { url: '/api/tracks/shuffled', params: filter },
+      // (the player's total ends the list's paging — the group's count is
+      // only said: ``count``)
       total: null,
-      offset: startIdx,
+      count: crumb && typeof crumb.count === 'number' && crumb.count > 0 ? crumb.count : null,
       label: crumb ? crumb.label : 'All Tracks',
     };
+  }
+  async function playFrom(startIdx) {
+    // (an album picked by one of its tracks: its rows are the whole list)
+    if (crumb && crumb.of) { Player.setQueue(tracks, startIdx); return; }
+    const base = listSource();
+    const orderedUrl = base.ordered.url;
+    const filter = base.ordered.params;
+    const source = { ...base, total: null, offset: startIdx };
     const pick = tracks[startIdx];
     // The window starts where the row stood in the server's order when its
     // page came — further on than its place in this list once repeated rows
@@ -1126,14 +1419,16 @@ export function mountLibrary(root, ctx) {
   };
   async function loadGroupList() {
     const gen = viewGen;
+    groupField = fieldMap[group];
+    paintGroupFilter();
     loadEl.classList.remove('hidden');
     try {
       const res = await fetch(GROUP_ENDPOINTS[group]);
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const items = await res.json();
       if (gen !== viewGen) return;
-      groupItems = Array.isArray(items) ? items : [];
-      groupField = fieldMap[group];
+      groupAll = Array.isArray(items) ? items : [];
+      groupItems = filterItems(groupAll, groupName, gFilter);
       renderGroupItems();
     } catch (err) {
       console.error('Group load failed', err);
@@ -1143,6 +1438,21 @@ export function mountLibrary(root, ctx) {
     }
   }
 
+  // Back from a group's tracks: the list as it was left — no request; a list
+  // the library changed under meanwhile is read again in place after.
+  function restoreGroupList(snap) {
+    groupField = fieldMap[group];
+    gFilter = snap.filter || '';
+    groupAll = snap.all;
+    groupItems = filterItems(groupAll, groupName, gFilter);
+    renderGroupItems();
+    root.scrollTop = snap.scrollTop || 0;
+    vl.render(false);
+    placeAz();
+    if (snap.stale) rereadGroups().catch((err) => console.error('Library re-read failed', err));
+  }
+  function groupName(item) { return groupValue(item).display; }
+
   // Each aggregation uses a slightly different schema.
   function groupValue(item) {
     const value = item[groupField === 'year_min' ? 'year' : groupField] ?? item.label ?? '';
@@ -1150,17 +1460,155 @@ export function mountLibrary(root, ctx) {
   }
 
   function renderGroupItems() {
-    if (!groupItems.length) {
+    paintGroupFilter();
+    if (!groupAll.length) {
       emptyEl.classList.remove('hidden');
       emptyEl.textContent = 'Nothing here yet.';
+      azShow(false);
       return;
     }
-    emptyEl.classList.add('hidden');
     showList('groups', groupItems.length);
+    paintGroupEmpty();
+    paintAz();
   }
+
+  // ── The filter over a group list ──
+  // What is typed must begin a word of the name (folders.js: case and accents
+  // don't count; a script without spaces matches anywhere).  It filters the
+  // list as it is (no request) and is kept with it across a group opened and
+  // Back; another chip starts without it.
+  const FILTER_WHAT = {
+    artists: 'artists', album_artists: 'album artists', albums: 'albums', genres: 'genres',
+    years: 'years', composers: 'composers', games: 'games', platforms: 'platforms', parties: 'parties',
+  };
+  function paintGroupFilter() {
+    const what = FILTER_WHAT[group] || 'this list';
+    const ph = `Filter ${what}`;
+    if (gFilterIn.placeholder !== ph) { gFilterIn.placeholder = ph; gFilterIn.setAttribute('aria-label', ph); }
+    if (gFilterIn.value !== gFilter && !_gComposing) gFilterIn.value = gFilter;
+    gFilterNum.textContent = gFilter && groupAll.length
+      ? `${groupItems.length.toLocaleString()} of ${groupAll.length.toLocaleString()}` : '';
+  }
+  function paintGroupEmpty() {
+    if (gFilter && groupAll.length && !groupItems.length) {
+      emptyEl.textContent = `Nothing here matches “${gFilter.trim()}”.`;
+      emptyEl.classList.remove('hidden');
+    } else if (mode === 'groups') {
+      emptyEl.classList.add('hidden');
+    }
+  }
+  function applyGroupFilter() {
+    if (gFilterIn.value === gFilter) return;
+    gFilter = gFilterIn.value;
+    // (typed while the list loads: it applies when the list comes)
+    if (mode !== 'groups') return;
+    groupItems = filterItems(groupAll, groupName, gFilter);
+    for (const row of vl.rows()) row.__item = null;
+    vl.setCount(groupItems.length);
+    root.scrollTop = 0;
+    vl.render(true);
+    paintGroupFilter();
+    paintGroupEmpty();
+    paintAz();
+  }
+  let _gComposing = false;
+  gFilterIn.addEventListener('compositionstart', () => { _gComposing = true; });
+  gFilterIn.addEventListener('compositionend', () => { _gComposing = false; applyGroupFilter(); });
+  gFilterIn.addEventListener('input', (e) => { if (_gComposing || e.isComposing) return; applyGroupFilter(); });
+  gFilterIn.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') { e.preventDefault(); gFilterIn.value = ''; applyGroupFilter(); }
+    else if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); gFilterIn.blur(); }
+  });
+
+  // ── The A–Z strip ──
+  // At the right edge of a long group list by name: a finger on it (or a
+  // drag along it) brings the first row of that letter to the top — the
+  // nearest letter after it when none files under it (lists.js).  Letters
+  // with no row are dimmed.  The letter under the finger shows large beside
+  // the strip while it is held.
+  let _azInitials = null;          // groupItems' letters (per list shown)
+  let _azWanted = false;           // a list the strip belongs beside (placeAz: room for it)
+  const AZ_MIN_PX = 27 * 11;       // (less: letters too close to read or hit — a landscape phone)
+  function azInitials() {
+    if (!_azInitials || _azInitials.items !== groupItems) {
+      _azInitials = { items: groupItems, list: groupItems.map((it) => initialOf(groupName(it))) };
+    }
+    return _azInitials.list;
+  }
+  function azShow(on) {
+    if (!on) _azWanted = false;
+    azEl.classList.toggle('hidden', !on);
+    root.classList.toggle('m-az-on', on);
+    if (!on) azBubble.classList.remove('on');
+  }
+  function paintAz() {
+    const on = mode === 'groups' && AZ_GROUPS.has(group) && groupItems.length > AZ_MIN_ROWS;
+    if (!on) { azShow(false); return; }
+    _azWanted = true;
+    const have = new Set(azInitials());
+    for (const b of azEl.querySelectorAll('.m-az-letter')) b.classList.toggle('m-az-off', !have.has(b.dataset.ch));
+    placeAz();
+  }
+  // The strip spans the list's part of the screen: under the chips and the
+  // filter, down to the view's foot — where that is tall enough for its letters.
+  function placeAz() {
+    if (!_azWanted) return;
+    const r = root.getBoundingClientRect();
+    if (!(r.height > 0)) return;
+    const room = r.bottom - (r.top + barH);
+    const fits = room >= AZ_MIN_PX;
+    azEl.classList.toggle('hidden', !fits);
+    root.classList.toggle('m-az-on', fits);
+    if (!fits) { azBubble.classList.remove('on'); return; }
+    azEl.style.top = `${Math.round(r.top + barH)}px`;
+    azEl.style.bottom = `${Math.max(0, Math.round(window.innerHeight - r.bottom))}px`;
+  }
+  function azJump(ch) {
+    const idx = indexForLetter(azInitials(), ch);
+    azBubble.textContent = ch;
+    azBubble.classList.add('on');
+    if (idx >= 0) vl.scrollToIndex(idx, 'start');
+  }
+  let _azPointer = null, _azLast = '';
+  function azLetterAt(clientY) {
+    const r = azEl.getBoundingClientRect();
+    return letterAt(clientY - r.top, r.height);
+  }
+  azEl.addEventListener('pointerdown', (e) => {
+    if (e.button > 0) return;
+    e.preventDefault();
+    _azPointer = e.pointerId;
+    try { azEl.setPointerCapture(e.pointerId); } catch (_) { /* old engine */ }
+    _azLast = azLetterAt(e.clientY);
+    azJump(_azLast);
+  });
+  azEl.addEventListener('pointermove', (e) => {
+    if (e.pointerId !== _azPointer) return;
+    const ch = azLetterAt(e.clientY);
+    if (ch !== _azLast) { _azLast = ch; azJump(ch); }
+  });
+  const azEnd = (e) => {
+    if (e.pointerId !== _azPointer) return;
+    _azPointer = null;
+    azBubble.classList.remove('on');
+  };
+  azEl.addEventListener('pointerup', azEnd);
+  azEl.addEventListener('pointercancel', azEnd);
+  azEl.addEventListener('lostpointercapture', azEnd);
+  // (a screen reader's double tap, a switch: a click on a letter's key)
+  azEl.addEventListener('click', (e) => {
+    const b = e.target.closest && e.target.closest('.m-az-letter');
+    if (!b || _azPointer != null || e.detail > 0) return;
+    azJump(b.dataset.ch);
+    setTimeout(() => azBubble.classList.remove('on'), 600);
+  });
+  window.addEventListener('resize', placeAz);
 
   function openGroup(item) {
     const { value, display } = groupValue(item);
+    // The list as it is left: Back shows it again (no request).
+    groupSnap = mode === 'groups' && groupAll.length
+      ? { group, all: groupAll, filter: gFilter, scrollTop: root.scrollTop, stale: false } : null;
     if (groupField === 'year_min') {
       // Exact-year filter via year_min + year_max
       crumb = {
@@ -1173,6 +1621,16 @@ export function mountLibrary(root, ctx) {
       // with no value is no filter at all: it listed, played and shuffled the
       // whole library.)
       crumb = { label: display, field: 'untagged', value: groupField, url: '/api/tracks' };
+    } else if (groupField === 'album' && item.of && typeof item.of === 'object') {
+      // One album of the name, by one of its tracks (Now Playing's "Go to
+      // album", a Search album row) — as the desktop's Album link opens it:
+      // by the track's album artist when it has one; else every track of the
+      // name is read and ``albumOfTrack`` picks the album (loadAlbumOf).
+      const aa = String(item.of.album_artist || '').trim();
+      crumb = aa
+        ? { label: `${aa} \u2014 ${display}`, field: 'album', value: String(value),
+            extraField: 'album_artist', extraValue: aa }
+        : { label: display, field: 'album', value: String(value), of: item.of };
     } else if (groupField === 'artist' && item.composer) {
       // An Artists row of a scene musician folds every spelling of his name
       // (the server's composer identity): its tracks are the composer's —
@@ -1181,6 +1639,8 @@ export function mountLibrary(root, ctx) {
     } else {
       crumb = { label: display, field: groupField, value: String(value) };
     }
+    // (said under Play / Shuffle: the group's count)
+    crumb.count = Number(item.count) || null;
     render();
   }
 
@@ -1307,11 +1767,20 @@ export function mountLibrary(root, ctx) {
   // the top (an entry left over is taken out — quietly).
   function syncHistory() {
     if (!isActive()) return;
+    // (an entry of ours an earlier page load put in, reached after this view
+    // mounted — a reload on Now Playing opened from inside a group, then its
+    // tab: ours, taken out below unless a level stands for it)
+    try {
+      if (!_pushed && history.state && history.state[SENTINEL] && !history.state.sbSheet) _pushed = true;
+    } catch (_) { /* no history */ }
     if (inDrill()) { arm(); return; }
     if (armed()) { _consume = true; try { history.back(); } catch (_) { _consume = false; } }
   }
   window.addEventListener('popstate', (e) => {
     if (e && e.sbSheet) return;            // (the action sheet's own entry: app.js closed it)
+    // (a view's entry — Now Playing, Settings: app.js switched views; one this
+    // view's own Back led to is no longer awaited)
+    if (e && e.sbView) { _consume = false; return; }
     if (_consume) { _consume = false; arm(); return; }
     if (!isActive()) return;
     if (ctx.sheetOpen && ctx.sheetOpen()) { ctx.hideSheet(); arm(); return; }
@@ -1329,16 +1798,55 @@ export function mountLibrary(root, ctx) {
   // chosen list (the Folders home, the artists …), and then to its first row.
   root.addEventListener('viewreselect', () => {
     if (inFolder()) { goToDepth(0); return; }
-    if (crumb) { crumb = null; render(); return; }
+    if (crumb) { crumb = null; render({ restore: groupSnap && { ...groupSnap, scrollTop: 0 } }); return; }
     try { root.scrollTo({ top: 0, behavior: 'smooth' }); } catch (_) { root.scrollTop = 0; }
   });
 
   // One level up: the folder it was opened from (or the home, or out of a group).
   function up() {
     if (inFolder()) { goToDepth(fStack.length - 1); return true; }
-    if (crumb) { crumb = null; render(); return true; }
+    if (crumb) {
+      // (the list it was opened from, as it was left — groupSnap; a group
+      // another view opened with a way back — the Search's rows — goes back
+      // there, the chip's list under it)
+      const snap = groupSnap && groupSnap.group === group ? groupSnap : null;
+      const back = crumb.back;
+      crumb = null;
+      render({ restore: snap });
+      if (back) back();
+      return true;
+    }
     return false;
   }
+
+  // Another view opens a group here (Now Playing's "Go to artist / album"):
+  // {kind: 'artist' | 'album_artist' | 'album' | 'genre', value} → that chip,
+  // (``composer``: an Artists row of a scene musician — his tracks; ``of``:
+  // the track an album is opened by — that one album, not every album of the
+  // name; ``count``: the group's size, when the caller knows it)
+  // that group's tracks; Back goes to the chip's list — or, with ``back`` (a
+  // function: the Search's rows), there.  The caller shows the Library first
+  // (ctx.navigate).  The open folders stay kept (as with a chip's tap).
+  const KIND_CHIP = { artist: 'artists', album_artist: 'album_artists', album: 'albums', genre: 'genres' };
+  document.addEventListener('sb:m-open-group', (e) => {
+    const d = (e && e.detail) || {};
+    const g = KIND_CHIP[d.kind];
+    const value = d.value == null ? '' : String(d.value);
+    if (!g || !value.trim()) return;
+    chooseChip(g, { remember: false });     // (the chip the user chose stays the one kept)
+    groupField = fieldMap[g];
+    mode = null;                             // (no group list is left: Back reads it)
+    openGroup({ [groupField]: value, ...(d.label ? { label: String(d.label) } : {}),
+                ...(g === 'artists' && d.composer ? { composer: String(d.composer) } : {}),
+                ...(g === 'albums' && d.of && typeof d.of === 'object' ? { of: d.of } : {}),
+                ...(Number(d.count) > 0 ? { count: Number(d.count) } : {}) });
+    if (crumb && typeof d.back === 'function') crumb.back = d.back;
+    // (focus was on the other view's key, hidden now: the Back key takes it)
+    requestAnimationFrame(() => {
+      const a = document.activeElement;
+      if (!a || a === document.body || !a.offsetParent) backBtn.focus({ preventScroll: true });
+    });
+  });
   // Straight to the level ``n`` folders down (0: the Folders home): it comes
   // back where it was scrolled, the folder you came from flashing.
   function goToDepth(n) {
@@ -1769,19 +2277,15 @@ export function mountLibrary(root, ctx) {
       : `Couldn’t list this folder. The ${what} may be unreachable — its tracks are kept.`;
     const p = document.createElement('div');
     p.textContent = msg;
-    const retry = document.createElement('button');
-    retry.type = 'button';
-    retry.className = 'm-retry';
-    if (kind === 'gone') {
-      retry.textContent = 'Go up';
-      retry.addEventListener('click', () => { if (armed()) history.back(); else up(); });
-    } else {
-      retry.textContent = 'Try again';
-      retry.addEventListener('click', () => { forgetFolder(lv); refreshFolders(); });
-    }
+    const retry = kind === 'gone'
+      ? retryKey('Go up', () => { if (armed()) history.back(); else up(); })
+      : retryKey('Try again', () => { forgetFolder(lv); refreshFolders(); });
     emptyEl.replaceChildren(p, retry);
     emptyEl.dataset.kind = 'error';
     emptyEl.classList.remove('hidden');
+    if (kind !== 'gone') takeRetryFocus(retry);
+    // (the connection back, the page shown again: tried again by itself — autoRetry)
+    _errRetry = kind === 'gone' ? null : () => { forgetFolder(lv); return refreshFolders(); };
   }
 
   // The music folders read again (a drive or a share came back or went away,
@@ -1856,7 +2360,7 @@ export function mountLibrary(root, ctx) {
   }
   async function startSource(src, shuffle, key = null) {
     if (fBusy) return;                     // (a second tap while the first one starts)
-    const note = blockedNote(src.ordered.params.path);
+    const note = src.ordered.params.path ? blockedNote(src.ordered.params.path) : '';
     if (note) { ctx.toast(note); return; }
     fBusy = true;
     if (key) key.setAttribute('aria-busy', 'true');
@@ -1864,7 +2368,7 @@ export function mountLibrary(root, ctx) {
       const ok = shuffle ? await Player.playSource(src, { shuffle: true })
                          : await Player.playSource(src, { offset: 0, explicit: false });
       if (ok && shuffle) {
-        const total = Player.queueSource?.total ?? src.total;
+        const total = Player.queueSource?.total ?? src.total ?? src.count;
         ctx.toast(`Shuffling ${typeof total === 'number' && total > 0 ? countTracks(total) : 'every track'} · ${src.label}`);
       } else if (ok === false && !Player.lastStartAllOffline) {
         ctx.toast(shuffle ? 'Couldn’t start shuffle — try again.' : 'Couldn’t start playback — try again.', 'error');
@@ -1884,8 +2388,39 @@ export function mountLibrary(root, ctx) {
     const deep = sc.scope === 'deep';
     startSource(folderSource(lv.path, deep, folderLabel(lv.name), deep ? lv.deep : lv.total), shuffle, key);
   }
-  headPlay.addEventListener('click', () => playOpenFolder(false, headPlay));
-  headShuf.addEventListener('click', () => playOpenFolder(true, headShuf));
+  // All, a group's tracks or a playlist's: Play / Shuffle head them too (the
+  // ⋯ is a folder's).  ``n``: how many (the group's count), for the line under.
+  // (shown by a row's tap: the click that follows the finger's release lands
+  // on whatever is under it now — Play or Shuffle — and is not a press of it)
+  let _headAt = 0;
+  function paintListHead(n) {
+    const on = !inFolder() && (!!crumb || group === 'all') && (n == null || n > 0);
+    const was = !headEl.classList.contains('hidden');
+    if (on && !was) _headAt = performance.now();
+    headEl.classList.toggle('hidden', !on);
+    if (on) {
+      headPlay.lastElementChild.textContent = 'Play';
+      headShuf.lastElementChild.textContent = 'Shuffle';
+      headText.textContent = typeof n === 'number' && n > 0 ? countTracks(n) : '';
+    }
+    if (was !== on && mode) { measureChrome(); vl.render(true); }
+  }
+  function playList(shuffle, key) {
+    if (inFolder()) { playOpenFolder(shuffle, key); return; }
+    if ((!crumb && group !== 'all') || performance.now() - _headAt < HEAD_SETTLE_MS) return;
+    if (crumb && (crumb.playlistId || crumb.of)) {
+      // (a playlist is read whole, and an album picked by one of its tracks:
+      // its rows are the queue)
+      if (!tracks.length) return;
+      const ok = shuffle ? Player.setQueue(tracks, 0, { shuffle: true })
+                         : Player.setQueue(tracks, 0, { explicit: false });
+      if (ok !== false && shuffle) ctx.toast(`Shuffling ${countTracks(tracks.length)} · ${crumb.label}`);
+      return;
+    }
+    startSource(listSource(), shuffle, key);
+  }
+  headPlay.addEventListener('click', () => playList(false, headPlay));
+  headShuf.addEventListener('click', () => playList(true, headShuf));
   headMore.addEventListener('click', () => {
     const lv = curLevel();
     if (!lv) return;
@@ -2040,14 +2575,28 @@ export function mountLibrary(root, ctx) {
   });
 
   // Where the Folders key was left on this device: back there once the music
-  // folders are known (the Folders key chosen, or at its next press).
+  // folders are known (the Folders key chosen, or at its next press).  The
+  // chip chosen last opens (``sb_m_lib_chip``; before it was kept, only
+  // Folders was — ``sb_m_folders.open``).
   {
     const saved = loadSavedFolders();
     if (saved && saved.at) fPending = saved.at;
     if (saved && saved.last) fLastPending = saved.last;
-    if (saved && saved.open) {
-      group = 'folders';
-      [...groupBar.children].forEach((c) => c.classList.toggle('active', c.dataset.g === 'folders'));
+    let kept = null;
+    try { kept = localStorage.getItem(CHIP_KEY); } catch (_) { /* storage off */ }
+    const chip = kept ? groupBar.querySelector(`.m-group-chip[data-g="${CSS.escape(kept)}"]`) : null;
+    if (chip) group = kept;
+    else if (saved && saved.open) group = 'folders';
+    if (group !== 'all') {
+      const on = groupBar.querySelector(`.m-group-chip[data-g="${group}"]`);
+      [...groupBar.children].forEach((c) => c.classList.toggle('active', c === on));
+      if (on) {
+        on.classList.remove('hidden');     // (a Scene chip: shown while chosen — revealSceneChips)
+        requestAnimationFrame(() => {
+          const left = on.offsetLeft - 12;
+          if (left + on.offsetWidth > groupBar.clientWidth) groupBar.scrollLeft = left;
+        });
+      }
     }
   }
 

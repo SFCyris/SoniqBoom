@@ -25,6 +25,7 @@
 import { MobileRadio, metersOn } from '../radio-player.js';
 import { esc } from './_common.js';
 import { createStationLookup, stationQueryKey, STATIONS_LOAD_ERROR } from '../../station_lookup.js';
+import { autoRetry, retryFocus } from '../nav.js';
 
 const _probe = document.createElement('audio');
 
@@ -164,14 +165,27 @@ export function mountRadio(root, ctx) {
 
   searchIn.addEventListener('input', () => search());
 
-  // A failed load says so, with a Retry (not "No stations found").
+  // A failed load says so, with a Retry (not "No stations found") — which
+  // runs by itself too, once, when the connection comes back or the page or
+  // this view shows again (autoRetry, below).
+  // (the focus a pressed Retry held goes to the tab shown — and back to the
+  // next Retry should the same load fail again: ``_retryFocusGen``)
+  let _retry = null, _retryFocusGen = -1;
   function showError(retry) {
     listEl.innerHTML = '';
     emptyEl.innerHTML = `${STATIONS_LOAD_ERROR} <button type="button" class="m-retry">Retry</button>`;
     emptyEl.dataset.kind = 'error';
-    emptyEl.querySelector('.m-retry').addEventListener('click', () => { announce(''); retry(); });
+    const key = emptyEl.querySelector('.m-retry');
+    key.addEventListener('click', () => {
+      announce('');
+      const had = retryFocus(key, () => root.querySelector('.m-group-chip.active'));
+      retry();
+      if (had) _retryFocusGen = loadGen;
+    });
     emptyEl.classList.remove('hidden');
     announce(`${STATIONS_LOAD_ERROR} Retry is below.`);
+    _retry = retry;
+    if (_retryFocusGen === loadGen) { _retryFocusGen = -1; key.focus({ preventScroll: true }); }
   }
 
   function search() {
@@ -436,6 +450,9 @@ export function mountRadio(root, ctx) {
 
   // Re-load favourites when the view is re-shown (a station favourited elsewhere).
   root.addEventListener('viewactive', () => { if (tab === 'favorites') load(); else loadPresets(); });
+  // (registered after: a reload above already took the error away)
+  autoRetry(root, () => !!_retry && emptyEl.dataset.kind === 'error' && !emptyEl.classList.contains('hidden'),
+            () => { const r = _retry; _retry = null; announce(''); return r && r(); });
   // Keep the active-row highlight in sync when the station changes (started,
   // switched, or stopped — from here, the mini-player, or Now Playing).
   MobileRadio.on('change', highlightPlaying);

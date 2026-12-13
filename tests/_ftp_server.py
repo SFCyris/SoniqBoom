@@ -9,7 +9,15 @@ offset) the tests assert against.  Opt-in misbehaviour: no ``SIZE``
 (``size=False``), the first ``abort_retrs`` RETRs cut after ``abort_after``
 bytes with a 426 reply, a per-IP connection cap (``max_conns``, 421 at the
 greeting; ``peak_conns`` records the most at once), no ``MLSD``
-(``mlsd=False``: LIST only).  ``commands`` counts every command by name.
+(``mlsd=False``: LIST only), the next ``mlsd_fail`` MLSD commands answered
+"425 PASV: Address already in use" (a busy NAS; only MLSDs of a folder
+whose path ends with ``mlsd_fail_path`` when set), LIST dates in ``ls``'s
+form for old files (``list_aged``: ``Mon DD  YYYY``, no time), every MLSD
+of a folder whose path ends with ``mlsd_refuse_path`` answered "550" (a
+folder whose MLSD always fails), every MDTM answered ``mdtm_reply``
+instead (e.g. "502 not implemented", "450 busy"), LIST dates printed
+``list_offset`` seconds off UTC (a server's local time).  ``commands``
+counts every command by name.
 """
 from __future__ import annotations
 
@@ -29,7 +37,10 @@ class FtpServer:
                  password: str | None = None, max_conns: int | None = None,
                  welcome: str | None = None, mlsd: bool = True,
                  mlsd_ascii_only: bool = False, oob_inline: bool = True,
-                 abor_silent: bool = False, mute_after_abort: bool = False) -> None:
+                 abor_silent: bool = False, mute_after_abort: bool = False,
+                 mlsd_fail: int = 0, mlsd_fail_path: str | None = None,
+                 list_aged: bool = False, mlsd_refuse_path: str | None = None,
+                 mdtm_reply: str | None = None, list_offset: int = 0) -> None:
         self.root = Path(root).resolve()
         self.rate = rate                 # bytes / s per transfer, None = unthrottled
         # 2: an interrupted RETR answers 426, then ABOR answers 226 (RFC 959);
@@ -43,6 +54,12 @@ class FtpServer:
         self.welcome = welcome           # extra greeting lines (a multi-line 220)
         self.mlsd = mlsd
         self.mlsd_ascii_only = mlsd_ascii_only   # refuse an MLSD sent in TYPE I
+        self.mlsd_fail = mlsd_fail       # the next this many MLSDs answer 425
+        self.mlsd_fail_path = mlsd_fail_path
+        self.list_aged = list_aged       # LIST dates as "Mon DD  YYYY"
+        self.mlsd_refuse_path = mlsd_refuse_path   # MLSDs of it answer 550
+        self.mdtm_reply = mdtm_reply     # every MDTM answers this line
+        self.list_offset = list_offset   # LIST dates this many seconds off UTC
         # False: urgent (OOB) data is not read inline, so the last byte of an
         # ``ABOR`` sent with MSG_OOB (ftplib's ``abort``) never reaches the
         # command reader and that ``ABOR`` goes unanswered until a later line
@@ -129,8 +146,23 @@ class FtpServer:
                         continue
                     with server._lock:
                         server.commands[cmd] += 1
+                    _fail425 = False
+                    if cmd == "MLSD" and server.mlsd:
+                        with server._lock:
+                            if server.mlsd_fail > 0 and (
+                                    server.mlsd_fail_path is None
+                                    or arg.rstrip("/").endswith(server.mlsd_fail_path)):
+                                server.mlsd_fail -= 1
+                                _fail425 = True
                     if cmd == "MLSD" and not server.mlsd:
                         self.reply("500 MLSD not understood")
+                    elif (cmd == "MLSD" and server.mlsd_refuse_path is not None
+                          and arg.rstrip("/").endswith(server.mlsd_refuse_path)):
+                        self.reply("550 MLSD refused for this folder")
+                    elif cmd == "MDTM" and server.mdtm_reply is not None:
+                        self.reply(server.mdtm_reply)
+                    elif _fail425:
+                        self.reply("425 PASV: Address already in use")
                     elif cmd == "MLSD" and server.mlsd_ascii_only and self.type == "I":
                         self.reply("504 MLSD only in ASCII mode")
                     elif cmd == "TYPE":
@@ -277,7 +309,10 @@ class FtpServer:
                             else:
                                 kind = "d" if c.is_dir() else "-"
                                 out.append(f"{kind}rw-r--r-- 1 u g {st.st_size} "
-                                           + time.strftime("%b %d %H:%M", time.gmtime(st.st_mtime))
+                                           + time.strftime("%b %d  %Y" if server.list_aged
+                                                           else "%b %d %H:%M",
+                                                           time.gmtime(st.st_mtime
+                                                                       + server.list_offset))
                                            + f" {c.name}")
                         try:
                             conn.sendall(("\r\n".join(out) + "\r\n").encode("utf-8"))

@@ -112,7 +112,7 @@ test('the spectrum label says why no per-voice meters come, in the server\'s wor
   assert.match(app, /function _vuFallbackText\(format, reason\) \{\n  return vuFallbackText\(format, reason, Auth\.isAdmin\);\n\}/);
   const make = (isAdmin) => (f, r) => vuFallbackText(f, r, isAdmin);
   const admin = make(true), user = make(false);
-  assert.equal(admin('TFMX Pro', 'off'), 'Spectrum — per-voice meters are turned off (gear → Renderers → Playback preparation)');
+  assert.equal(admin('TFMX Pro', 'off'), 'Spectrum — per-voice meters are turned off (Settings › Renderers › Playback preparation)');
   assert.equal(user('TFMX Pro', 'off'), 'Spectrum — per-voice meters are turned off on this server',
     'only an admin can reach Settings → Renderers');
   assert.equal(user('TFMX Pro', 'skipped'), 'Spectrum — per-voice meters not available for this tune');
@@ -136,9 +136,10 @@ test('the tune-part words the Modland guess tooltip and manual name are ones the
   const m = py.match(/_PART_WORDS = frozenset\(\{([\s\S]*?)\}\)/);
   assert.ok(m, '_PART_WORDS not found');
   const known = new Set([...m[1].matchAll(/"(\w+)"/g)].map((x) => x[1]));
+  // (the help shows under the row's label since the W3 redesign: <p class="setting-desc">)
   const tip = (read('soniqboom/frontend/index.html')
-    .match(/for="setting-modland-filename-game"[^\n]*data-tip="([^"]*)"/) || [])[1];
-  assert.ok(tip, 'tooltip not found');
+    .match(/for="setting-modland-filename-game"[^\n]*\n\s*<p class="setting-desc">([^<]*)<\/p>/) || [])[1];
+  assert.ok(tip, 'help text not found');
   const tipWords = (tip.match(/tune-part word such as ([^.]*)\./) || [])[1];
   assert.ok(tipWords, 'the tooltip names no tune-part words');
   const manual = read('docs/manual/index.html');

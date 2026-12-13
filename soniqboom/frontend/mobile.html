@@ -12,7 +12,9 @@
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <meta name="apple-mobile-web-app-title" content="SoniqBoom">
-  <meta name="theme-color" content="#1d1f22">
+  <!-- the browser's bar takes the top bar's own colour, in either scheme -->
+  <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#2a2c30">
+  <meta name="theme-color" media="(prefers-color-scheme: light)" content="#dfe1e4">
   <meta name="format-detection" content="telephone=no">
   <title>SoniqBoom</title>
   <link rel="manifest" href="/assets/manifest.webmanifest">
@@ -22,7 +24,7 @@
   <link rel="apple-touch-icon" sizes="167x167" href="/assets/icons/apple-touch-icon-167.png">
   <link rel="apple-touch-icon" sizes="152x152" href="/assets/icons/apple-touch-icon-152.png">
   <link rel="apple-touch-icon" sizes="120x120" href="/assets/icons/apple-touch-icon-120.png">
-  <link rel="stylesheet" href="/assets/css/mobile.css?v=39">
+  <link rel="stylesheet" href="/assets/css/mobile.css?v=41">
   <!-- Now Playing's meters and visuals (js/mobile/views/np_visuals.js) -->
   <link rel="stylesheet" href="/assets/css/mobile-visuals.css?v=5">
   <!-- The medium in the deck: the cassette, a floppy, a cartridge, a CD (np_medium.js; shared with the desktop) -->
@@ -162,6 +164,7 @@
     <div id="m-sheet-backdrop" class="m-sheet-backdrop hidden"></div>
     <div id="m-sheet" class="m-sheet hidden" role="dialog" aria-modal="true" aria-labelledby="m-sheet-title">
       <div class="m-sheet-header" id="m-sheet-title">Actions</div>
+      <p class="m-sheet-text" id="m-sheet-text" hidden></p>
       <ul id="m-sheet-actions" class="m-sheet-actions" role="none"></ul>
       <button id="m-sheet-cancel" class="m-sheet-cancel">Cancel</button>
     </div>

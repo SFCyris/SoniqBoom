@@ -173,7 +173,9 @@ def test_every_art_image_uses_the_static_path():
     builders = [(f, m.group(0)) for f, s in srcs.items()
                 for m in re.finditer(r"/api/art/\$\{[^}]+\}[^`'\"\s]*fallback=none", s)]
     assert len(builders) >= 16                     # desktop, phone, multi-room
-    assert all(re.search(r"\}/(sm|lg)\.jpg\?fallback=none", b) for _, b in builders), builders
+    # (a size or the list-row tier chosen at run time: ``${tier}``, ``${artTier(…)}``)
+    assert all(re.search(r"\}/(xs|sm|lg|\$\{(tier|artTier\(\w+\))\})\.jpg\?fallback=none", b)
+               for _, b in builders), builders
 
 
 def test_stored_cover_urls_go_through_the_static_path():

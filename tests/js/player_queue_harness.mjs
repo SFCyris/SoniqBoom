@@ -35,7 +35,9 @@ const FACTORY = new Function('env', `
   const Math = Object.create(globalThis.Math);
   Math.random = env.random;
   const audioListeners = {};
-  const audio = { pause() {}, play() { return Promise.resolve(); }, removeAttribute() {}, load() {},
+  const audio = { pause() { this.paused = true; }, play() { this.paused = false; return Promise.resolve(); }, load() {},
+                  paused: true,
+                  removeAttribute(k) { if (k === 'src') this.src = ''; },
                   getAttribute(k) { return k === 'src' ? (this.src || null) : null; },
                   addEventListener(ev, fn) { (audioListeners[ev] ||= []).push(fn); },
                   currentTime: 0, src: '' };
@@ -67,6 +69,8 @@ const FACTORY = new Function('env', `
   let _seekOffset = 0, _isTranscoded = false, trackId = null, _extAudio = false, _stationMode = false;
   let _track = null, replayGain = null;               // (suspendForExternalAudio: the radio takeover)
   function _applyReplayGain() {}
+  // (render-core: ends a start still awaiting — counted here)
+  function _abandonStart() { env.abandons = (env.abandons || 0) + 1; _playSeq++; _playSeqVoid++; }
   ${extractCore()}
   return {
     setQueue, playSource, next, prev, _advance, toggleShuffle, toggleRepeat,
@@ -97,6 +101,7 @@ const FACTORY = new Function('env', `
     get radioActive() { return _radioActive; },
     // Queue sync across devices.
     _qsyncBody, _pushQueueSync, _offerServerQueue, _applyServerQueue, resumeQueueOffer,
+    setOfferGate,
     get queueSyncSupported() { return _qsyncSupported; },
     get resumeAt() { return _resumeAt; },
     setResumeAt(entry, sec) { _resumeAt = { entry, sec }; },   // (as _applyServerQueue leaves it)
@@ -109,6 +114,13 @@ const FACTORY = new Function('env', `
     setTrackId: (v) => { trackId = v; },
     suspendForExternalAudio,
     get trackId() { return trackId; }, get currentTrack() { return _track; },
+    get abandons() { return env.abandons || 0; },
+    // Stop after this track (the 'ended' handler asks _endAction; 'stop' → _cueAfterStop).
+    armStopAtEnd: (on) => _armStopAtEnd(on),
+    get stopAtEnd() { return _stopAtEnd; },
+    endAction: () => _endAction(),
+    cueAfterStop: () => _cueAfterStop(),
+    get audioSrc() { return audio.src; },
   };
 `);
 

@@ -2,8 +2,10 @@
 #
 #   1. Put (or symlink) your music under ./music — or edit the bind below.
 #   2. docker compose up -d
-#   3. Open http://<host>:8080, create the first admin (see DEPLOY.md),
-#      then under gear → Library → Music Folders add  /music  as a library folder.
+#   3. Open http://<host>:8080 and create the first admin with the setup code from
+#        docker compose logs soniqboom 2>&1 | grep "First-run setup code"
+#      (or run  docker compose exec soniqboom soniqboom-setadm --setup-admin ; see DEPLOY.md),
+#      then under gear → Library → Music Folders add  /music  (one click: "Add /music").
 #
 # For automatic HTTPS over the internet, see deploy/docker-compose.https.yml.
 

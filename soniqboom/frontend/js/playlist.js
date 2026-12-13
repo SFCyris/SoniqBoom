@@ -42,7 +42,7 @@ import { offlineKind, offlineBadgeHTML } from './offline.js';
 import { healthBadgeHTML } from './health.js';
 import { Auth } from './auth.js';
 import { getUiStyle, onUiStyleChange } from './ui_style.js';
-import { canShare, openShareDialog } from './share_link.js';
+import { openServiceOff, openShareDialog, publicEntries, serviceEntry, sharingOn } from './share_link.js';
 import { vizGroupEnabled } from './viz/engine.js';
 import { createHero, fmtShort, fmtFamily } from './playlist/hero.js';
 import { createWaveStore } from './playlist/waves.js';
@@ -438,7 +438,13 @@ async function _openPlaylist(id, name, _focusPanel = true, { keepView = false } 
   if (btnShare) {
     // (a readonly owner may still unshare a playlist shared before)
     btnShare.hidden = _activeRO || (!_canShare() && !summary.shared);
-    btnShare.textContent = summary.shared ? 'Shared ✓' : 'Share';
+    // (offers the playlist to this server's other accounts — not a public
+    // link: that is ⋯ › Share a link…)
+    btnShare.textContent = summary.shared ? 'Shared with users ✓' : 'Share with users';
+    btnShare.title = (summary.shared
+      ? 'Shared with this server’s other accounts — they can import it, read-only. Click to stop sharing.'
+      : 'Offer this playlist to this server’s other accounts: they can import it, read-only.')
+      + (_linkable() && serviceEntry(sharingOn()) ? ' A public link for anyone: ⋯ › Share a link…' : '');
     btnShare.classList.toggle('active', !!summary.shared);
     btnShare.setAttribute('aria-pressed', String(!!summary.shared));
   }
@@ -1009,14 +1015,11 @@ function _heroShuffle() {
   Player.setQueue(_activeTracks, 0, { shuffle: true });
 }
 
-// Settings › Services › Channels is on and this account may make channels
-// (the same rule as channels.js canMakeChannel, kept here so the menu
-// doesn't load that module to decide).
-function _canMakeChannel() {
-  const cfg = window.__sbConfig || {};
-  let role = null;
-  try { role = Auth.user && Auth.user.role; } catch (_) { role = null; }
-  return !!cfg.channels && (role === 'admin' || role === 'edit');
+// A public link can be made of the open playlist: it has tracks and isn't a
+// smart playlist (api/shares.py playlist_items).
+function _linkable() {
+  return !!(_activeId && _activeTracks.length
+            && !(_playlists.find(p => p.id === _activeId) || {}).smart);
 }
 
 function _heroMenuItems() {
@@ -1029,22 +1032,36 @@ function _heroMenuItems() {
       Toast.ok(`Added ${_activeTracks.length} track${_activeTracks.length !== 1 ? 's' : ''} to the queue.`);
     } });
   }
-  if (canShare() && _activeTracks.length && !(_playlists.find(p => p.id === id) || {}).smart) {
-    // A public link to the playlist's tracks as they are now (share_link.js)
-    items.push({ label: 'Share a link…', run: () => {
-      const pl = _playlists.find(p => p.id === id);
-      openShareDialog([], { title: pl ? pl.name : plActiveNm.textContent, playlistId: id }).catch(() => {});
-    } });
-  }
-  if (_canMakeChannel() && _activeTracks.length) {
-    // Round-the-clock internet radio of this playlist (channels.js, loaded on use)
-    items.push({ label: 'Make a channel…', run: () => {
-      const pl = _playlists.find(p => p.id === id);
-      import('./channels.js')
-        .then((m) => m.openChannelDialog({ playlistId: id, playlistName: pl ? pl.name : plActiveNm.textContent,
-                                           smart: !!(pl && pl.smart) }))
-        .catch(() => Toast.error('Could not open the channel dialog.'));
-    } });
+  // Public share links and channels (Settings › Services; admin / edit
+  // accounts).  With the service
+  // off an admin's entry says how to turn it on (share_link.js publicEntries).
+  let role = null;
+  try { role = Auth.user && Auth.user.role; } catch (_) { role = null; }
+  const pub = publicEntries({ role, sharing: sharingOn(), channels: !!(window.__sbConfig || {}).channels,
+                              linkable: _linkable(), tracks: _activeTracks.length > 0 });
+  // (a dialog opened from the menu gives the focus back to ⋯: the item is hidden by then)
+  const back = { returnFocus: document.querySelector('#pl-hero .plx-menu-btn') };
+  for (const [kind, mode] of pub) {
+    if (kind === 'share') {
+      items.push({ label: 'Share a link…', run: mode === 'explain'
+        ? () => openServiceOff('sharing', back).catch(() => {})
+        // A public link to the playlist's tracks as they are now (share_link.js)
+        : () => {
+          const pl = _playlists.find(p => p.id === id);
+          openShareDialog([], { title: pl ? pl.name : plActiveNm.textContent, playlistId: id, ...back }).catch(() => {});
+        } });
+    } else {
+      items.push({ label: 'Make a channel…', run: mode === 'explain'
+        ? () => openServiceOff('channels', back).catch(() => {})
+        // Round-the-clock internet radio of this playlist (channels.js, loaded on use)
+        : () => {
+          const pl = _playlists.find(p => p.id === id);
+          import('./channels.js')
+            .then((m) => m.openChannelDialog({ playlistId: id, playlistName: pl ? pl.name : plActiveNm.textContent,
+                                               smart: !!(pl && pl.smart) }))
+            .catch(() => Toast.error('Could not open the channel dialog.'));
+        } });
+    }
   }
   items.push({ label: 'Export as M3U…', run: () => _exportPlaylist(id, 'm3u8') });
   items.push({ label: 'Export as XSPF…', run: () => _exportPlaylist(id, 'xspf') });
@@ -1703,7 +1720,8 @@ function _closeAddDropdown() {
 }
 
 // ── Init ──────────────────────────────────────────────────────────────────────
-refresh();
+// (no list read here: this module loads before the sign-in check — app.js
+// calls Playlist.refresh() once signed in, the boot's one playlists request)
 
 // A track change only moves the now-playing marker on the rows shown.
 let _waveRecheck = [];

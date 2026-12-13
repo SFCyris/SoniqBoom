@@ -187,7 +187,7 @@ are searched too. Without its bank, a tune says so when played.
 
 | Format | Origin | Notable |
 |---|---|---|
-| **MIDI** (`.mid`, `.midi`, `.kar`, RIFF `.rmi`) | 1983 industry standard | Sheet music for synthesizers — SoniqBoom renders through FluidSynth with the active SoundFont (`.sf2` or `.sf3`). The Docker image includes the FluidR3 General MIDI bank; on a native install, upload one or pick one from **Download Known Soundfonts** under gear → **Renderers → Soundfonts** before MIDI plays. gear → **Renderers → MIDI synths** can play MIDI files on an OPL3 or OPN2 FM chip or a Roland MT-32 instead. |
+| **MIDI** (`.mid`, `.midi`, `.kar`, RIFF `.rmi`) | 1983 industry standard | Sheet music for synthesizers — SoniqBoom renders through FluidSynth with the active SoundFont (`.sf2` or `.sf3`). The Docker image includes the FluidR3 General MIDI bank; on a native install, upload one or pick one from **Download known soundfonts** under gear → **Renderers → Soundfonts** before MIDI plays. gear → **Renderers → MIDI synths** can play MIDI files on an OPL3 or OPN2 FM chip or a Roland MT-32 instead. |
 | **Game MIDI** (`.xmi`, DMX `.mus`, `.hmi`, `.hmp`, `.gmf` — or `.mus`, as *Simon the Sorcerer* names its GMF songs —, `.klm`) | DOS games' sound libraries: Miles AIL (XMIDI), DMX (*Doom*), HMI SOS (*Descent*), Adventure Soft's GMF | The music of a generation of DOS games, written for an AdLib / Sound Blaster FM chip or a Roland MT-32 | Rendered by `midirender` on an emulated OPL3 (Nuked OPL3) with the instrument bank of the game's sound library — AIL's for XMIDI, HMI's for HMI / HMP, DMXOPL3 (a free remake of Doom's instruments; the original bank isn't included) for MUS — or, under gear → **Renderers → MIDI synths**, on OPN2 FM or an MT-32. The MT-32 plays with your own ROMs only (see *Supported formats*, MT-32 ROMs). An XMIDI file with several songs lists each song that plays a note as a tune of its own (a song without one, such as a game's silent first song, is left out). |
 | **FLAC / ALAC / WavPack** (`.flac`, `.m4a`, `.wv`) | 2001+ | Lossless everyday listening. FLAC plays directly in the browser; ALAC plays directly in Safari and is converted on the fly elsewhere; WavPack is converted on the fly. |
 | **WAV / AIFF** (`.wav`, `.aiff`, `.aif`) | 1988–1991 | Uncompressed PCM. WAV plays directly; AIFF is converted on the fly. |
@@ -199,11 +199,10 @@ are searched too. Without its bank, a tune says so when played.
 | **DSD** (`.dsf`, `.dff`, `.wsd`) | Sony/Philips SACD, 1999 | 1-bit audio at 2.8+ MHz — the audiophile format; converted on the fly by ffmpeg to PCM at up to 96 kHz (this needs an ffmpeg with DSD support — see *Engines this install has*), and labelled DSD64 / DSD128 / DSD256 / DSD512 in the library. |
 
 A file the browser can't play itself starts playing while ffmpeg converts it,
-and the result is kept in the conversion cache (gear → **Renderers →
-Transcode & render cache**) for the next play. When a conversion is slow, a
-**Converting…** notice appears after the delay set in gear → **System →
-Settings → "Converting…" notice delay** (gear → **Preferences** for accounts
-without admin rights; saved per browser). A file the browser would play
+and the result is kept in the conversion cache (gear → **Storage & backup →
+Conversion cache**) for the next play. When a conversion is slow, a
+**Converting…** notice appears after the delay set in gear → **Playback →
+"Converting…" notice delay** (saved per browser). A file the browser would play
 itself but can't decode — an MP3 or FLAC with damaged frames — is retried
 once through ffmpeg, and that browser plays it converted from then on. Other
 audio files aren't added to the library — for example Monkey's Audio
@@ -247,7 +246,7 @@ library once the tune has been rendered.
 
 | Family | Length |
 |---|---|
-| **SID** | The tune's HVSC Songlengths entry; otherwise gear → **System → Settings → SID duration** (180 s by default; 5–1800 s). Changing it doesn't change SIDs already in the library: they keep the length they were scanned with. **SID tunes: fade-out** (gear → **Renderers → Amiga, stereo & endings**) fades out the last seconds of that length; the length stays the same. |
+| **SID** | The tune's HVSC Songlengths entry; otherwise gear → **Renderers → SID duration without HVSC** (180 s by default; 5–1800 s). Changing it doesn't change SIDs already in the library: they keep the length they were scanned with. **SID tunes: fade-out** (gear → **Renderers → Amiga, stereo & endings**) fades out the last seconds of that length; the length stays the same. |
 | **Tracker modules** (libopenmpt) | The length libopenmpt reports when the file is scanned, with a 0.1 s fade; each subsong of a module with several is a tune of its own, with its own length. A one-subsong module whose last section repeats unchanged 8 or more times in a row (a loop count of 63 in a Face The Music module) ends where that section first repeats, with a short fade. **Tracker modules: play the song** plays a one-subsong module (or a picked subsong) twice, three, four or eight times — the repeats start where the song jumps back to — and **Tracker modules: fade-out** sets its fade (gear → **Renderers → Amiga, stereo & endings**); the library shows the new length after the next play. |
 | **Amiga player formats** (UADE) | Until the player reports the song end, or uade's limit of about 8½ minutes. An AHX tune stops at the song end the HivelyTracker replayer measures, where that replayer is available; a Delta Music 2 song or a Delta Packer module plays until all four voices have started over; a Musicline tune mlrender plays runs to its end, or until it loops and fades out, or until it falls silent, at most 10 minutes. |
 | **HivelyTracker** | To the song end, at most 10 minutes. |
@@ -272,7 +271,7 @@ library once the tune has been rendered.
 | **AdLib / OPL** | To the song end; lists show 3:00 until the tune has been rendered. |
 | **MIDI** | To the end of the song, including the instruments' release (on OPL3, OPN2 or the MT-32: until it falls silent, at most 6 s after the end; a song's loop isn't repeated). |
 
-gear → **System → Settings → Skip short tunes** judges a tune by these
+gear → **Library options → Skip short tunes** judges a tune by these
 lengths, without the fade-out; a tune whose length isn't known yet is never
 skipped.
 
@@ -291,14 +290,14 @@ skipped.
   setting applies to Subsonic apps, DLNA and casting (on the converted stream
   they get — a Subsonic `format=raw` download is the render as it is) and is
   the default of every browser; each browser can keep its own under gear →
-  **System → Settings** (or **Preferences**, or the phone page's Settings).
+  **Playback** (or the phone page's Settings).
   Amiga player formats (UADE) render Paula's own stereo, like the modules.
 - **Tunes for two or three SID chips** (2SID / 3SID) play in stereo, as
   sidplayfp mixes their chips; their meter shows every chip's voices.
 - **Endless play**: with **Repeat One**, a tracker module, a console tune
   (libgme) or an Amiga player tune repeats through its own loop, without a
-  fade or a gap; **Play looping tunes endlessly** (gear → **System →
-  Settings**, **Preferences**, the phone page's Settings) does this for every
+  fade or a gap; **Play looping tunes endlessly** (gear → **Playback**,
+  or the phone page's Settings) does this for every
   such tune until you skip. The player bar shows ∞ for the length. A SID tune
   repeats from its start.
 
@@ -364,8 +363,8 @@ formats show a spectrum.
 
 ## Engines this install has
 
-gear → **Renderers → Renderer Status** lists each player SoniqBoom uses,
-whether this install has it, and its version ("bundled" for the two below). Two engines are
+gear → **Renderers → Status** lists the players that need attention, and **Show all engines**
+lists each player SoniqBoom uses, whether this install has it, and its version ("bundled" for the two below). Two engines are
 compiled by SoniqBoom itself: the HivelyTracker replayer (`hvl2wav`, which also
 measures where an AHX tune ends) and ST-Sound (`ym2wav`, for YM). The Docker
 image ships both ready to run; a native install compiles them on first play,
@@ -379,7 +378,7 @@ Farbrausch V2 files, the ZX Spectrum tracker modules, MED 2–4 modules and VGM
 files that use other chips don't play.
 
 To use a player that isn't on the `PATH`, enter its absolute path under gear
-→ **Renderers → Renderer binaries** (`uade123`, `gme`, `adplay`, `psgplay`,
+→ **Renderers → Advanced: engine paths** (`uade123`, `gme`, `adplay`, `psgplay`,
 `sc68`, `zxtune123`, `kssrender`, `dsfrender`, `milkyrender`, `mlrender`, `mdxrender`,
 `gt2reloc`, `sunvoxrender`, `furnace`, `xmprender`, `sawteethrender`, `soundmonrender`,
 `midirender`);
@@ -387,7 +386,7 @@ To use a player that isn't on the `PATH`, enter its absolute path under gear
 `openmpt123` paths are set in SoniqBoom.conf (`sidplayfp_path`,
 `fluidsynth_path` and `openmpt123_path` in its `renderers` section). When ffmpeg is missing, or the ffmpeg in use lacks the DSD
 demuxers (`dsf`, `iff`, `wsd`) or one of the encoders SoniqBoom converts with,
-Renderer Status shows a notice offering **Download bundled ffmpeg** (or
+Renderers › Status shows a notice offering **Download bundled ffmpeg** (or
 **Re-download ffmpeg**, or **Re-download + switch**), which installs a complete
 ffmpeg into SoniqBoom's data folder and uses it from then on.
 

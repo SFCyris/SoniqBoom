@@ -39,6 +39,7 @@
       <a href="#faq">Help</a>
     </nav>
     <nav class="guide-nav" aria-label="More guides">
+      <a href="use-cases.html" class="cta">Use cases ▸</a>
       <a href="format-history.html" class="cta">Format guide ▸</a>
       <a href="tracker-history.html" class="cta">Trackers ▸</a>
       <a href="retro-gaming.html" class="cta">Retro gaming ▸</a>
@@ -103,13 +104,17 @@
       <div class="card"><span class="ico">🎵</span><h4>Lossless &amp; DSD</h4><p>FLAC, ALAC, WAV, AIFF, WavPack — plus 1-bit DSD (DSF / DFF / WSD), the common lossy codecs — MP3, AAC, Ogg Vorbis, Opus and Musepack — and Dolby Digital, DTS and Dolby TrueHD surround.</p></div>
       <div class="card"><span class="ico">🌌</span><h4>Visual library</h4><p>Per-channel VU meters, a live spectrum fallback, an animated decode signal-chain, and the Library Galaxy star-field.</p></div>
       <div class="card"><span class="ico">🏷️</span><h4>Scene origins</h4><p>Retro modules matched by fingerprint against Modland fill in the original scene author and the tune's provenance path.</p></div>
-      <div class="card"><span class="ico">🗄️</span><h4>Network libraries</h4><p>Attach FTP, SMB and WebDAV shares and web folders straight from the admin panel — no operating-system mount required.</p></div>
+      <div class="card"><span class="ico">🗄️</span><h4>Network libraries</h4><p>Attach FTP, SMB and WebDAV shares and web folders straight from Settings — no operating-system mount required.</p></div>
       <div class="card"><span class="ico">🌐</span><h4>Modland catalogue</h4><p>One switch lists Modland's module archive — hundreds of thousands of tunes — in your library; a tune is downloaded only when it is needed — to play it or to read its details.</p></div>
       <div class="card"><span class="ico">📱</span><h4>OpenSubsonic API</h4><p>Connect Amperfy, Symfonium, DSub, Feishin and the wider Subsonic app ecosystem to your server.</p></div>
       <div class="card"><span class="ico">📻</span><h4>Internet radio</h4><p>A curated demoscene &amp; chiptune station pack plus the worldwide directory — HLS and classic streams alike, with live now-playing titles and cover art.</p></div>
       <div class="card"><span class="ico">📡</span><h4>Casting <span class="badge beta">Beta</span></h4><p>Send playback to Chromecast, AirPlay and DLNA receivers — even rendered SID and tracker tunes.</p></div>
       <div class="card"><span class="ico">👥</span><h4>Multi-user &amp; PWA</h4><p>Accounts with roles, multi-room sync, instant mixes, smart playlists, offline downloads, time-synced lyrics, scrobbling, and an installable web app.</p></div>
     </div>
+    <div class="note"><b>Step by step:</b> <a href="use-cases.html#web-radio">a chiptune web radio</a> ·
+      <a href="use-cases.html#every-room">the same music in every room</a> ·
+      <a href="use-cases.html#website-player">a player on your website</a> ·
+      <a href="use-cases.html#stems-midi-logic">stems, MIDI and a Logic Pro project</a>.</div>
   </section>
 
   <!-- ── INSTALL ──────────────────────────────────────────────────── -->
@@ -145,7 +150,7 @@ bash <span class="k">run.sh</span>            <span class="c"># starts the serve
       play, install the <code>adplay</code> package. The HivelyTracker decoder and the StSound engine (Atari ST
       <code>.ym</code>) are bundled with SoniqBoom and compiled the first time such a file plays, so the server needs a C
       and a C++ compiler — the installer adds them. MIDI needs a SoundFont: under <b>gear → Renderers → Soundfonts</b>, use
-      <b>↑ Upload .sf2/.sf3</b> or pick one from <b>Download Known Soundfonts</b>.
+      <b>↑ Upload .sf2/.sf3</b> or pick one from <b>Download known soundfonts</b>.
       Every other format in this guide plays out of the box.</div>
     <div class="note"><b>Installer options.</b> <code>bash install.sh --rebuild</code> rebuilds the players SoniqBoom
       compiles from source — run it if one stops working after a system update (the others come from your package
@@ -158,7 +163,8 @@ bash <span class="k">run.sh</span>            <span class="c"># starts the serve
       installed; the Docker image ships the same version. On Arch, lhasa (<code>lha</code>) is in the AUR — optional,
       SoniqBoom's own LHA reader reads every method. If a player fails to install, playing one of its formats names the
       missing player and everything else keeps working. At startup SoniqBoom checks every player and logs a one-line
-      health summary; <b>gear → Renderers → Renderer Status</b> lists each player with the version it reports.</div>
+      health summary; <b>gear → Renderers → Status</b> counts the players that are ready, lists any that need attention,
+      and <b>Show all engines</b> lists each player with the version it reports.</div>
     <p><code>run.sh</code> starts the server in the background and writes its log to <code>log/soniqboom.log</code> in
        SoniqBoom's data folder. <code>bash shutdown.sh</code> stops it and <code>bash restart.sh</code> restarts it.
        All three scripts use <code>SONIQBOOM_PORT</code> if it is set, else the port in <code>SoniqBoom.conf</code>
@@ -180,12 +186,14 @@ bash <span class="k">run.sh</span>            <span class="c"># starts the serve
        <code>music</code> a symlink to your music folder — links inside it that point elsewhere don't work in the
        container) — or change the <code>./music</code> line in <code>docker-compose.yml</code> to your music's path. The
        first <code>docker compose up -d</code> builds the image.</p>
-    <pre><span class="c"># clone, build, and start — then create the first admin</span>
+    <pre><span class="c"># clone, build, and start — then create the first admin (it asks for a name and a password)</span>
 git clone https://github.com/SFCyris/SoniqBoom.git
 cd SoniqBoom
 docker compose <span class="k">up -d</span>
-docker compose exec soniqboom <span class="k">soniqboom-setadm</span> -user alice -passwd 'a-strong-password'</pre>
-    <p>Open <code>http://&lt;host&gt;:8080</code>, sign in, and add <code>/music</code> as a library folder.
+docker compose exec soniqboom <span class="k">soniqboom-setadm</span> --setup-admin</pre>
+    <p>Open <code>http://&lt;host&gt;:8080</code>, sign in, and add <code>/music</code> as a library folder (the
+       <b>Folders</b> section of <b>Music folders</b> offers <b>Add /music</b> while no folder of your own is added). Skipped the last
+       command? The first page then creates the administrator with the setup code — see step&nbsp;1 below.
        For automatic HTTPS on your own domain, the repo includes a Caddy stack: point your domain's DNS at this
        host, open ports 80 and 443, replace <code>music.example.com</code> in <code>deploy/Caddyfile</code> with your
        domain, stop the plain setup (<code>docker compose down</code>; the volume is kept), then run
@@ -202,8 +210,8 @@ docker compose exec soniqboom <span class="k">soniqboom-setadm</span> -user alic
        To keep those SoundFonts, copy them out before you update
        (<code>docker cp soniqboom:/app/soundfonts ./old-soundfonts</code>) and add them again under
        <strong>gear → Renderers → Soundfonts</strong> (<b>↑ Upload .sf2/.sf3</b>). The new container can't read that
-       container's last.fm / ListenBrainz logins either: enter them again under <strong>gear → System → My
-       Account</strong> (admin accounts only).</p>
+       container's last.fm / ListenBrainz logins either: enter them again under <strong>gear → Account →
+       Scrobbling</strong>.</p>
     <pre><span class="c"># Compose, built from source</span>
 git pull
 docker compose <span class="k">up -d --build</span>
@@ -224,22 +232,34 @@ docker compose -p soniqboom -f deploy/docker-compose.https.yml <span class="k">u
        is under <a href="#manage">Back up &amp; restore</a>.</p>
 
     <h3>Then, the first time you start it</h3>
-    <div class="note">Used <b>Docker</b> above? You already created your admin — skip to
-      step&nbsp;2 (<b>Sign in</b>). Steps below are for the <b>native</b> macOS/Linux install.</div>
+    <div class="note">Used <b>Docker</b> above and created your admin? Skip to
+      step&nbsp;2 (<b>Sign in</b>).</div>
     <ol class="steps">
       <li><b>Create the first admin account.</b> A fresh install has no users; the native install prompts you
-        for a username and password on the terminal. If it didn't prompt — or to add/reset one later — run this
-        from inside the SoniqBoom folder (a new account made this way is an admin unless you add
-        <code>-role edit</code> or <code>-role readonly</code>; for an existing account it changes only what you pass):
-        <pre>bash setup-admin.sh -user alice -passwd 'changeme123'</pre></li>
+        for a username and password on the terminal. If it didn't, open SoniqBoom in a browser: until an
+        administrator exists, the first page is <b>Set up SoniqBoom</b>. Enter the one-time <b>setup code</b>, a
+        username and a password, and you are signed in as the administrator. The server writes the code to its log
+        at every start while no administrator exists — the line <i>First-run setup code</i>, which
+        <code>bash run.sh</code> also shows in its banner; the page shows the command that prints it for your install
+        (on Docker: <code>docker compose logs soniqboom 2&gt;&amp;1 | grep "First-run setup code"</code>). Don't share
+        the code: whoever has it can create that administrator. It works for 24 hours (restart SoniqBoom for a new
+        one) and only until an administrator exists. Each wrong code takes half a second, and after 50 wrong codes
+        from one address that address waits up to 15 minutes (behind a reverse proxy, set
+        <code>FORWARDED_ALLOW_IPS</code> to the proxy's address, or every visitor counts as that address).
+        Until an administrator exists, SoniqBoom refuses everything but this first page — the library, the
+        settings and the Subsonic apps included.
+        Or, from inside the SoniqBoom folder, run this — it asks for the name and the password:
+        <pre>bash setup-admin.sh</pre></li>
       <li><b>Sign in.</b> Open <code>http://localhost:8080</code> and enter those credentials. Your name then shows in
         the header, with <b>⎋</b> to sign out.</li>
-      <li><b>Open the admin panel</b> with the gear icon (top-right).</li>
-      <li><b>Add a music folder</b> — on the <b>Library</b> tab under <b>Music Folders</b>, choose <b>Local Path</b>
-        and <b>+ Add</b> for a folder on this machine, or <b>Network Share</b> and <b>+ Connect</b> for an
-        <code>FTP</code> / <code>SMB</code> / <code>WebDAV</code> share.</li>
+      <li><b>Open Settings</b> with the gear icon (top-right).</li>
+      <li><b>Add a music folder</b> — on the <b>Music folders</b> page under <b>Folders</b>, choose <b>Local Path</b>,
+        type the folder's path (or pick it with <b>Browse…</b>, which lists the server's folders) and press
+        <b>Enter</b> or <b>+ Add</b> for a folder on this machine, or <b>Network Share</b> and <b>+ Connect</b> for an
+        <code>FTP</code> / <code>SMB</code> / <code>WebDAV</code> share. A path the server can't use is refused with
+        the reason, for example <i>Directory not found</i>.</li>
       <li><b>Wait for the scan</b> — roughly two minutes per 50,000 tracks; the header shows its progress
-        (<em>Scanning …%</em> — click it to open the admin panel). Your library is ready when it finishes.</li>
+        (<em>Scanning …%</em> — click it to open Settings). Your library is ready when it finishes.</li>
     </ol>
   </section>
 
@@ -259,6 +279,9 @@ docker compose -p soniqboom -f deploy/docker-compose.https.yml <span class="k">u
        folder focused, <span class="kbd">→</span> / <span class="kbd">←</span> open and close it,
        <span class="kbd">↑</span> / <span class="kbd">↓</span> move through the tree and <span class="kbd">Enter</span>
        lists it.</p>
+    <p><strong>Sidebar.</strong> Click the <b>Library</b>, <b>Stations</b> or <b>Smart</b> heading (or focus it and
+       press <span class="kbd">Enter</span> or <span class="kbd">Space</span>) to fold that section down to its heading
+       and give the others its room; click it again to unfold it. This browser remembers which sections are folded.</p>
 
     <div class="fig-2">
       <figure>
@@ -277,10 +300,17 @@ docker compose -p soniqboom -f deploy/docker-compose.https.yml <span class="k">u
     <p>Every track list in the main view — All Tracks, a genre, artist, album, folder, search or smart view — has
        <strong>Play all</strong> and <strong>Shuffle</strong> buttons in its header — browse
        to a genre, artist or album and start it playing in one click, or press <span class="kbd">P</span> to
-       play and <span class="kbd">Shift</span>+<span class="kbd">P</span> to shuffle. A big genre or artist lists its
-       first 2,000 tracks — the header says so — while <strong>Shuffle</strong> covers every match; a search lists
-       all of its matches (see <a href="#find">Search</a>). Track lists of more than 40 rows, unsorted or sorted by
-       title, artist, album or album artist (search results: sorted by one of these), and long group lists, show an
+       play and <span class="kbd">Shift</span>+<span class="kbd">P</span> to shuffle. A genre, year, artist, composer or
+       chip lists every one of its tracks, and a column header sorts all of them; a search lists
+       all of its matches (see <a href="#find">Search</a>). <strong>Back</strong> returns to the list as you left
+       it: the same scroll position, selection, filter text and grid or list layout (the album grid choice is
+       kept for the next visit too). A track's <b>Album</b> link and <strong>Go to album</strong> open the whole
+       album — a compilation with no album artist tag lists every artist on it, while two different albums of the
+       same name (two artists' <i>Greatest Hits</i>) stay apart. In a group list the filter box takes letters and
+       digits; while it is empty, <span class="kbd">Space</span> still plays or pauses, <span class="kbd">/</span>
+       goes to the search box and <span class="kbd">1</span>–<span class="kbd">6</span> switch views (on Years
+       the digits filter the list), and <span class="kbd">Esc</span> leaves the box for the list. Track lists of more than 40 rows sorted by
+       title, artist, album or album artist, and long group lists other than Years, show an
        <strong>A–Z rail</strong> down the left edge — click a letter to jump straight to that
        part of the list (<b>#</b>, at its foot, jumps to titles that start with a digit or sign). In a list
        shown whole — a folder or a playlist — a column with nothing in any row (such as Album Artist for a folder
@@ -293,14 +323,18 @@ docker compose -p soniqboom -f deploy/docker-compose.https.yml <span class="k">u
        renders with <strong>Save audio and source (ZIP)</strong>, <strong>Save Logic Pro project (ZIP)</strong> and (a
        tracker module or a game MIDI song) <strong>Save MIDI file</strong> under it, or <strong>Save audio of 3 tunes (ZIP)</strong>
        for a selection (see <a href="#voices-save">Save audio and stems</a> and <a href="#voices-logic">Logic Pro
-       project and MIDI file</a>), and <strong>Get info</strong> for Track Info. And the
+       project and MIDI file</a>), and <strong>Get info</strong> for Track Info (<span class="kbd">↑</span> /
+       <span class="kbd">↓</span> move through the menu, the rating stars being one stop where
+       <span class="kbd">←</span> / <span class="kbd">→</span> pick a star and <span class="kbd">Enter</span> rates;
+       <span class="kbd">Esc</span> closes it). And the
        <strong>◎ Locate</strong> button on the player bar —
        or the <span class="kbd">G</span> key — scrolls the list back to whatever's playing, which is marked with
        a small animated equalizer. If part of a long list can't be loaded from the server, its rows say so and
        offer <strong>Retry</strong>.</p>
 
     <h3>Select, sort and arrange</h3>
-    <p>Click a row to select it and double-click it to play from there (<span class="kbd">J</span> /
+    <p>Click a row to select it and double-click it to play from there — also on its artist or album name, which a
+       single click opens (<span class="kbd">J</span> /
        <span class="kbd">K</span> move the keyboard focus and <span class="kbd">Enter</span> plays the focused row);
        <span class="kbd">⌘</span>/<span class="kbd">Ctrl</span>-click and <span class="kbd">Shift</span>-click select
        several, and with two or more selected a bar offers <b>▶ Play</b>, <b>+ Queue</b>, <b>+ Playlist</b>,
@@ -322,8 +356,8 @@ docker compose -p soniqboom -f deploy/docker-compose.https.yml <span class="k">u
        wherever it was opened from. Year and Duration sort by the number, with tracks that have none last; Track sorts
        by disc and then track number, with tracks that have no track number last; Location sorts by the file's path.
        Right-click the header row to choose the columns (#, Cover, Title, Album Artist, Artist, Album, Compo, Track, Year,
-       Duration, Type, Location and ★ — Location starts hidden), and drag a header's edge to change its width. A
-       list of more than 5,000 tracks, such as All Tracks in a big library, sorts by Title, Album Artist, Artist,
+       Duration, Type, Location and ★ — Location starts hidden), and drag a header's edge to change its width. All
+       Tracks or a search of more than 5,000 tracks sorts by Title, Album Artist, Artist,
        Album, Year, Duration or Type; a folder of more than 2,000 tracks, or one listing every track below it, keeps
        its folder order.</p>
 
@@ -428,7 +462,9 @@ docker compose -p soniqboom -f deploy/docker-compose.https.yml <span class="k">u
        type, a preview lists the first matching tracks and how many tracks match (and, while a Stations list is open,
        matching radio stations first — see <a href="#radio">Internet radio</a>):
        <span class="kbd">↓</span> / <span class="kbd">↑</span> pick one and <span class="kbd">Enter</span> plays it;
-       otherwise <span class="kbd">Enter</span> opens the full results. They list every match — the header gives the
+       otherwise <span class="kbd">Enter</span> opens the full results. Above the tracks, the preview lists up to two
+       artists and two albums whose names start with your words (<code>beat</code> finds “The Beatles”); pick one to
+       open that artist or album over the full results, which <b>← Back</b> returns to. They list every match — the header gives the
        exact number, e.g. <em>Search: crack — 18,432 matches</em> — and, like All Tracks, load as you scroll.
        A new search lists its best matches first (<strong>Best match</strong>): a title that is exactly what you typed,
        then tracks with all of your words as whole words in one field, then tracks where your words appear together,
@@ -446,7 +482,11 @@ docker compose -p soniqboom -f deploy/docker-compose.https.yml <span class="k">u
        where the best match is judged on that field. <strong>Play all</strong> and <strong>Shuffle</strong> play
        all of the matches, and <span class="kbd">Shift</span>-click selects a range of rows as in All Tracks. When a
        scan finishes, or which tracks can play changes while <em>Hide</em> is on, the open results are read again where
-       you are.
+       you are. Over the results, <strong>Artists</strong> and <strong>Albums</strong> rows list the artists and albums
+       whose names start with your words, and <strong>Composers</strong> the scene musicians the search names. An
+       artist opens as in the Artists view; an album opens as its Album link does — a compilation without an album
+       artist with every artist on it, two same-named albums of different artists each on its own row.
+       <b>← Back</b> returns to the results at the same place, with the same search in the box — or with the text you typed there without searching.
        <span class="kbd">Esc</span> closes the preview and <b>×</b> clears the box. The first time you click into the empty box, the common operators (<code>artist:</code>,
        <code>album:</code>, <code>game:</code>, <code>year:</code>, <code>format:</code>, <code>added:</code>,
        <code>length:</code>, <code>rating:</code>, <code>folder:</code>, <code>status:</code>, <code>source:</code>,
@@ -571,7 +611,8 @@ docker compose -p soniqboom -f deploy/docker-compose.https.yml <span class="k">u
     </figure>
 
     <h3>More like this</h3>
-    <p>Select one track in the list and press the <b>◆ button</b> in the player toolbar — a panel lists its ten
+    <p>Select one track in the list and press the <b>◆ button</b> in the player toolbar (in Retro hi-fi, in a
+       window 601–1279&nbsp;px wide, <b>⋯ → More like this</b>) — a panel lists its ten
        closest matches with a relative similarity score, leaving out tracks that can't play right now. Tracks that have been played before are also
        compared by their <em>loudness contour</em> — songs that move the same way rank higher.
        Click a result to play it.</p>
@@ -621,9 +662,11 @@ docker compose -p soniqboom -f deploy/docker-compose.https.yml <span class="k">u
        for one you imported, or how many listeners imported one of yours — its name, the number of tracks, the total
        length and the formats it holds (for example <em>FLAC 6 · SID 3 · MOD 2</em>), with a bar coloured by kind of
        format — lossless, lossy, SID, tracker, chip, MIDI — showing the mix. <b>Play</b> starts it from the top and turns into <b>Pause</b> while it plays; <b>Shuffle</b> plays
-       it in random order; <b>Share</b> (your own playlists) or <b>Unsubscribe</b> (imported ones) work as described
-       below; the <b>⋯</b> menu adds the whole playlist to the queue, saves it as a file (<b>Export as M3U…</b>,
-       <b>Export as XSPF…</b>), renames it or deletes it.</p>
+       it in random order; <b>Share with users</b> (your own playlists) or <b>Unsubscribe</b> (imported ones) work as
+       described below; the <b>⋯</b> menu adds the whole playlist to the queue, makes a
+       <a href="#share-links">public link</a> (<b>Share a link…</b>) or a <a href="#channels">channel</a>
+       (<b>Make a channel…</b>), saves it as a file (<b>Export as M3U…</b>, <b>Export as XSPF…</b>), renames it or
+       deletes it.</p>
     <p>Each row shows the cover, title and artist, the format (left out in a narrow window), the length and a
        small waveform of the track. A track shows its waveform once it has been played or readied to play next;
        until then — and for a single tune picked from a multi-tune file — an empty strip stands in. The row that
@@ -638,19 +681,21 @@ docker compose -p soniqboom -f deploy/docker-compose.https.yml <span class="k">u
     <div class="fig-2">
       <figure>
         <div class="frame"><div class="chrome"><i></i><i></i><i></i></div>
-          <img src="img/26-playlist-view.png" alt="An open playlist in the Modern style: the playlist's cover, its name, thirteen tracks, fifty-nine minutes and the format mix with a coloured bar, Pause, Shuffle and Share buttons, the Style switch, and rows of SID, MOD, AHX and TFMX tunes with format labels, small waveforms and lengths"></div>
+          <img src="img/26-playlist-view.png" alt="An open playlist in the Modern style: the playlist&#39;s covers, its name Chip Classics, 9 tracks, 48 min and the format mix SID 4 · MOD 3 · AHX 1 · +1 more with a coloured bar, Pause, Shuffle, Share with users and ⋯ buttons, and rows of SID, MOD, AHX and TFMX tunes with format labels, small waveforms and lengths; elysium is playing"></div>
         <figcaption>An open playlist in the Modern style — the playing row fills its waveform.</figcaption>
       </figure>
       <figure>
         <div class="frame"><div class="chrome"><i></i><i></i><i></i></div>
-          <img src="img/26b-playlist-view-retro.png" alt="The same playlist in the Retro hi-fi style: a cassette insert with the cover taped on, a handwritten-style name and the total length on a tape counter, metal buttons, and rows on a brushed-metal plate with a tape reel beside the playing track"></div>
+          <img src="img/26b-playlist-view-retro.png" alt="The same playlist in the Retro hi-fi style: a cassette insert with the covers taped on, the name in a condensed type and the total length 0:48:06 on a tape counter, metal buttons, and rows with a tape reel beside the playing track"></div>
         <figcaption>Retro hi-fi: the playlist as a cassette insert.</figcaption>
       </figure>
     </div>
 
     <h3>Share and import playlists</h3>
-    <p>Open one of your playlists and press <b>Share</b> to make it available to every account on the server; a
-       <b>Shared</b> badge marks it in the sidebar. To use someone else's shared playlist, press <b>Import…</b> in the
+    <p>Open one of your playlists and press <b>Share with users</b> to make it available to every other account on
+       the server; the button reads <b>Shared with users ✓</b> while it is, and a <b>Shared</b> badge marks it in the
+       sidebar. This is not a public link: for someone without an account, choose <b>Share a link…</b> in the
+       playlist's ⋯ menu (<a href="#share-links">share links</a>). To use someone else's shared playlist, press <b>Import…</b> in the
        Playlists panel and tick the playlists you want — they appear in your sidebar marked <b>by</b> and their owner's
        user name. An imported playlist follows the owner's changes and can't be edited by you: play it, queue it or
        <b>Unsubscribe</b> to remove it again (or untick it under <b>Import…</b>). When the owner stops sharing or deletes
@@ -832,8 +877,8 @@ docker compose -p soniqboom -f deploy/docker-compose.https.yml <span class="k">u
       from a background pass once the tune has played a few seconds, for tunes of up to fifteen minutes. For formats without
       per-voice data — HivelyTracker, Atari ST, the
       PSF family, the modules only libxmp plays, DefleMask and FamiTracker — the meter falls back to a live 32-bin <b>FFT spectrum analyser</b>, labelled as such; MIDI files and ordinary audio files show no meter. Prefer a different look? Set
-      <b>VU meter style</b> to <b>Circuit board</b> under <strong>gear → System → Settings → Visualizations</strong>
-      (<strong>gear → Preferences</strong> for accounts without admin rights) — a skin driven by the same live
+      <b>VU meter style</b> to <b>Circuit board</b> under <strong>gear → Appearance → Visualizations</strong>
+      — a skin driven by the same live
       per-channel levels. In the <b>Retro hi-fi</b> <a href="#ui-style">style</a> each channel (or spectrum band) is an LED
       column instead. Ordinary audio files (MP3, FLAC, …), which have no per-channel meter, get twin needle meters
       in Retro hi-fi when there is room beside the transport keys — <b>L</b> and <b>R</b>, the music's level whatever the volume
@@ -1026,7 +1071,8 @@ docker compose -p soniqboom -f deploy/docker-compose.https.yml <span class="k">u
        MIDI exports</a> is on. The server makes the files in the background with the same progress bar,
        <b>Cancel</b> and <b>Download again</b> as the stems, and the end says what was sent (<i>— two Logic Pro
        projects (Notes of 4 audio and 16 MIDI tracks; Instruments, with the MIDI tracks’ instruments loaded), the
-       full mix, the MIDI file and the source file</i>).</p>
+       full mix, the MIDI file and the source file</i>).
+       Step by step: <a href="use-cases.html#stems-midi-logic">Make stems, MIDI and a Logic Pro project from a tune</a>.</p>
     <p>The ZIP, <i>Artist - Title - LogicPro.zip</i>, holds a folder of the same name with the project or projects,
        <i>README.txt</i>, <i>About these files.txt</i>, the notes as a MIDI file (<i>Artist - Title.mid</i>) where the
        tune has notes, the tune as heard as a FLAC (<i>00 Full mix.flac</i>) where the project's tracks are voices, channels or parts, and a
@@ -1426,7 +1472,7 @@ docker compose -p soniqboom -f deploy/docker-compose.https.yml <span class="k">u
 
     <h3>Skip short tunes and broken tracks</h3>
     <p>Many SID, SNDH and console-rip files hold short sound-effect tunes next to the music, and collections hold
-       short jingle modules. <strong>System → Settings → Skip short tunes</strong> (off by default; under 5, 10, 20
+       short jingle modules. <strong>Library options → Playing through a list → Skip short tunes</strong> (off by default; under 5, 10, 20
        or 30 seconds) passes retro tunes that short by whenever a list or a tune list plays through — Play all,
        shuffle, the next track. Ordinary audio files (MP3, FLAC, …) are never skipped, and a tune you click still
        plays.</p>
@@ -1485,7 +1531,7 @@ docker compose -p soniqboom -f deploy/docker-compose.https.yml <span class="k">u
        sonic-similarity lists still list them.
        The first time a track is passed by, a one-time message explains why. A Subsonic app that plays a track
        marked <b>can't play</b> gets an error naming the reason. To leave tracks marked <b>can't play</b>,
-       <b>corrupt</b> or <b>broken</b> out of the lists altogether, set <strong>System → Settings → Tracks that
+       <b>corrupt</b> or <b>broken</b> out of the lists altogether, set <strong>Library options → Lists → Tracks that
        can't be played</strong> to <b>Hide them</b>.</p>
 
     <h3>Equalizer &amp; visualizer</h3>
@@ -1527,11 +1573,16 @@ docker compose -p soniqboom -f deploy/docker-compose.https.yml <span class="k">u
        background. The phone has the same menu under <b>Settings → Playback</b>. The moving spectrum follows the same settings as the other
        visuals: with <em>reduce motion</em> it stands still, and with <em>Enable visualizations</em> or
        <em>Now-playing</em> switched off only the curve is drawn (in Retro hi-fi the LED columns stay dark). A
-       full-width <strong>visualizer</strong> plays behind the track list and cycles through its modes with
-       <span class="kbd">V</span> — oscilloscope, retro CRT scope, scrolling spectrogram, spectrum analyser,
+       full-width <strong>visualizer</strong> plays behind the track list; <span class="kbd">V</span> goes to its next
+       mode and <span class="kbd">Shift</span>+<span class="kbd">V</span> to the previous one, the mode's name showing
+       for a moment at the foot of the list — oscilloscope, retro CRT scope, scrolling spectrogram, spectrum analyser,
        hyperspace tunnel, synthwave grid, wireframe globe, cosmic eye, lava lamp, and a singing raccoon; it
        starts with the mode you used last. In Retro hi-fi it cycles through the oscilloscope, the spectrum
-       analyser and the CRT scope only; a mode only Modern has shows as the oscilloscope there. The <b>spectrum analyser</b> shows a bar per band — thirds of an
+       analyser and the CRT scope only; a mode only Modern has shows as the oscilloscope there. The player bar's <b>⋯ → Visualizer</b> lists the
+       modes to pick one, and <b>Off</b>, which turns the visualizer off in this browser and leaves the other
+       visuals as they are (<span class="kbd">V</span> or picking a mode turns it on again); while
+       <em>Enable visualizations</em> or <em>Now-playing</em> is switched off, the choices are unavailable and the
+       menu links to <strong>Settings › Appearance</strong>. The <b>spectrum analyser</b> shows a bar per band — thirds of an
        octave from 25&nbsp;Hz to 20&nbsp;kHz, whole octaves in a narrow window, the octaves' frequencies printed
        underneath — with a peak mark that stays a moment above each bar and then falls. In the <b>Retro hi-fi</b>
        <a href="#ui-style">style</a> the oscilloscope is an amber phosphor trace with a short afterglow over a
@@ -1580,8 +1631,7 @@ docker compose -p soniqboom -f deploy/docker-compose.https.yml <span class="k">u
     </div>
     <div class="note"><b>No network pause between tracks.</b> In the last 20 seconds of a track, the next one in the
        queue is fetched ahead of time, so playback moves straight into it without waiting on the network. With a
-       <em>Crossfade</em> length set (<strong>gear → System → Settings</strong>, or <strong>gear → Preferences</strong>
-       for accounts without admin rights), the current track instead fades out over its last that-many seconds while
+       <em>Crossfade</em> length set (<strong>gear → Playback</strong>), the current track instead fades out over its last that-many seconds while
        the next one starts and fades in (with repeat set to one, the track simply starts again). In the same place, <em>Preload buffer</em> waits until that many seconds are buffered before a track
        starts, and <em>“Converting…” notice delay</em> sets how long a conversion may take before its notice appears
        (retro and Amiga tracks show <em>Rendering…</em> after a second); these settings are saved in this
@@ -1589,8 +1639,12 @@ docker compose -p soniqboom -f deploy/docker-compose.https.yml <span class="k">u
 
     <p><strong>Player bar.</strong> The seek bar shows the track's waveform once it is known. For a SID, tracker,
        Amiga, chip, AdLib, PSF or SNDH tune of known length it fills in from the left while the tune renders; other
-       rendered tunes show it once they have rendered. Your keyboard's media keys, the lock screen and your system's media controls show the playing
-       track and play, pause and skip, and while SoniqBoom is on screen the display stays awake as music plays.
+       rendered tunes show it once they have rendered. A click on the seek bar while a tune's length is still unknown
+       is kept: playback goes to that place once the tune has rendered. While a track is starting, the play key shows
+       a turning ring and the <em>Rendering…</em>, <em>Converting…</em> or <em>Buffering…</em> notice shows under the
+       title; Play and <span class="kbd">Space</span> leave the start alone (after ten seconds they stop it). When the
+       title is cut short, pointing at it shows it in full. Your keyboard's media keys, the lock screen and your system's media controls show the playing
+       track and play, pause, skip and seek, and while SoniqBoom is on screen the display stays awake as music plays.
        In the <b>Retro hi-fi</b> <a href="#ui-style">style</a> the player bar looks like a cassette deck: the
        cover in its corner is printed on the music's medium, as on the phone's <a href="#mobile-medium">Now&nbsp;Playing</a> —
        a cassette for everyday music, radio and while nothing is loaded; a 5¼-inch or 3½-inch floppy, a 3-inch disk,
@@ -1599,9 +1653,19 @@ docker compose -p soniqboom -f deploy/docker-compose.https.yml <span class="k">u
        and artist glow on a display window — for a tracker, SID or chip tune with an LED column per channel under
        them (beside them in a narrow window) — the times sit in small display windows, the waveform is an amber strip
        with a lit playhead, the transport and toolbar buttons are hardware keys (a lamp lights on a key that is
-       switched on) and the volume is a ribbed fader. In either style, in a window 1100&nbsp;px wide or less the radio, download,
-       now-playing and cast (<span class="badge beta">Beta</span>) buttons move into the toolbar's <b>⋯</b> menu, between 601 and 900&nbsp;px the
-       lyrics and playlists buttons too, and between 601 and 720&nbsp;px the equalizer button.</p>
+       switched on) and the volume is a ribbed fader. The toolbar's <b>⋯</b> menu holds <b>Sleep timer</b> and
+       <b>Visualizer</b>, and the buttons that don't fit: in a window 1100&nbsp;px wide or less (Retro hi-fi:
+       1199&nbsp;px) the radio, download, now-playing and cast (<span class="badge beta">Beta</span>) buttons,
+       between 601 and 900&nbsp;px the lyrics and playlists buttons too, between 601 and 720&nbsp;px the equalizer
+       button, and in Retro hi-fi between 601 and 1279&nbsp;px the ◆ <a href="#find">More like this</a> button.</p>
+    <p><strong>Sleep timer.</strong> <b>⋯ → Sleep timer</b> stops the music at the <b>End of this track</b> or in
+       <b>15</b>, <b>30</b> or <b>60 minutes</b>; <b>Off</b> cancels it. While it is set, the <b>⋯</b> key shows
+       <b>☾</b> and lights up, and pointing at it shows when the music stops. A minute before a timed stop a notice
+       offers <b>Keep playing</b>; at the time, the volume fades out over a few seconds, playback pauses (a station
+       stops) and the volume comes back for the next play. Changing the volume or playing another track during the
+       fade turns the timer off. <b>End of this track</b> lets the track finish, stops and cues the next one, so Play
+       starts it; it isn't available for a station or while casting (<span class="badge beta">Beta</span>), where the
+       timed stop pauses the cast device. The timer runs while you move around the app; a reload ends it.</p>
 
     <figure>
       <div class="frame"><div class="chrome"><i></i><i></i><i></i></div>
@@ -1783,7 +1847,7 @@ docker compose -p soniqboom -f deploy/docker-compose.https.yml <span class="k">u
     <p class="sec-sub">Rate, queue and build playlists — and drive the whole player from the keyboard.</p>
     <div class="grid cols-3">
       <div class="card"><span class="ico">⭐</span><h4>Ratings</h4><p>Rate a track in the <b>★</b> column or with the stars in its right-click menu; click the current rating again to clear it (with a star focused, <span class="kbd">←</span> / <span class="kbd">→</span> change it and <span class="kbd">Delete</span> clears it). Each track has one rating, shared by every account, and changing it needs an edit or admin account. Ratings feed the <em>Top Rated</em> smart view.</p></div>
-      <div class="card"><span class="ico">📜</span><h4>Play queue</h4><p>Toggle the queue with <span class="kbd">Q</span>, reorder what's coming up, and queue tracks from any list. Your queue is also kept on the server, where Subsonic apps can resume it; when another device or app saved a newer queue, SoniqBoom offers to resume it when you open it — the offer also waits in the Queue panel until you play something, and a resumed queue shows its track and position in the player, ready for Play. <em>Sync the play queue across devices</em> (on by default; <strong>gear → System → Settings</strong>, or <strong>gear → Preferences</strong> for accounts without admin rights, and Settings on the mobile page) turns this off for one browser.</p></div>
+      <div class="card"><span class="ico">📜</span><h4>Play queue</h4><p>Toggle the queue with <span class="kbd">Q</span>, reorder what's coming up, and queue tracks from any list. Your queue is also kept on the server, where Subsonic apps can resume it; when another device or app saved a newer queue, SoniqBoom offers to resume it when you open it — the offer also waits in the Queue panel until you play something, and a resumed queue shows its track and position in the player, ready for Play. <em>Sync the play queue across devices</em> (on by default; <strong>gear → Playback</strong>, and Settings on the mobile page) turns this off for one browser.</p></div>
       <div class="card"><span class="ico">🎶</span><h4>Playlists</h4><p>Build and edit your own playlists from the sidebar — add single tracks, a selection of rows from any list or search result, or a file's tunes from Track Info.</p></div>
     </div>
 
@@ -1793,12 +1857,14 @@ docker compose -p soniqboom -f deploy/docker-compose.https.yml <span class="k">u
        queued, and offers <b>Undo</b> for five seconds. The queue, its position and shuffle are kept when you reload
        the page. <span class="kbd">S</span> or <b>⇌</b> shuffles the whole list the queue was started from, playing
        each track once before anything repeats; the tracks you've heard stay behind the current one for Previous.
-       Turn on <em>Let shuffle repeat tracks you've heard</em> (<strong>gear → System → Settings</strong>,
-       <strong>gear → Preferences</strong>, or Settings on the phone page; this browser only) and anything can come
+       Turn on <em>Let shuffle repeat tracks you've heard</em> (<strong>gear → Playback</strong>,
+       or Settings on the phone page; this browser only) and anything can come
        round again — it applies the next time you turn shuffle on. <span class="kbd">R</span> or <b>↻</b> cycles
        repeat: off, all, one.</p>
-    <p>The <b>Queue</b> panel (<span class="kbd">Q</span>, or <b>☰</b> in the player) opens at the track that is
-       playing. Its header says how many tracks will play after it and how much playing time is left, the rest of
+    <p>The <b>☰</b> key in the player shows how many tracks are up next (<b>99+</b> for more), and
+       <b>Play next</b>, <b>Add to queue</b>, the selection bar's <b>+ Queue</b> and <span class="kbd">A</span> each
+       say in a short notice what went into the queue. The <b>Queue</b> panel (<span class="kbd">Q</span>, or <b>☰</b>
+       in the player) opens at the track that is playing. Its header says how many tracks will play after it and how much playing time is left, the rest of
        the current track included — with a <b>+</b> when some lengths aren't known yet or more tracks are still to
        come from the list. Tracks the queue passes by aren't counted. It also says where the queue came from (for
        example <em>from Search: nightwish</em>) when it was started from a search or another long list, and whether
@@ -1806,7 +1872,9 @@ docker compose -p soniqboom -f deploy/docker-compose.https.yml <span class="k">u
        window), a small waveform and the length. As in a playlist, an empty strip stands in until a track has a
        waveform (and for a single tune of a multi-tune file), and the playing row fills its waveform as the track
        goes on. Click a row to play it and use its <b>×</b> to take it out. While you drag a row, a line shows
-       where it will land, and the rows slide into their new places.</p>
+       where it will land, and the rows slide into their new places. In a wide window — when the list keeps at least
+       900&nbsp;px beside it, about 1,450&nbsp;px and up (about 1,600&nbsp;px while a playlist is open) — the Queue and Playlists panels sit beside the list instead of
+       over it; <span class="kbd">Esc</span> closes either panel.</p>
     <p>In the <b>Retro hi-fi</b> <a href="#ui-style">style</a> the queue is a programme on a metal faceplate: each track has a numbered key whose lamp lights while it
        plays, and a display shows the tracks to come, the time left on a tape counter and the Shuffle and Repeat
        lamps. With <b>Visualizations</b> switched off, or when your system asks for reduced motion, the waveform's
@@ -1839,17 +1907,18 @@ docker compose -p soniqboom -f deploy/docker-compose.https.yml <span class="k">u
       <tr><td>Media keys ⏮ / ⏭</td><td>Previous / next</td><td><span class="kbd">S</span></td><td>Shuffle</td></tr>
       <tr><td><span class="kbd">↑</span> / <span class="kbd">↓</span></td><td>Volume up / down</td><td><span class="kbd">R</span></td><td>Repeat (cycle)</td></tr>
       <tr><td><span class="kbd">Q</span></td><td>Toggle the queue</td><td><span class="kbd">E</span></td><td>Equalizer</td></tr>
-      <tr><td><span class="kbd">V</span></td><td>Cycle the visualizer</td><td><span class="kbd">I</span></td><td>Track info</td></tr>
+      <tr><td><span class="kbd">V</span> / <span class="kbd">Shift</span><span class="kbd">V</span></td><td>Next / previous visualizer</td><td><span class="kbd">I</span></td><td>Track info</td></tr>
       <tr><td><span class="kbd">P</span></td><td>Play all in the current list</td><td><span class="kbd">Shift</span><span class="kbd">P</span></td><td>Shuffle all in the current list</td></tr>
       <tr><td><span class="kbd">N</span></td><td>Show / hide the now-playing cover</td><td></td><td></td></tr>
     </tbody></table>
 
     <p class="muted" style="margin:16px 0 2px"><strong>Browse &amp; select</strong></p>
     <table><tbody>
-      <tr><td><span class="kbd">J</span> / <span class="kbd">K</span></td><td>Move down / up the track list</td><td><span class="kbd">Enter</span></td><td>Play the focused track</td></tr>
+      <tr><td><span class="kbd">J</span> / <span class="kbd">K</span></td><td>Move the keyboard row down / up — in a track list, and in a list of names such as Artists, Albums, Genres or Years</td><td><span class="kbd">Enter</span></td><td>Play the keyboard row's track; on Artists, Albums, Genres or Years, open the row</td></tr>
+      <tr><td><span class="kbd">↓</span></td><td>In a list's filter box: go down into the list (with text typed, <span class="kbd">Enter</span> opens the keyboard row, else the first match)</td><td>Letters</td><td>In a list's filter box they type into the box; <span class="kbd">↓</span> or <span class="kbd">Esc</span> goes back to the list and its keys</td></tr>
       <tr><td><span class="kbd">A</span></td><td>Add the focused track to the queue</td><td><span class="kbd">/</span></td><td>Focus the search box</td></tr>
       <tr><td><span class="kbd">?</span></td><td>Show the shortcut sheet</td><td><span class="kbd">G</span></td><td>Locate the playing track</td></tr>
-      <tr><td><span class="kbd">Esc</span></td><td>Close Track Info, the shortcut sheet, the now-playing cover or Find music; leave the radio view</td><td><span class="kbd">←</span> / <span class="kbd">→</span></td><td>Previous / next track in Track Info</td></tr>
+      <tr><td><span class="kbd">Esc</span></td><td>Close Track Info, the shortcut sheet, the now-playing cover, Find music, or the queue or playlists panel; leave the radio view or a list's filter box</td><td><span class="kbd">←</span> / <span class="kbd">→</span></td><td>Previous / next track in Track Info</td></tr>
     </tbody></table>
 
     <p class="muted" style="margin:16px 0 2px"><strong>Jump to a view</strong></p>
@@ -1904,7 +1973,7 @@ docker compose -p soniqboom -f deploy/docker-compose.https.yml <span class="k">u
     <p><strong>How long a retro tune plays.</strong> A console chiptune that states its length (an SPC's ID666 tag,
        NSFe, a tagged rip, an Atari SAP file's TIME, a VGM's intro and two loops) plays that long and then fades out over 8&nbsp;seconds (a SAP tune whose TIME isn't
        marked <code>LOOP</code> ends there, with no fade); one
-       that states none plays the <em>SID duration</em> set under <strong>System → Settings</strong> and fades over its
+       that states none plays the <em>SID duration</em> set under <strong>Renderers → SID duration without HVSC</strong> and fades over its
        last 8&nbsp;seconds. A PSF-family rip plays the length in its tags and fades over its fade tag; a rip whose
        library file (<code>_lib</code>) is missing says which file it needs. An S98 or Farbrausch V2 file plays the
        length of its dump or song, read when it is scanned (an S98 loop is not repeated). An MDX song plays until
@@ -1958,7 +2027,7 @@ docker compose -p soniqboom -f deploy/docker-compose.https.yml <span class="k">u
     <p>The device fetches the audio through a link that works only for that device. A link stays valid for twice the
       track's length plus 30 minutes (an hour is assumed when the length isn't known) — in a Chromecast queue counted from
       when that track's turn comes — so pausing, resuming and seeking keep working. No link lives longer than
-      <b>Longest cast link</b> in <a href="#settings">gear → <b>System → Cast</b></a> (admins; 1 to 168 hours, 24 by
+      <b>Longest cast link</b> in <a href="#settings">gear → <b>Services → Cast (Beta)</b></a> (admins; 1 to 168 hours, 24 by
       default, stored as <code>"cast_link_max_hours"</code> in <code>SoniqBoom.conf</code>); a change applies to links made
       from then on, without a restart. A track that needs a longer link gets that limit, and once it ends a seek or resume
       on the device fails. The play links of the DLNA Media Server (below) last exactly this long.</p>
@@ -1970,7 +2039,7 @@ docker compose -p soniqboom -f deploy/docker-compose.https.yml <span class="k">u
     <div class="note beta"><b>SoniqBoom as a DLNA server <span class="badge beta">Beta</span> — off by default.</b>
       Besides sending audio out, SoniqBoom can announce itself as a <strong>DLNA Media Server</strong> so UPnP
       controllers on your network (some smart TVs and receivers) can browse and play your library. Turn it on in
-      <a href="#settings">gear → <b>System → Services</b></a>; while it is on, any controller on the same network can
+      <a href="#settings">gear → <b>Services</b></a>; while it is on, any controller on the same network can
       browse your library under <em>Music → All Tracks</em>, <em>Albums</em>, <em>Artists</em> (album artists, then
       their albums), <em>Genres</em>, <em>Folders</em> (your library folders, then their subfolders and tracks) and
       <em>Playlists</em> (the playlists their owners share with every account), with covers where a track has one,
@@ -1992,7 +2061,7 @@ docker compose -p soniqboom -f deploy/docker-compose.https.yml <span class="k">u
     <p>SoniqBoom has a dedicated multi-room controller. Open it at <code>/multiroom</code> on your server — for
       example <code>http://localhost:8080/multiroom</code>, or your server's own address. One device becomes the
       <strong>master</strong> and drives playback; every other device joins as a <strong>listener</strong> and stays
-      in sync.</p>
+      in sync. Step by step: <a href="use-cases.html#every-room">Play the same music in every room</a>.</p>
 
     <figure>
       <div class="frame"><div class="chrome"><i></i><i></i><i></i></div>
@@ -2039,14 +2108,14 @@ docker compose -p soniqboom -f deploy/docker-compose.https.yml <span class="k">u
 
     <div class="note">Every device must be able to reach the same SoniqBoom server and sign in with a SoniqBoom account.
       Multi-room is one of SoniqBoom's
-      optional services and is on by default — it can be turned off in <a href="#settings">gear → <b>System → Services</b></a>.</div>
+      optional services and is on by default — it can be turned off in <a href="#settings">gear → <b>Services</b></a>.</div>
   </section>
 
   <!-- ── LISTEN ANYWHERE ──────────────────────────────────────────── -->
   <section id="apps">
     <h2 class="sec"><span class="num">12</span>Listen anywhere</h2>
     <div class="grid cols-3">
-      <div class="card"><span class="ico">📲</span><h4>Subsonic apps</h4><p>SoniqBoom speaks the OpenSubsonic API. Point Amperfy, Symfonium, DSub or Feishin at your server's address and sign in with your SoniqBoom username and password — apps that sign in with a token work with it too — or with a Subsonic app password or an OpenSubsonic API key from <a href="#settings">Settings</a>. Subsonic apps that run in a web browser, such as Airsonic-refix or Feishin's web version, can connect from another address with the same server URL and sign-in. With <a href="#share-links">Public share links</a> on, apps that can share songs (Subsonic <code>createShare</code>, <code>getShares</code>, <code>updateShare</code>, <code>deleteShare</code>) make the same links as <b>Share…</b> — a link made by an app expires within 30 days (an app asking for a later
+      <div class="card"><span class="ico">📲</span><h4>Subsonic apps</h4><p>SoniqBoom speaks the OpenSubsonic API. Point Amperfy, Symfonium, DSub or Feishin at your server's address and sign in with your SoniqBoom username and password — apps that sign in with a token work with it too — or with a Subsonic app password or an OpenSubsonic API key from <a href="#settings">Settings</a>. Subsonic apps that run in a web browser, such as Airsonic-refix or Feishin's web version, can connect from another address with the same server URL and sign-in. With <a href="#share-links">Public share links</a> on, apps that can share songs (Subsonic <code>createShare</code>, <code>getShares</code>, <code>updateShare</code>, <code>deleteShare</code>) make the same links as <b>Share a link…</b> — a link made by an app expires within 30 days (an app asking for a later
       date or none gets 30 days, and the answer shows it).</p></div>
       <div class="card"><span class="ico">🔁</span><h4>Multi-room</h4><p>Play the same track in lockstep across your devices — see <a href="#multiroom">Multi-room sync</a>.</p></div>
       <div class="card"><span class="ico">⬇️</span><h4>Installable PWA</h4><p>Add SoniqBoom to your home screen or dock for a full-screen, app-like experience.</p></div>
@@ -2087,9 +2156,22 @@ docker compose -p soniqboom -f deploy/docker-compose.https.yml <span class="k">u
        tracks; Play or Shuffle plays a larger folder). The filter key finds a subfolder by the start of a word in its
        name, or any part of a Japanese, Chinese or Korean name; a folder of more than 50 subfolders opens with the
        field showing. In a folder and in an artist, album or playlist, the system Back button and Safari's back swipe
-       go up one level (an open action sheet closes first), and pressing the Library key again goes back to the top
-       of the list. The phone remembers the open folder, and <b>Continue</b> at the top of the music folders takes
+       go up one level (an open action sheet closes first) to the list as you left it — scrolled where it was, with
+       its filter — and pressing the Library key again goes back to the top of the list. Back from Now&nbsp;Playing or
+       Settings returns to the view you opened it from. The phone remembers the open folder, and <b>Continue</b> at the top of the music folders takes
        you back to the last folder you opened — also after a look at another list.</p>
+    <p id="mobile-lists">Artists, Album Artists, Albums, Genres, Years and the Library's other lists of names have a
+       filter field under the keys: what you type must begin a word of the name (case and accents don't count; any
+       part of a Japanese, Chinese or Korean name). A list by name of more than 40 entries has an <b>A–Z strip</b> at
+       the right edge: touch a letter, or slide along the strip, to jump to it (<b>#</b>: names that start with a digit
+       or a sign); a letter with no names is dimmed. A phone held sideways has no room for the strip. An album lists its
+       tracks in album order — disc, then track number — with each track's number in front (<b>2-07</b>: disc 2, track 7),
+       and every list of tracks — All, an artist, album, genre or playlist — starts with <b>Play</b> and <b>Shuffle</b>
+       and the number of tracks. An album opened from a track (<b>Go to album</b>) or from a search is that one album:
+       two artists' <i>Greatest Hits</i> stay apart, and a compilation of many artists opens whole. The Albums list
+       has one entry per album name; it lists same-named albums one after the other. The Library opens on the list
+       you chose last on that device. A list or a search that couldn't load says so with <b>Try again</b>, and loads by
+       itself once the connection is back or the page is shown again.</p>
     <p id="mobile-search">Under the phone's search field, keys choose where the words you type are looked for:
        <b>All</b>, <b>Title</b>, <b>Artist</b>, <b>Album</b>, <b>Genre</b> or <b>Game</b> (the chosen key's lamp
        lights). With <b>Artist</b>, <code>vnv nation</code> finds the same tracks as typing
@@ -2106,12 +2188,15 @@ docker compose -p soniqboom -f deploy/docker-compose.https.yml <span class="k">u
        formats. Each filter shows as a key under the field — tap it to remove that filter, or <b>Clear filters</b>
        to remove them all — and a filter searches on its own too, without words. The <b>×</b> in the field clears
        the words. Tapping a key while you type keeps the keyboard up; the Search key on the keyboard shows the
-       results. The page remembers the chosen key and the filters on that device.</p>
+       results. The page remembers the chosen key and the filters on that device. Without filters, the artists and
+       albums whose names start with your words are listed above the tracks — two of each with <b>All</b>, artists
+       only with <b>Artist</b>, albums only with <b>Album</b>; tap one to open it in the Library, and Back returns
+       to the search.</p>
     <p>The phone page always has the <b>Retro hi-fi</b> look, in every view; the <a href="#ui-style">Style</a> switch
        of the desktop page doesn't change it. The page is one hi-fi component: the top bar is a metal plate with the
        view's name on a display, the tab bar a row of keys whose lamp lights for the view you are in, and the
        mini-player a strip with the title on a display and Play, Next and Cast (<span class="badge beta">Beta</span>) keys (Play's lamp lights while a
-       track plays, Cast's while you cast; the position runs as an amber light bar). Lists — tracks, albums, playlists, search results,
+       track plays and blinks amber while one is starting, Cast's while you cast; the position runs as an amber light bar). Lists — tracks, albums, playlists, search results,
        the queue and the stations — are lines printed on a cassette insert; the playing line is lit amber. The
        Library's All / Artists / Albums … choices and Radio's ★&nbsp;Favorites / Scene / Browse are keys with lamps,
        the search field is a display, and messages (loading, nothing found, an error in red) show on a display
@@ -2127,9 +2212,17 @@ docker compose -p soniqboom -f deploy/docker-compose.https.yml <span class="k">u
        needle jumps instead of sweeping and the keys don't move when pressed.</p>
     <p>Now&nbsp;Playing shows a portable cassette player: the cover is the cassette's label, the reels
        in its window turn while a track plays and the tape winds from one reel to the other as it runs; the title,
-       artist and PLAY / PAUSE / STOP, SHUF and RPT sit on a display, the time on two small windows beside the
+       artist and PLAY / PAUSE / STOP, SHUF, RPT and SLEEP sit on a display, the time on two small windows beside the
        position slider (<b>● LIVE</b> for a station), and Play, Shuffle and Repeat are keys whose lamp lights while
-       they are on. For a station the label is the station's logo; while the station plays through the relay,
+       they are on (Play's blinks amber, with STARTING on the display, while a track is starting). <b>⋯ More</b> opens
+       the playing track's menu — <b>Play next</b>, <b>Add to end of queue</b>, <b>Add to Playlist…</b> and, with edit
+       rights, <b>Share…</b> (where sharing is on; while it is off, an admin's <b>Share…</b> says where to turn it
+       on) and <b>Report a problem…</b> — with <b>Go to artist</b> and <b>Go to album</b>, which open its artist or album
+       in the Library — and <b>☾ Sleep timer</b>, also while a station plays: the <a href="#playing">desktop's
+       choices</a> (no <b>End of this track</b> for a station, or while casting <span class="badge beta">Beta</span>), with
+       SLEEP lit on the display while it is set; on an iPhone or iPad the timed stop comes without the fade.
+       While music plays the screen stays on as long as Now&nbsp;Playing shows; <b>Keep the screen on</b>
+       under <b>Settings → Playback</b> changes that to always or never (this browser only). For a station the label is the station's logo; while the station plays through the relay,
        the label is the cover of the song on air when <a href="#radio">one is found</a>, and the display names
        the song with its artist and the station.
        With reduced motion the reels stay still. Turned sideways, the cassette sits beside the
@@ -2223,14 +2316,18 @@ docker compose -p soniqboom -f deploy/docker-compose.https.yml <span class="k">u
     </figure>
     <h3 id="share-links">Share links and the embeddable player</h3>
     <p>Send someone a tune — a SID, a module, any track — that they can play in a browser with nothing to install and
-       no account. An admin turns it on first: gear → <b>System → Services → Public share links</b> (off by default;
-       it applies at once, no restart). Then admin and edit accounts make links; read-only accounts can't.</p>
+       no account. An admin turns it on first: gear → <b>Services → Network services → Public share links</b> (off by default;
+       it applies at once, no restart). Then admin and edit accounts make links; read-only accounts can't. While it is
+       off, an admin still finds <b>Share a link…</b> in a track's right-click menu and a playlist's ⋯ menu: it says what a link does and opens the switch.
+       Step by step: <a href="use-cases.html#website-player">Put a chiptune player on your website</a>.</p>
     <ul>
-      <li><b>Make a link.</b> Right-click a track (or several) and choose <b>Share…</b>, press <b>Share…</b> at the top of
-        Track Info, or choose <b>Share a link…</b> in a playlist's ⋯ menu. Pick how long the link works (1 day, 7 days,
-        <b>30 days</b>, 90 days, 1 year or never), add a note if you like, and choose whether the page offers a
-        <b>Download</b> button for the original file (not for a single tune of a multi-tune file) and whether it shows
-        your name (both off unless you tick them). <b>Download off only hides the Download button:</b> for MP3, FLAC,
+      <li><b>Make a link.</b> Right-click a track (or several) and choose <b>Share a link…</b>, press <b>Share…</b> at
+        the top of Track Info, or choose <b>Share a link…</b> in a playlist's ⋯ menu (not the playlist's
+        <b>Share with users</b> button, which offers it to the server's other accounts). Pick how long the link works
+        (1 day, 7 days, <b>30 days</b>, 90 days, 1 year or never), add a note if you like, choose whether the page
+        offers a <b>Download</b> button for the original file (not for a single tune of a multi-tune file) and whether
+        it shows your name (both off unless you tick them), and the <b>Look of the page</b>: <b>Retro hi-fi</b> (the
+        default) or <b>Modern</b>. <b>Download off only hides the Download button:</b> for MP3, FLAC,
         Ogg, Opus, WAV and AAC (and ALAC in Safari) the listener's browser receives the original file to play it — its
         tags and embedded cover included; SID, modules and the other rendered formats send rendered audio, not the
         file.
@@ -2240,16 +2337,19 @@ docker compose -p soniqboom -f deploy/docker-compose.https.yml <span class="k">u
       <li><b>What a link shares.</b> One track, one tune of a multi-tune file (a row or Track Info that shows one tune — the
         tune playing, for example), several tracks, or a playlist's tracks as they are when you make the link — tracks added to the
         playlist later are not part of it. A multi-tune file shared whole lists all its tunes.</li>
-      <li><b>The page.</b> <code>/s/…</code> is a small Retro hi-fi player: the music's medium — a cassette, a floppy, a
-        3-inch disk, a cartridge or a CD — with the cover printed on it, play / pause, seeking, previous and next, the track
-        or tune list and the length. Chat apps show the title, artist and cover when the link is pasted.</li>
+      <li><b>The page.</b> <code>/s/…</code> is a small player in the look you chose. <b>Retro hi-fi</b>: the music's
+        medium — a cassette, a floppy, a 3-inch disk, a cartridge or a CD — with the cover printed on it, on a dark metal
+        plate. <b>Modern</b>: the cover, with the colours and round keys of the desktop's Modern style, dark, or light
+        when the visitor's device is set to light. Both have play / pause, seeking, previous and next, the track or
+        tune list and the length. At the bottom of the page, <em>Played by SoniqBoom</em> links to SoniqBoom on GitHub.
+        Chat apps show the title, artist and cover when the link is pasted. Links made
+        before the choice existed, and links made in Subsonic apps, are Retro hi-fi.</li>
       <li><b>Embed it.</b> <b>Copy embed code</b> gives an <code>&lt;iframe&gt;</code> for any web page — the same player,
         compact, at <code>/s/…/embed</code>. Only the embed may be shown inside another site's page.</li>
       <li><b>What a visitor gets.</b> The shared tracks only: their title, artist, album, composer, year, length, format
         and cover — never a file path, another track or your account name (unless you chose to show it). Tunes that
         need rendering are rendered as for you; tunes of an online collection download on play, as always.</li>
-      <li><b>Manage links.</b> gear → <b>System → My Account → Share links</b> (gear → <b>Preferences</b> for accounts
-        without admin rights) lists your links with their visits and expiry, <b>Copy link</b> and <b>Revoke</b>. Admins
+      <li><b>Manage links.</b> gear → <b>Account → Share links</b> lists your links with their visits and expiry, <b>Copy link</b> and <b>Revoke</b>. Admins
         see every account's links under <b>Users → Share links</b>. Both lists work while sharing is off too, so a link
         can be revoked without turning sharing on. A revoked link stops at once — also for someone in the middle of a
         track — and an expired one says so. Turning <b>Public share links</b> off pauses every link until it is on again.</li>
@@ -2287,7 +2387,7 @@ docker compose -p soniqboom -f deploy/docker-compose.https.yml <span class="k">u
     <div class="fig-2">
       <figure>
         <div class="frame"><div class="chrome"><i></i><i></i><i></i></div>
-          <img src="img/44-share-dialog.png" alt="The Share dialog for Commando: Link works for 30 days, a note reading All 19 tunes of Commando, the Allow download of the original file and Show my name on the page boxes unticked with the note on what Download off means, and Cancel and Create link"></div>
+          <img src="img/44-share-dialog.png" alt="The Share dialog for Commando: Link works for 30 days, a note reading All 19 tunes of Commando, the Allow download of the original file and Show my name on the page boxes unticked with the note on what Download off means, Look of the page with Retro hi-fi chosen and Modern, and Cancel and Create link"></div>
         <figcaption>The <b>Share…</b> dialog.</figcaption>
       </figure>
       <figure>
@@ -2312,9 +2412,11 @@ docker compose -p soniqboom -f deploy/docker-compose.https.yml <span class="k">u
     <h3 id="channels">Channels — a playlist as internet radio</h3>
     <p>A channel plays a playlist or a smart playlist round the clock as one internet-radio stream with its own URL,
        for VLC and the network players and receivers that play internet-radio URLs — no account needed to listen.
-       An admin turns channels on first: gear → <b>System → Services → Channels</b> (off by default; it applies at
+       An admin turns channels on first: gear → <b>Services → Network services → Channels</b> (off by default; it applies at
        once, no restart, and turning it off stops every channel). Then admin and edit accounts make channels;
-       read-only accounts can't.</p>
+       read-only accounts can't. While channels are off, an admin still finds <b>Make a channel…</b> in a playlist's
+       ⋯ menu: it says what a channel does and opens the switch.
+       Step by step: <a href="use-cases.html#web-radio">Run a chiptune web radio from a playlist</a>.</p>
     <ul>
       <li><b>Make a channel.</b> Open a playlist or a smart playlist, choose <b>Make a channel…</b> in its ⋯ menu, give
         it a name and pick the format: <b>MP3</b> (128, <b>192</b>, 256 or 320 kbit/s) plays on nearly everything;
@@ -2334,12 +2436,17 @@ docker compose -p soniqboom -f deploy/docker-compose.https.yml <span class="k">u
         play on to itself while nobody listens (after a server restart, a new shuffle starts). A server plays at most 4 channels at once, 2 of them from one
         account (admins' included), and takes 16 listeners per channel (3 from one address); a further one is asked to try
         again later.</li>
-      <li><b>Your channels.</b> gear → <b>System → My Account</b> (gear → <b>Preferences</b> for non-admin accounts)
+      <li><b>Your channels.</b> gear → <b>Account</b>
         lists them with what is on air and how many listen. <b>Copy URL</b>, <b>M3U file</b> and <b>PLS file</b> give the URL
         again; <b>New URL</b> replaces it and <b>Revoke URL</b> ends it — either way the old URL stops at once, listeners
-        included; <b>Delete</b> removes the channel (the playlist stays). The button asks again (<b>Confirm …</b>) before it ends a URL or a channel. Admins see every
-        account's channels under gear → <b>Users</b> and can revoke or delete them. A Subsonic app lists your channels
+        included; <b>Delete</b> removes the channel (the playlist stays). The button asks again (<b>Confirm …</b>) before it ends a URL or a channel. A Subsonic app lists your channels
         among its internet radio stations.</li>
+      <li><b>Every channel, for admins.</b> gear → <b>Services → Channels</b> (gear → <b>Users</b> links
+        there) lists every account's channels with their owner, playlist and format, and for each one that plays what is
+        on air, how many listen and since when — looked at again every few seconds while the tab is open. <b>Stop</b>
+        ends a playing channel's stream now and cuts its listeners; the channel and its URL stay, and it starts again
+        when someone tunes in (a player that reconnects by itself starts it again at once — <b>Revoke URL</b> ends it for
+        good). <b>Revoke URL</b> and <b>Delete</b> work here as in your own list.</li>
       <li><b>It follows the account.</b> A channel plays only what its account may play (tracks hidden from the account
         never play). A password change ends its URL — your own change in the web player keeps the URLs made in that
         session; disabling the account pauses its channels; making it read-only ends their URLs; deleting it deletes
@@ -2358,6 +2465,7 @@ docker compose -p soniqboom -f deploy/docker-compose.https.yml <span class="k">u
        available. For a file with several tunes, the copy is of its default tune. The button lights up on tracks
        you've downloaded; press it again to remove the copy. Everything else streams exactly as before. (The phone page has
        no download button.)</p>
+    <p>Opened over HTTPS or on <code>localhost</code>, the phone page keeps a copy of itself in the browser: started while the server can't be reached, it shows the page with <em>Can’t reach SoniqBoom</em> and a <b>Retry</b> key instead of the sign-in, and carries on once the server answers. None of your library is kept with it.</p>
     <figure>
       <div class="frame"><div class="chrome"><i></i><i></i><i></i></div>
         <img src="img/21-transport.png" alt="The player bar in the Modern style: the cover, title and artist, the transport keys, the waveform seek bar, and the toolbar with shuffle, repeat, radio, download for offline, equalizer, lyrics, now playing, cast, playlists and queue, with a level bar for each channel of the playing module behind it"></div>
@@ -2376,17 +2484,17 @@ docker compose -p soniqboom -f deploy/docker-compose.https.yml <span class="k">u
   <!-- ── MANAGE LIBRARY & USERS ───────────────────────────────────── -->
   <section id="manage">
     <h2 class="sec"><span class="num">13</span>Manage your library &amp; users</h2>
-    <p class="sec-sub">Add network shares, keep the index fresh, back up your data, and decide who can do what — all from the admin panel (gear icon, top-right).</p>
+    <p class="sec-sub">Add network shares, keep the index fresh, back up your data, and decide who can do what — all from Settings (gear icon, top-right).</p>
 
     <h3>Add a network share — FTP, SMB, WebDAV or a web folder</h3>
-    <p>In the admin panel's <strong>Music Folders</strong> section, switch from <em>Local Path</em> to the
+    <p>In <strong>gear → Music folders → Folders</strong>, switch from <em>Local Path</em> to the
        <strong>Network Share</strong> tab and pick a protocol:</p>
     <table>
       <thead><tr><th>Protocol</th><th>You enter</th></tr></thead>
       <tbody>
         <tr><td><strong>SMB</strong></td><td>Host, share name and path — with a username and password, or tick <em>Guest access</em>.</td></tr>
         <tr><td><strong>FTP</strong></td><td>Host and remote path — with a username and password, or tick <em>Anonymous</em>.</td></tr>
-        <tr><td><strong>WebDAV</strong> (http / https)</td><td>A base URL — the server itself (<code>https://dav.example.com</code>) or a folder on it (<code>https://cloud.example.com/remote.php/dav/files/USERNAME/Music</code>) — with a username and password, or tick <em>Public (no auth)</em>.</td></tr>
+        <tr><td><strong>WebDAV</strong> (http / https)</td><td>An <em>Address</em> — the server itself (<code>https://dav.example.com</code>) or a folder on it (<code>https://cloud.example.com/remote.php/dav/files/USERNAME/Music</code>) — with a username and password, or tick <em>Public (no auth)</em>.</td></tr>
         <tr><td><strong>Web folder</strong> (http / https listing)</td><td>The URL of a folder whose files a web server lists on a page (an Apache, nginx, lighttpd or Caddy folder listing, <code>python -m http.server</code>) — with a username and password if the server asks for them, or tick <em>Public (no auth)</em>. SoniqBoom reads it: it lists the folders and files that page links to on the same server and downloads the files it plays.</td></tr>
       </tbody>
     </table>
@@ -2410,8 +2518,8 @@ docker compose -p soniqboom -f deploy/docker-compose.https.yml <span class="k">u
        listed, for every account and in Subsonic apps — and its row shows the removal: <strong>Undo</strong> puts it
        back during the first few seconds, then a bar follows its tracks being deleted from the library index. The
        files themselves are left alone. The <em>Scan ZIPs</em> box on the <em>Local Path</em> row is the same
-       switch as <strong>Scan ZIPs</strong> in <strong>System → Settings</strong>.</p>
-    <p>With an FTP share connected, the Library tab adds <strong>FTP Connection Pools</strong>: for each FTP server,
+       switch as <strong>Scan ZIPs</strong> in <strong>Music folders → Scanning</strong>.</p>
+    <p>With an FTP share connected, the Music folders page adds <strong>FTP connection pools</strong>: for each FTP server,
        set how many connections scans (<em>Scan workers</em>) and playback (<em>Stream workers</em>) may use, and
        <strong>Save</strong>. A play always goes ahead of a scan. When the server allows fewer connections, SoniqBoom
        keeps to its limit; <strong>Test now</strong> measures that limit and <strong>Reset detected</strong> forgets
@@ -2426,7 +2534,7 @@ docker compose -p soniqboom -f deploy/docker-compose.https.yml <span class="k">u
        folders that may have changed, like every later check.</p>
 
     <h3 id="online-collections">Online collections</h3>
-    <p>The admin panel's <strong>Collections</strong> tab adds public music archives to your library without
+    <p>The <strong>Online collections</strong> page of Settings adds public music archives to your library without
        copying them: each one is listed from the archive's own index (scene.org from its folders), as a folder of its
        own in the folder tree, browsable and searchable at once, and a tune is downloaded only when you play it, open
        its Track Info or save it (Save audio, stems, a Logic Pro project). A new install switches them all on: <code>install.sh</code> asks first (press Enter
@@ -2471,8 +2579,8 @@ soniqboom collections list             # what there is, and what is still waitin
     <p>A native install runs them as <code>.venv/bin/soniqboom</code> in its folder; in Docker, prefix
        <code>docker compose exec soniqboom</code>. A running server takes the request, otherwise its next
        start does (after a download it is already doing — within about 10&nbsp;seconds otherwise); the progress shows
-       on the <strong>Collections</strong> tab (where each collection can be switched off again), the
-       <strong>Metadata</strong> tab and the <strong>HVSC SID database</strong> card under <strong>Renderers</strong>.
+       on the <strong>Online collections</strong> page (where each collection can be switched off again), the
+       <strong>Metadata</strong> page and the <strong>HVSC SID database</strong> card under <strong>Renderers</strong>.
        <code>add</code> leaves what is already there as it is and says so: a collection that is on or already a
        root folder of your library, scene information already downloaded (for HVSC, also when it comes from your
        HVSC folder or the HVSC collection).
@@ -2503,7 +2611,7 @@ soniqboom collections list             # what there is, and what is still waitin
           console chiptune files),
           together with the files its format needs beside it (a TFMX tune's sample file, a PSF rip's library files),
           and plays from SoniqBoom's remote cache while it is kept there (its size is <em>Remote cache (MB)</em> under
-          <strong>System → Settings</strong>). That first download reads the file itself — its length, number of tunes,
+          <strong>Storage &amp; backup → Remote cache</strong>, set with <strong>Apply</strong>). That first download reads the file itself — its length, number of tunes,
           its own title and tags, including the composer the file names (Modland's credit names one where the
           file doesn't); an open page shows them at once. With Modland's checksum list installed
           (<strong>gear → Metadata → Scene origin (Modland)</strong>), tunes not played yet are matched by
@@ -2649,7 +2757,7 @@ soniqboom collections list             # what there is, and what is still waitin
           and is not kept in SoniqBoom's cache: only what you listen to is downloaded. Track Info reads only its start
           and end for its tags and length, and the next-track preparation skips it. A tune over 48&nbsp;MB inside a
           ZIP archive is downloaded only when it plays. Nothing larger than half the <em>Remote cache (MB)</em>
-          under <strong>System → Settings</strong> is downloaded: such a file plays only as it is, straight from the
+          under <strong>Storage &amp; backup → Remote cache</strong> is downloaded: such a file plays only as it is, straight from the
           archive — not converted for a browser, a Subsonic app or a Cast device (<span class="badge beta">Beta</span>) — and a tune that large inside an
           archive (or an LHA archive that large) doesn't play.</li>
       <li>The listing is checked monthly by default (daily, weekly or every 2 weeks, or on demand with
@@ -2665,7 +2773,7 @@ soniqboom collections list             # what there is, and what is still waitin
        complete. Changes made while SoniqBoom was stopped are picked up by a rescan of the local folders a few minutes
        after it starts (<strong>Rescan local folders after startup</strong> in Settings). A local folder that can't be
        watched (for example on Linux when the system's limit on watched folders, <code>fs.inotify.max_user_watches</code>,
-       is reached) shows <strong>Not watched</strong> in the Library tab's folder list, with the reason below it: it is
+       is reached) shows <strong>Not watched</strong> in the Music folders page's folder list, with the reason below it: it is
        rescanned every 15&nbsp;minutes, and watching it is tried again automatically. A folder that is watched except for some of its subfolders
        (the limit was reached while a folder was moved or copied into it) shows <strong>Partly watched</strong>: it is
        rescanned every 15&nbsp;minutes too, and the missing subfolders are added automatically once the limit allows.
@@ -2674,7 +2782,7 @@ soniqboom collections list             # what there is, and what is still waitin
        4&nbsp;hours for a stable one. A check finds files added, removed or renamed in any folder of the share (in a share
        with many levels of folders, within a few checks); a file rewritten under the same name in a large share
        can wait for the next full check (every fifth check, and any check more than 3&nbsp;hours after the last full
-       one). The Library tab's <strong>Auto-Refresh (Remote Shares)</strong> section lists each
+       one). The Music folders page's <strong>Auto-refresh (remote shares)</strong> section lists each
        share with when it was last checked and when it will be checked next; its <strong>Check now</strong> button
        checks at once, and a notice appears only when new tracks are found. To rebuild everything by hand, use
        <strong>↻ Rebuild Index</strong> (it asks first, as re-reading every folder can take a long time on network
@@ -2683,23 +2791,23 @@ soniqboom collections list             # what there is, and what is still waitin
        left. You can <strong>Pause</strong> it and later <strong>Resume</strong> from where it left off, or
        <strong>Stop</strong> it: what was read so far is kept, no track is removed (a file that was moved keeps
        its plays and rating), and the next scan runs normally.</p>
-    <p>The Library tab's <strong>Library Health</strong> cards show how many tracks and scan folders are indexed and
+    <p>The Music folders page's <strong>Library health</strong> cards show how many tracks and scan folders are indexed and
        whether the search index is in order. If titles, artists or albums show the replacement character
        <code>�</code>, or modules show a placeholder title such as <code>&lt;unnamed&gt;</code>,
-       <strong>Repair Garbled Metadata</strong> reads them again from the files (a placeholder title becomes the
+       <strong>Repair garbled metadata</strong> reads them again from the files (a placeholder title becomes the
        file name):
        <strong>Scan for Garbled Titles</strong> counts them, <strong>Repair Now</strong> fixes them (<em>Only tracker /
        chiptune files</em> keeps it quick).</p>
 
     <h3>Back up &amp; restore</h3>
-    <p>The admin panel's <strong>Backup</strong> tab exports your whole database to a single date-stamped file
+    <p><strong>Backup</strong> under <strong>gear → Storage &amp; backup</strong> exports your whole database to a single date-stamped file
        (<code>soniqboom-YYYY-MM-DD.sbz</code>) — a compressed snapshot of your track index and metadata, waveforms,
        star ratings, every account's play counts, listening history, playlists and radio Favorites, your scan-folder
        list and library settings. On restore, each account's data goes to the account with the same user name; data
        of a user name with no account on the server is kept aside and joins the account an admin later creates with
        that name (never one a visitor signs up for).
        <strong>↑ Import .sbz</strong> restores such a file into the running server: it replaces the library index, and
-       changes made since the export are lost. When it is done, the tab shows <em>Import complete</em> with the number of
+       changes made since the export are lost. When it is done, the section shows <em>Import complete</em> with the number of
        tracks restored.
        On the server (from inside the SoniqBoom folder), <code>.venv/bin/soniqboom export backup.sbz</code> writes the
        same file. To restore one, stop SoniqBoom, run <code>.venv/bin/soniqboom import backup.sbz</code>, and start SoniqBoom again
@@ -2713,13 +2821,13 @@ docker compose start</pre>
     <p><code>docker compose run --rm -v "${PWD}:/backup" soniqboom soniqboom export /backup/soniqboom.sbz</code>
        writes a backup the same way (it only reads, so the server can keep running). In Docker, back up the whole <code>soniqboom-data</code> volume
        (<code>/data</code>) as well; the caches in <code>/data/cache/remote</code>, <code>/data/zip-extracts</code> and
-       <code>/data/soniqboom/cache</code> can be skipped. The same tab shows the <strong>Last known-good snapshot</strong> — an automatic copy of the library index
+       <code>/data/soniqboom/cache</code> can be skipped. The same page shows the <strong>Last known-good snapshot</strong> — an automatic copy of the library index
        (<code>library.json.prev</code> in the data folder), refreshed each time the server starts and the index loads
        cleanly. If the live index is ever damaged, stop SoniqBoom, copy <code>library.json.prev</code> over
        <code>library.json</code> in the data folder, and start it again. Recent changes are kept in <code>library.aof</code>
        beside it until they are folded into the index, and are applied at the next start; if that file may be damaged
        too, delete it as well — those changes are then lost.</p>
-    <p>The library database carries a version number (<em>Database V2</em> in gear → System → About). When a new
+    <p>The library database carries a version number (<em>Database V2</em> in gear → About). When a new
        SoniqBoom release finds a database of an older version, it first copies the files into
        <code>backups/db-v1-&lt;date-time&gt;/</code> in the data folder — with a <code>README.txt</code> explaining how to go back —
        and only then converts them; a backup that can't be made (too little disk space, for example) stops the start
@@ -2741,7 +2849,7 @@ docker compose start</pre>
        again.</div>
 
     <h3>User accounts &amp; roles</h3>
-    <p>Manage people in the admin panel's <strong>Users</strong> tab — add a user, set their role, enable or disable
+    <p>Manage people on the <strong>Users</strong> page of Settings — add a user, set their role, enable or disable
        them, set a password, or remove them. A user name is 2–64 characters: letters, digits, <code>.</code>,
        <code>_</code> and <code>-</code>. You can't remove your own account, or demote or disable it while it is
        the only enabled admin. A lower role, a disabled account or a new password set there signs that user out
@@ -2764,8 +2872,8 @@ docker compose start</pre>
         <tr><td>Manage users, folders, settings &amp; backups</td><td>—</td><td>—</td><td>✓</td></tr>
       </tbody>
     </table>
-    <p class="muted">New accounts come from two places: an admin adds them in the <strong>Users</strong> tab with a
-       role, or a visitor signs themselves up from the login screen — self-registered accounts are always
+    <p class="muted">New accounts come from two places: an admin adds them with <strong>Add user</strong> at the top of the
+       <strong>Users</strong> page, with a role, or a visitor signs themselves up from the login screen — self-registered accounts are always
        <strong>Read-only</strong> until an admin promotes them. Under gear → <strong>Users → Sign-up &amp; passwords</strong>:</p>
     <ul>
       <li><strong>Allow self-registration</strong> (on by default) — turn it off and the login screen no longer
@@ -2774,12 +2882,12 @@ docker compose start</pre>
           listen.</li>
       <li><strong>Require strong passwords</strong> (off by default) — new passwords need at least 10 characters with
           an uppercase letter, a lowercase letter, a number and a symbol. It applies whenever a password is set — on
-          the sign-in page, in the Users tab, with <code>setup-admin.sh</code> and from Subsonic apps; existing
+          the sign-in page, on the Users page, with <code>setup-admin.sh</code> and from Subsonic apps; existing
           passwords keep working. While it is off, any password up to 1,024 characters is accepted.</li>
     </ul>
 
     <h3 id="single-sign-on">Single sign-on</h3>
-    <p>Under gear → <strong>Users → Sign-in</strong> an admin lets people sign in through a reverse proxy that signs
+    <p>Under gear → <strong>Users → Sign-in</strong> (a section that opens with a click) an admin lets people sign in through a reverse proxy that signs
        every request in (Authelia, Authentik, Caddy <code>forward_auth</code>, nginx <code>auth_request</code>), or
        with an OpenID Connect provider — the login screen then shows <strong>Sign in with &lt;provider&gt;</strong> on
        the computer and on the phone page. Both are off by default; setting them up is described in
@@ -2799,15 +2907,15 @@ docker compose start</pre>
           link.</li>
       <li>An <strong>Admin group</strong> makes its members admins; accounts the sign-on created go back to the chosen
           role when they leave it. A sign-in that names no groups at all (no groups header, no groups claim) leaves
-          the role as it is.</li>
+          the role as it is. While no enabled admin exists, single sign-on creates no account and makes nobody an
+          admin: the first admin comes from the setup code or <code>soniqboom-setadm</code>.</li>
       <li><strong>Password sign-in for administrators only</strong> hides the password form for everyone else
           (<strong>Administrator sign-in with a password</strong> shows it) and closes sign-up; admins always keep
           their password. It applies while the OpenID Connect sign-in is available. Everyone else's account
           password then works nowhere: Subsonic apps that send it stop working and need a Subsonic app password
-          or an API key, and stream links an app password (<strong>gear → Preferences</strong>).</li>
+          or an API key, and stream links an app password (<strong>gear → Account</strong>).</li>
       <li>Subsonic apps don't use single sign-on: make an API key or app password under
-          <strong>gear → System → My Account</strong> (<strong>gear → Preferences</strong> for accounts without admin
-          rights). An account the sign-on created has no password of its own:
+          <strong>gear → Account</strong>. An account the sign-on created has no password of its own:
           it makes one right after signing in through the proxy, or within 10 minutes of signing in with the
           provider.</li>
       <li><strong>Sign out</strong> after a proxy sign-in goes to the proxy's logout address when one is set.</li>
@@ -2817,7 +2925,7 @@ docker compose start</pre>
 
     <h3 id="library-access">Library access per account</h3>
     <p>Every account sees the whole library unless an admin limits it. To choose what one account sees, click
-       <strong>Library</strong> on its row in the <strong>Users</strong> tab, pick <strong>Only these:</strong>, tick
+       <strong>Library</strong> on its row on the <strong>Users</strong> page, pick <strong>Only these:</strong>, tick
        the music folders, network shares and online collections it may see, and click <strong>Save</strong>; its row
        then shows <strong>Limited library</strong>. <strong>All folders and collections</strong> gives it the whole
        library again.</p>
@@ -2846,10 +2954,11 @@ docker compose start</pre>
     </ul>
 
     <h3>Reset a password or recover access</h3>
-    <p>Run this on the server host (from inside the SoniqBoom folder) to set any user's password — it's also how
-       you create the very first admin on a fresh install:</p>
-    <pre>bash setup-admin.sh -user alice -passwd 'a-new-password'
-bash setup-admin.sh -user alice -passwd 'a-new-password' -role admin   <span class="c"># also make them an admin</span>
+    <p>Run this on the server host (from inside the SoniqBoom folder) to set any user's password — without
+       options (<code>bash setup-admin.sh</code>) it creates the very first admin on a fresh install, asking for the
+       name and the password:</p>
+    <pre>bash setup-admin.sh -user alice -passwd '&lt;new password&gt;'
+bash setup-admin.sh -user alice -passwd '&lt;new password&gt;' -role admin   <span class="c"># also make them an admin</span>
 bash setup-admin.sh -user bob -disable                                 <span class="c"># block sign-in; -enable lets them back in</span></pre>
     <div class="note">The change applies immediately — <code>setup-admin.sh</code> tells a running server to reload (when the
        server listens on one particular network address instead, it says to restart the server).
@@ -2858,10 +2967,9 @@ bash setup-admin.sh -user bob -disable                                 <span cla
        100 characters); spell each option out in full. A change it makes while the server runs is never undone by the
        server's own next save of the accounts file. On Docker, do the same with
        <code>docker compose exec soniqboom soniqboom-setadm …</code>.</div>
-    <p>In the web app, admins change their own password with <strong>Change password…</strong> under
-       <strong>gear → System → My Account</strong> and set anyone else's with the <strong>Password</strong> button in
-       the <strong>Users</strong> tab. Edit and read-only accounts have no password setting in the web app: an admin
-       sets a new one for them, or they change it from a Subsonic app that offers a password change. Changing your own
+    <p>In the web app, every account changes its own password with <strong>Change password…</strong> under
+       <strong>gear → Account → Password</strong>, and admins set anyone else's with the <strong>Password</strong> button on
+       the <strong>Users</strong> page. Changing your own
        password keeps you signed in on that browser and signs you out everywhere else. Any password change — your own,
        one an admin sets, or one made from a Subsonic app or with <code>soniqboom-setadm</code> — revokes that
        account's Subsonic API keys and generated Subsonic app password, so apps that used them need a new one. A web app sign-in
@@ -2875,7 +2983,7 @@ bash setup-admin.sh -user bob -disable                                 <span cla
        optional <a href="#modland">Modland catalogue</a> needs about 1&nbsp;GB more. The
        initial scan runs at roughly two minutes per 50,000 tracks. On disk, SoniqBoom keeps a snapshot of the library
        plus a render / transcode cache for instant replay — adjustable from 256&nbsp;MB to 100&nbsp;GB in
-       <a href="#settings">gear → <b>Renderers</b></a>, where <em>Cache size (MB)</em> shows the current limit.</div>
+       <a href="#settings">gear → <b>Storage &amp; backup</b></a>, where <em>Cache size (MB)</em> shows the current limit.</div>
     <div class="note"><b>CPU.</b> SoniqBoom sizes its work to the CPUs it may use (a container's CPU limit counts): a
        scan reads files in about half that many worker processes (2 to 16), and up to about half that many retro
        tunes render at once (at least 2). To choose the numbers yourself, set <code>SONIQBOOM_SCAN_WORKERS</code> and
@@ -2886,35 +2994,66 @@ bash setup-admin.sh -user bob -disable                                 <span cla
   <!-- ── SETTINGS & INTEGRATIONS ──────────────────────────────────── -->
   <section id="settings">
     <h2 class="sec"><span class="num">14</span>Settings &amp; integrations</h2>
-    <p class="sec-sub">Open the admin panel with the gear icon (top-right) to connect outside services and tune the extras.</p>
+    <p class="sec-sub">Open Settings with the gear icon (top-right) to connect outside services and tune the extras.</p>
+    <p>The rail on the left lists the pages in three groups: <strong>You</strong> (Playback, Appearance and Account) for every account, and <strong>Library</strong> (Music folders, Library options, Online collections and Metadata) and <strong>Server</strong> (Renderers, Services, Users, Storage &amp; backup, Log and About) for admins. Accounts that aren't admins see the You pages. A mark beside a page in the rail says what needs a look there: <strong>Renderers</strong> when an engine fails to run, a path given for one under <em>Advanced: engine paths</em> finds nothing, ffmpeg or a player SoniqBoom builds itself is missing, or ffmpeg lacks a codec it needs (an optional player that isn't installed is counted on the page as <em>not installed</em> and leaves the rail alone); <strong>Services</strong> when a switched service waits for a restart; <strong>Music folders</strong> while a scan runs; <strong>About</strong> when an update is available. In the Modern style the mark is a dot; in Retro hi-fi it is a lamp with its word printed beside it.</p>
+    <p><strong>Search.</strong> The field at the top of the rail finds any setting by its name or by a word about it (<em>cache</em>, <em>subsonic</em>, <em>oidc</em>, <em>bitrate</em>). Press <span class="kbd">/</span> to go to it while Settings is open and the focus isn't in a text field. The results list each setting with its page and section; <span class="kbd">↑</span> and <span class="kbd">↓</span> move through them, <span class="kbd">Enter</span> or a click opens the page, unfolds the section the setting is in and puts the focus on it, outlined for a moment. <span class="kbd">Esc</span> empties the field. Accounts that aren't admins find the settings of the You pages.</p>
+    <p><strong>Links to Settings.</strong> Where the app names a Settings page — the empty folder list, the <em>Find music</em> panel, the share and channel dialogs, a notice about an update or a render that took too long — the name is a link, or the notice has a button, that opens Settings at that page and setting. For an account that can't open the page it stays plain text.</p>
+    <p><strong>Retro hi-fi.</strong> In the Retro hi-fi style (<strong>gear → Appearance → Style</strong>) Settings is a brushed panel with printed capitals: the pages and buttons are keys, text fields are recessed, and the library and disk figures and the version read out on a cyan display. Lamps follow the player's legend: amber for what is chosen, switched on or waiting for you (the page shown, a switch, unsaved changes, an update offered), green for what is running (a service on and running, a scan), red for alerts only (a restart waiting, an engine to check). A save that failed is printed in red, and so is the word on a key that deletes. The light theme draws lit lamps in deep colours with a dark ring.</p>
+    <div class="fig-2">
+      <figure>
+        <div class="frame"><div class="chrome"><i></i><i></i><i></i></div>
+          <img src="img/70-settings-rail.png" alt="Settings in the Modern style on the Playback page: the rail with the Search settings field at the top and the You, Library and Server groups, and the Playback settings with their help and More links" loading="lazy"></div>
+        <figcaption>The rail, with the search field at the top.</figcaption>
+      </figure>
+      <figure>
+        <div class="frame"><div class="chrome"><i></i><i></i><i></i></div>
+          <img src="img/71-settings-search.png" alt="Settings with cache typed in the search field: 15 settings found, each with its page and section, cache underlined where a name holds it and the first result chosen" loading="lazy"></div>
+        <figcaption>Searching for <em>cache</em>.</figcaption>
+      </figure>
+    </div>
+    <div class="fig-2">
+      <figure>
+        <div class="frame"><div class="chrome"><i></i><i></i><i></i></div>
+          <img src="img/72-settings-retro.png" alt="Settings in the Retro hi-fi style, dark theme, on the Services page: rail keys with lamps, the Services lamp lit amber, and each service with a slide switch and a green lamp reading ON, or an unlit one reading OFF" loading="lazy"></div>
+        <figcaption><b>Retro hi-fi</b>, dark theme.</figcaption>
+      </figure>
+      <figure>
+        <div class="frame"><div class="chrome"><i></i><i></i><i></i></div>
+          <img src="img/72b-settings-retro-light.png" alt="The same Services page in the Retro hi-fi style, light theme: deep amber and green lamps in dark rings on a light panel" loading="lazy"></div>
+        <figcaption><b>Retro hi-fi</b>, light theme.</figcaption>
+      </figure>
+    </div>
+    <p>Each setting shows its name and the first sentence of its help; <strong>More</strong> shows the rest of the help and <strong>Less</strong> hides it again.</p>
+    <p>These groups keep what you typed until you save it: under <strong>Renderers</strong> the HVSC song lengths, SID fidelity, Amiga, stereo &amp; endings, MIDI synths and engine paths; under <strong>Metadata</strong> the Discogs token and the IGDB credentials; under <strong>Storage &amp; backup</strong> the conversion and remote cache sizes; under <strong>Account</strong> the scrobble tokens; under <strong>Users</strong> Sign-in; under <strong>Music folders</strong> the FTP connection pools; under <strong>About</strong> the Watchtower settings. While one holds changes not saved yet it shows <em>Unsaved changes</em> with <strong>Save</strong> and <strong>Discard</strong>, and its page in the rail shows a mark. Closing Settings, restarting or updating the server, or signing out with such changes asks first: <strong>Save</strong>, <strong>Discard</strong> or <strong>Keep editing</strong>.</p>
     <div class="grid cols-2">
-      <div class="card"><span class="ico">🎹</span><h4>SoundFonts for MIDI</h4><p>Open <strong>gear → Renderers → Soundfonts</strong>. Click <strong>↑ Upload .sf2/.sf3</strong> to add your own bank, or pick one from <strong>Download Known Soundfonts</strong> for a one-click install — a few of them (Timbres of Heaven, the Roland SC-55, Salamander Grand Piano) only a browser can download from their sites: <strong>↗ Get it</strong> opens the page; download the file there (Timbres of Heaven comes as a <code>.7z</code> archive: unpack it first) and add the <code>.sf2</code> with Upload. Select an installed bank to make it the active MIDI voice.</p></div>
+      <div class="card"><span class="ico">🎹</span><h4>SoundFonts for MIDI</h4><p>Open <strong>gear → Renderers → Soundfonts</strong>. Click <strong>↑ Upload .sf2/.sf3</strong> to add your own bank, or pick one from <strong>Download known soundfonts</strong> for a one-click install — a few of them (Timbres of Heaven, the Roland SC-55, Salamander Grand Piano) only a browser can download from their sites: <strong>↗ Get it</strong> opens the page; download the file there (Timbres of Heaven comes as a <code>.7z</code> archive: unpack it first) and add the <code>.sf2</code> with Upload. Select an installed bank to make it the active MIDI voice.</p></div>
       <div class="card"><span class="ico">🧬</span><h4>HVSC for SID</h4><p>Download the <a href="https://www.hvsc.de/" target="_blank" rel="noopener">High Voltage SID Collection</a>, then in <strong>gear → Renderers → HVSC SID database</strong> paste the path to its <code>DOCUMENTS</code> folder and click <strong>Save &amp; reload</strong> — every SID gains its exact per-tune length and STIL credits. If your music folders hold an HVSC copy and no path is set yet, a scan finds its <code>DOCUMENTS</code> folder and sets it for you (to turn that off, set <code>"hvsc_autodetect": false</code> under <code>"renderers"</code> in <code>SoniqBoom.conf</code> and restart SoniqBoom). <strong>Re-extract SID metadata</strong> applies HVSC to the SIDs already in the library, <strong>Clean up auto-imported HVSC folders</strong> removes scan folders inside the HVSC tree that hold only SIDs, and <strong>gear → Metadata → HVSC (SID)</strong> shows its status with <strong>Rescan SID lengths</strong>.</p></div>
       <div class="card"><span class="ico">🎹</span><h4>MIDI synths</h4><p>In <strong>gear → Renderers → MIDI synths</strong>, choose what MIDI plays on. <em>Standard MIDI files</em> (MID, KAR, RMI) play on the <strong>SoundFont</strong> (FluidSynth, the default), on an <strong>OPL3</strong> FM chip (the AdLib / Sound Blaster sound, Nuked OPL3), on an <strong>OPN2</strong> FM chip (the Mega Drive's, Nuked OPN2) or on a <strong>Roland MT-32</strong>. <em>Game MIDI</em> (XMI, DMX MUS, HMI / HMP, GMF) plays on OPL3 with the instruments of the game's sound library (the default), on OPN2 or on the MT-32. The MT-32 needs ROMs SoniqBoom doesn't include: put your own MT-32 or CM-32L control ROM and PCM ROM files in a folder on the server, enter it under <em>MT-32 ROM folder</em> and press <strong>Check ROM folder</strong> — the line below it says which ROMs were found, or <em>MT-32 ROMs not set</em>. Press <strong>Save MIDI synths</strong>; the next play of each song renders it on the new synth.</p></div>
-      <div class="card"><span class="ico">🎛️</span><h4>SID fidelity</h4><p>In <strong>gear → Renderers → SID fidelity</strong>, dial in how the C64 chip is voiced: pick the <strong>6581</strong> or <strong>8580</strong> model (or <em>Auto</em>, which follows each tune), tick <em>Force model over tune's own choice</em> to use your model even for tunes that name one, and toggle filter emulation, filter curve and digiboost, then <strong>Save SID options</strong> — the next play of a tune uses the new sound. <em>SID duration</em> under <strong>System → Settings</strong> is the length of a SID without an HVSC entry, and also of a console chiptune whose file states no length. For SIDs, a change applies to those indexed after it; SIDs already in the library keep the length they were given when they were scanned.</p></div>
-      <div class="card"><span class="ico">📈</span><h4>Scrobbling</h4><p>Admins: in <strong>gear → System → My Account</strong>, paste your <strong>ListenBrainz user token</strong> (from <a href="https://listenbrainz.org/profile" target="_blank" rel="noopener">listenbrainz.org/profile</a>) and/or your <strong>last.fm session key</strong>, then <strong>Save scrobble tokens</strong>. ListenBrainz logs plays as soon as the token is saved; last.fm also needs the server started with your last.fm API key and secret in the environment variables <code>SONIQBOOM_LASTFM_API_KEY</code> and <code>SONIQBOOM_LASTFM_API_SECRET</code>. Plays from the web player and from Subsonic apps are both scrobbled.</p></div>
-      <div class="card"><span class="ico">📲</span><h4>Subsonic apps</h4><p>Copy your server URL from <strong>gear → System → Subsonic / OpenSubsonic API</strong> and sign in with your <strong>SoniqBoom username and password</strong>. Apps that sign in with a token (salt + hash) work with your SoniqBoom password too. You can optionally give them a separate <strong>Subsonic app password</strong>: click <em>Generate new password</em> under <strong>gear → System → My Account</strong> (or <strong>gear → Preferences</strong> for accounts without admin rights), enter your SoniqBoom password, and copy the new app password into the app — it is shown once, and from then on token apps must use it. Apps that support OpenSubsonic API keys can sign in with a key instead: <em>Create key</em> in the same place (it also asks for your SoniqBoom password), copy it into the app (also shown once), and <em>Revoke</em> it to sign that app out. Changing your SoniqBoom password revokes your API keys and a generated app password: generate a new app password for apps that sign in with a token, and create new keys. In Subsonic apps, tracks that have no album are listed as albums named after their folder (<em>Group album-less tracks into folder albums</em> in the Subsonic panel, on by default); a folder shared by many artists, such as a compo pack, becomes one album per artist, and letter folders (<em>A</em>, <em>B</em> … or <em>A-F</em>) are grouped per artist under their parent folder and named after it, so an artist gets one album for the whole archive rather than one per letter. Turn the option off to reach those tracks only by browsing folders. Then see <a href="#apps">Listen anywhere</a>.</p></div>
+      <div class="card"><span class="ico">🎛️</span><h4>SID fidelity</h4><p>In <strong>gear → Renderers → SID fidelity</strong>, dial in how the C64 chip is voiced: pick the <strong>6581</strong> or <strong>8580</strong> model (or <em>Auto</em>, which follows each tune), tick <em>Force model over tune's own choice</em> to use your model even for tunes that name one, and toggle filter emulation, filter curve and digiboost, then <strong>Save SID options</strong> — the next play of a tune uses the new sound. <em>SID duration</em> under <strong>gear → Renderers → SID duration without HVSC</strong> is the length of a SID without an HVSC entry, and also of a console chiptune whose file states no length. For SIDs, a change applies to those indexed after it; SIDs already in the library keep the length they were given when they were scanned.</p></div>
+      <div class="card"><span class="ico">📈</span><h4>Scrobbling</h4><p>In <strong>gear → Account → Scrobbling</strong>, paste your <strong>ListenBrainz user token</strong> (from <a href="https://listenbrainz.org/profile" target="_blank" rel="noopener">listenbrainz.org/profile</a>) and/or your <strong>last.fm session key</strong>, then <strong>Save scrobble tokens</strong> — it saves the tokens you pasted and leaves the other one as it is. A saved token shows <em>Saved.</em> with <strong>Remove</strong> beside it. ListenBrainz logs plays as soon as the token is saved; last.fm also needs the server started with your last.fm API key and secret in the environment variables <code>SONIQBOOM_LASTFM_API_KEY</code> and <code>SONIQBOOM_LASTFM_API_SECRET</code>. Plays from the web player and from Subsonic apps are both scrobbled.</p></div>
+      <div class="card"><span class="ico">📲</span><h4>Subsonic apps</h4><p>Copy your server URL from <strong>gear → Account → Subsonic apps</strong> and sign in with your <strong>SoniqBoom username and password</strong>. Apps that sign in with a token (salt + hash) work with your SoniqBoom password too. You can optionally give them a separate <strong>Subsonic app password</strong>: click <em>Generate new password</em> under <strong>gear → Account</strong>, enter your SoniqBoom password, and copy the new app password into the app — it is shown once, and from then on token apps must use it. Apps that support OpenSubsonic API keys can sign in with a key instead: <em>Create key</em> in the same place (it also asks for your SoniqBoom password), copy it into the app (also shown once), and <em>Revoke</em> it to sign that app out. Changing your SoniqBoom password revokes your API keys and a generated app password: generate a new app password for apps that sign in with a token, and create new keys. In Subsonic apps, tracks that have no album are listed as albums named after their folder (<em>Group album-less tracks into folder albums</em> under <strong>gear → Services → Subsonic / OpenSubsonic API</strong>, on by default); a folder shared by many artists, such as a compo pack, becomes one album per artist, and letter folders (<em>A</em>, <em>B</em> … or <em>A-F</em>) are grouped per artist under their parent folder and named after it, so an artist gets one album for the whole archive rather than one per letter. Turn the option off to reach those tracks only by browsing folders. Then see <a href="#apps">Listen anywhere</a>.</p></div>
       <div class="card"><span class="ico">🧩</span><h4>What Subsonic apps see</h4><p>Apps list one music folder for each scan folder in your library. A file that holds several tunes (SID, NSF and similar) also lists its other tunes in album and folder views as “Title (Tune n/N)” — up to 60 per file; each of those entries plays that tune. Downloading the original file from an app needs an admin or edit account. An app can ask for MP3, Ogg or FLAC (and WAV for files SoniqBoom converts anyway), and for a maximum bit rate, which is met by encoding to MP3 or Ogg. Apps' internet-radio list is the signed-in account's <a href="#radio">radio Favorites</a>, played through SoniqBoom; any account can add, change and remove stations of its own list from the app. Apps also see the artist of a SID, tracker, Amiga, Atari&nbsp;ST or AdLib tune as its composer, and an album's label as its record label. An app's artist page gets the biography and photo Track Info finds for that artist and, for a scene musician, the library's artists who share a scene group with them as similar artists. An admin can add, change and remove accounts from an app: its admin role makes an Admin, any role that changes content (download, playlist, jukebox …) an Edit account, and none a Read-only one; changing accounts or passwords from an app needs the main password (<code>u</code> with <code>p</code>, or HTTP Basic), not a token or API key. For app developers: SoniqBoom reports Subsonic API 1.16.1 with the OpenSubsonic extensions <code>songLyrics</code>, <code>formPost</code>, <code>indexBasedQueue</code>, <code>apiKeyAuthentication</code>, <code>topSongsByArtistId</code>, <code>transcoding</code>, <code>transcodeOffset</code>, <code>playbackReport</code> and <code>sonicSimilarity</code> — apps can report what is playing with <code>reportPlayback</code> and find similar tracks with <code>sonicSimilarity</code>; <code>f=jsonp</code> requests must send their own credentials (<code>u</code> with <code>p</code> or with <code>t</code> and <code>s</code>, an API key, or HTTP Basic) and never use the browser session; a request with no credentials gets Subsonic error 10.</p></div>
-      <div class="card"><span class="ico">🔌</span><h4>Optional services</h4><p>The <strong>System → Services</strong> panel turns each network service on or off — OpenSubsonic API, Multi-room, Cast <span class="badge beta">Beta</span>, the DLNA Media Server <span class="badge beta">Beta</span> (off by default), <a href="#share-links">Public share links</a> (off by default) and <a href="#channels">Channels</a> (off by default). Changes take effect after a server restart — use <strong>Restart now</strong> in the panel — except Public share links and Channels, which apply at once. While a service is off, its pages and API answer “not found” (the lists of your share links and channels stay, to revoke or delete one). On the server (from inside the SoniqBoom folder) you can do the same with <code>.venv/bin/soniqboom services list</code> and <code>… services enable</code> / <code>disable</code> followed by <code>subsonic</code>, <code>multiroom</code>, <code>cast</code>, <code>dlna_server</code>, <code>sharing</code> or <code>channels</code> (in Docker: <code>docker compose exec soniqboom soniqboom services list</code>), then restart (not needed for <code>sharing</code> and <code>channels</code>).</p></div>
+      <div class="card"><span class="ico">🔌</span><h4>Optional services</h4><p>The <strong>Services</strong> page turns each network service on or off — OpenSubsonic API, Multi-room, Cast <span class="badge beta">Beta</span>, the DLNA Media Server <span class="badge beta">Beta</span> (off by default), <a href="#share-links">Public share links</a> (off by default) and <a href="#channels">Channels</a> (off by default). Changes take effect after a server restart — until then a banner on the page names the services waiting for it, with <strong>Restart now</strong> — except Public share links and Channels, which apply at once. While a service is off, its pages and API answer “not found” (the lists of your share links and channels stay, to revoke or delete one). On the server (from inside the SoniqBoom folder) you can do the same with <code>.venv/bin/soniqboom services list</code> and <code>… services enable</code> / <code>disable</code> followed by <code>subsonic</code>, <code>multiroom</code>, <code>cast</code>, <code>dlna_server</code>, <code>sharing</code> or <code>channels</code> (in Docker: <code>docker compose exec soniqboom soniqboom services list</code>), then restart (not needed for <code>sharing</code> and <code>channels</code>).</p></div>
       <div class="card"><span class="ico">📦</span><h4>Game names from archive names</h4><p>In <strong>gear → Metadata → Game names from archive names</strong>, <em>Game from archive names</em> (on by default) names a retro track's game after its archive when the archive's name is a known game of the track's platform, from the included title lists (Wikidata, No-Intro, the MAME software lists, ZXDB) and your HVSC copy. <strong>Download TOSEC</strong> and <strong>Download Redump</strong> add more titles on request. It applies right away and after each scan; turning it off removes only the names it added.</p></div>
       <div class="card"><span class="ico">🏷️</span><h4>Retro genres</h4><p>A retro track whose file names no genre is listed under the genres SoniqBoom knows for it: what it is — <em>Game</em>, <em>Demo</em>, <em>Cracktro</em>, <em>Music Disk</em>, <em>Diskmag</em> or <em>Scene</em> — and its platform — <em>SID</em>, <em>Amiga</em>, <em>Atari ST</em>, <em>NES</em>, <em>SNES</em>, <em>Game Boy</em>, <em>Mega Drive</em>, <em>PlayStation</em>, <em>ZX Spectrum</em>, <em>AdLib</em>, <em>MIDI</em> and more. They come from the track's game (from any of its game sources), console-rip formats, Demozoo (the demo, cracktro, music disk, diskmag or game released the same year that uses the tune, and the party competition it entered — to add these, use <strong>Download / refresh index</strong> and then <strong>Apply to library</strong> in <strong>gear → Metadata → Scene groups (Demozoo)</strong>), its composer's Demozoo group, HVSC's <em>GAMES</em> and <em>DEMOS</em> folders and folder names such as <em>games</em>, <em>demos</em>, <em>intros</em>, <em>cracktros</em>, <em>musicdisks</em> or <em>parties</em> inside a music folder. In <strong>gear → Metadata → Retro genres</strong>, <em>Game and group names as genres</em> (on by default) also adds the game, the composer's scene groups and the party, so a Subsonic app can browse a game's or a group's tunes by genre; a large library then lists many more genres. A genre in the file's own tags (other than the format words SoniqBoom adds, such as <em>Chiptune</em> or <em>C64</em>), or one you type in Track Info, replaces them. Track Info, the Genres view, genre search (<code>genre:Cracktro</code>) and Subsonic apps list them: an app shows the first one as the song's genre and all of them where it shows several.</p></div>
-      <div class="card"><span class="ico">🕹️</span><h4>Covers and CSDb for retro music</h4><p>A chip, tracker or console tune with no embedded picture, no folder art and no game box cover gets a cover drawn by SoniqBoom in its platform's style — a C64 screen with raster bars, Amiga copper bars, an Atari ST desktop window, a PC text-mode box, a cartridge, a disc — with its game or album (or title) and composer, in lists, the player, Track Info, the phone page, Subsonic apps and AirPlay. All tunes of a game share one cover. <em>Draw covers for retro music</em> under <strong>System → Settings</strong> turns it off and the format icon shows again.</p><p>With your own Twitch application saved under <strong>gear → Metadata → IGDB game covers</strong> (client id and secret, <strong>Test</strong> checks them), the box cover of a track's game is looked up on IGDB when you play the track or open its Track Info — never for a list row — by the game name SoniqBoom found for it, and shown only on an exact match on the track's platform; then every track of that game shows it.</p><p>For a C64 SID tune whose CSDb entry is known from the Demozoo index, Track Info's Scene tab shows a <strong>CSDb</strong> section: the releases that use the tune with their groups, year, type, party placing and ratings, a screenshot of the best-rated one, and links to csdb.dk. It is asked from CSDb when Track Info opens, once per tune, and kept two weeks; <em>Show CSDb data for SID tunes</em> under <strong>System → Settings</strong> turns it off.</p></div>
-      <div class="card"><span class="ico">🖼️</span><h4>Library display</h4><p>Under <strong>System → Settings</strong> you can hide duplicate copies (in search and/or folder views), turn <em>Use folder art</em> on or off and choose which filenames count as folder art, and toggle ZIP-archive scanning — <em>Scan ZIPs</em> for local folders and <em>Scan ZIPs on remote shares</em> for archives on FTP, SMB and WebDAV shares.</p><p>A scan makes the small list picture of each track that has an embedded cover, and notes which image each folder holds, so a list shows its covers without reading the files again. On a network share a folder's image is fetched in the background — once per folder — and appears a moment after the list does. When a folder's image is added, replaced or removed later, its tracks follow within a few minutes in a local folder and at the next scan on a network share. Covers embedded in Ogg Vorbis and Opus files are read by the scan too.</p><p><em>Look up missing covers online</em> (on by default) finds a cover for a track that has no embedded picture and no folder art. When such a track is shown or played, SoniqBoom sends its tagged artist and album — or artist and title when it has no album — to MusicBrainz and the Cover Art Archive, and to Discogs when a token is saved under <strong>gear → Metadata → Discogs</strong>. A cover is shown only on an exact match. When the tags fit more than one album, the track's year picks the album; without a matching year none is shown. A track without an album tag gets the cover of the earliest album that carries the song; titles such as <em>Intro</em> or <em>Track 01</em> are not looked up. The cover appears in the web app and on the phone page as soon as it is found, and in a Subsonic app the next time the app loads it. Covers are kept in SoniqBoom's image cache — your music files and folders are not changed — and <strong>Clear Art Cache</strong> under <strong>gear → System → Cache Management</strong> removes them. Chip and tracker music and tracks of the online collections are not looked up. Turning the setting off hides these covers again; a Subsonic app may keep a cover it has already loaded.</p><p><em>Tracks on unavailable drives</em> decides what happens to tracks that can't play right now: tracks on a drive or share that isn't connected (on a share, unless their file is in SoniqBoom's cache) and <a href="#modland">Modland catalogue</a> tunes that aren't cached while Modland can't be reached. <strong>Mark them</strong> (the default) lists them dimmed with an “offline” badge (its tooltip says whether the drive, the share or the catalogue is offline); <strong>Hide them</strong> leaves them out of searches, track lists, smart views and their counts, while playlists, the queue, the Duplicates view and any folder you can still open list them, marked; <strong>Show them as usual</strong> lists them unmarked. With Mark or Hide, shuffle, Instant Mix, More like this and the next track skip them; a track you click still tries to play and says why it can't. While <em>Hide duplicates in search</em> is on, Mark and Hide list a duplicate whose best copy can't play by the best copy that can, until that drive or share is back. The lists update by themselves when a drive or share goes away or comes back (a local drive is checked every 30 seconds while the web app is in use; one that stops answering counts as gone at the next check, within about a minute; a drive whose folder is still there but empty counts as not connected while the library has tracks in it). The setting applies to every user of the web app and the phone page; Subsonic apps and the DLNA Media Server <span class="badge beta">Beta</span> list these tracks as usual. On the phone it is under <strong>Settings → Library</strong>, where admins can change it.</p><p><em>Tracks that can't be played</em> decides what happens to tracks marked <b>can't play</b> (refused the same way twice by their player), <b>corrupt</b> (no engine can decode them) or <b>broken</b> (reported by a listener) — see <a href="#playing">Now playing</a>. Tracks marked <b>glitched</b> or <b>partial</b> still play, and this setting never hides them. <strong>Mark them</strong> (the default) lists them with their badge; <strong>Hide them</strong> leaves them out of searches, track lists, smart views and their counts, while playlists, the queue, the Duplicates view and any folder you open list them, marked; from there a track can still be played or its mark cleared. Either way shuffle, Instant Mix, More like this and the next track skip them, and a track you click still tries to play. While <em>Hide duplicates in search</em> is on, Hide lists a duplicate whose best copy can't be played by the best copy that can — or, when no copy can play right now, by a copy that is listed (one on a drive that isn't connected, marked offline). Open pages update by themselves when the setting changes or a track is marked or its mark is cleared. Both settings can hide at once: a track is left out when either one hides it. The setting applies to every user of the web app and the phone page; Subsonic apps and the DLNA Media Server <span class="badge beta">Beta</span> list these tracks as usual. On the phone it is under <strong>Settings → Library</strong>, where admins can change it.</p></div>
-      <div class="card" id="ui-style"><span class="ico">📻</span><h4>Style</h4><p>The equalizer, the Stations view, Playlists, the queue, the player bar, Track Info, the lyrics panel, the full-width visualizer, and the large now-playing cover share one look: <b>Modern</b> or <b>Retro hi-fi</b>, which is the look until you choose one. The <b>Style</b> switch in the equalizer, or <b>Style</b> under <strong>gear → System → Settings</strong> (accounts without admin rights: <strong>gear → Preferences</strong>), changes them all at once, and this browser keeps the choice — other open SoniqBoom tabs switch along. Both looks come in the light and the dark theme. The <a href="#apps">phone page</a> is always Retro hi-fi; this switch doesn't change it.</p></div>
-      <div class="card"><span class="ico">🌗</span><h4>Theme</h4><p>Dark is the default. Switch to light under <strong>gear → System → Settings → Theme</strong>, which is saved as you pick it (accounts without admin rights: <strong>gear → Preferences → Theme</strong>, then <strong>Save</strong>); the choice is saved in this browser. The phone page follows your device's light or dark mode.</p></div>
+      <div class="card"><span class="ico">🕹️</span><h4>Covers and CSDb for retro music</h4><p>A chip, tracker or console tune with no embedded picture, no folder art and no game box cover gets a cover drawn by SoniqBoom in its platform's style — a C64 screen with raster bars, Amiga copper bars, an Atari ST desktop window, a PC text-mode box, a cartridge, a disc — with its game or album (or title) and composer, in lists, the player, Track Info, the phone page, Subsonic apps and AirPlay <span class="badge beta">Beta</span>. All tunes of a game share one cover. <em>Draw covers for retro music</em> under <strong>Metadata → Covers and lookups</strong> turns it off and the format icon shows again.</p><p>With your own Twitch application saved under <strong>gear → Metadata → IGDB game covers</strong> (client id and secret, <strong>Test</strong> checks them), the box cover of a track's game is looked up on IGDB when you play the track or open its Track Info — never for a list row — by the game name SoniqBoom found for it, and shown only on an exact match on the track's platform; then every track of that game shows it.</p><p>For a C64 SID tune whose CSDb entry is known from the Demozoo index, Track Info's Scene tab shows a <strong>CSDb</strong> section: the releases that use the tune with their groups, year, type, party placing and ratings, a screenshot of the best-rated one, and links to csdb.dk. It is asked from CSDb when Track Info opens, once per tune, and kept two weeks; <em>Show CSDb data for SID tunes</em> under <strong>Metadata → Covers and lookups</strong> turns it off.</p></div>
+      <div class="card"><span class="ico">🖼️</span><h4>Library display</h4><p>Under <strong>Library options → Lists</strong> you can hide duplicate copies (in search and/or folder views), under <strong>Metadata → Covers and lookups</strong> turn <em>Use folder art</em> on or off and choose which filenames count as folder art, and under <strong>Music folders → Scanning</strong> toggle ZIP-archive scanning — <em>Scan ZIPs</em> for local folders and <em>Scan ZIPs on remote shares</em> for archives on FTP, SMB and WebDAV shares.</p><p>A scan makes the small list picture of each track that has an embedded cover, and notes which image each folder holds, so a list shows its covers without reading the files again. On a network share a folder's image is fetched in the background — once per folder — and appears a moment after the list does. When a folder's image is added, replaced or removed later, its tracks follow within a few minutes in a local folder and at the next scan on a network share. Covers embedded in Ogg Vorbis and Opus files are read by the scan too.</p><p><em>Look up missing covers online</em> (on by default) finds a cover for a track that has no embedded picture and no folder art. When such a track is shown or played, SoniqBoom sends its tagged artist and album — or artist and title when it has no album — to MusicBrainz and the Cover Art Archive, and to Discogs when a token is saved under <strong>gear → Metadata → Discogs</strong>. A cover is shown only on an exact match. When the tags fit more than one album, the track's year picks the album; without a matching year none is shown. A track without an album tag gets the cover of the earliest album that carries the song; titles such as <em>Intro</em> or <em>Track 01</em> are not looked up. The cover appears in the web app and on the phone page as soon as it is found, and in a Subsonic app the next time the app loads it. Covers are kept in SoniqBoom's image cache — your music files and folders are not changed — and <strong>Clear Art Cache</strong> under <strong>gear → Storage &amp; backup → Other caches</strong> removes them. Chip and tracker music and tracks of the online collections are not looked up. Turning the setting off hides these covers again; a Subsonic app may keep a cover it has already loaded.</p><p><em>Tracks on unavailable drives</em> decides what happens to tracks that can't play right now: tracks on a drive or share that isn't connected (on a share, unless their file is in SoniqBoom's cache) and <a href="#modland">Modland catalogue</a> tunes that aren't cached while Modland can't be reached. <strong>Mark them</strong> (the default) lists them dimmed with an “offline” badge (its tooltip says whether the drive, the share or the catalogue is offline); <strong>Hide them</strong> leaves them out of searches, track lists, smart views and their counts, while playlists, the queue, the Duplicates view and any folder you can still open list them, marked; <strong>Show them as usual</strong> lists them unmarked. With Mark or Hide, shuffle, Instant Mix, More like this and the next track skip them; a track you click still tries to play and says why it can't. While <em>Hide duplicates in search</em> is on, Mark and Hide list a duplicate whose best copy can't play by the best copy that can, until that drive or share is back. The lists update by themselves when a drive or share goes away or comes back (a local drive is checked every 30 seconds while the web app is in use; one that stops answering counts as gone at the next check, within about a minute; a drive whose folder is still there but empty counts as not connected while the library has tracks in it). The setting applies to every user of the web app and the phone page; Subsonic apps and the DLNA Media Server <span class="badge beta">Beta</span> list these tracks as usual. On the phone it is under <strong>Settings → Library</strong>, where admins can change it.</p><p><em>Tracks that can't be played</em> decides what happens to tracks marked <b>can't play</b> (refused the same way twice by their player), <b>corrupt</b> (no engine can decode them) or <b>broken</b> (reported by a listener) — see <a href="#playing">Now playing</a>. Tracks marked <b>glitched</b> or <b>partial</b> still play, and this setting never hides them. <strong>Mark them</strong> (the default) lists them with their badge; <strong>Hide them</strong> leaves them out of searches, track lists, smart views and their counts, while playlists, the queue, the Duplicates view and any folder you open list them, marked; from there a track can still be played or its mark cleared. Either way shuffle, Instant Mix, More like this and the next track skip them, and a track you click still tries to play. While <em>Hide duplicates in search</em> is on, Hide lists a duplicate whose best copy can't be played by the best copy that can — or, when no copy can play right now, by a copy that is listed (one on a drive that isn't connected, marked offline). Open pages update by themselves when the setting changes or a track is marked or its mark is cleared. Both settings can hide at once: a track is left out when either one hides it. The setting applies to every user of the web app and the phone page; Subsonic apps and the DLNA Media Server <span class="badge beta">Beta</span> list these tracks as usual. On the phone it is under <strong>Settings → Library</strong>, where admins can change it.</p></div>
+      <div class="card" id="ui-style"><span class="ico">📻</span><h4>Style</h4><p>The equalizer, the Stations view, Playlists, the queue, the player bar, Track Info, the lyrics panel, the full-width visualizer, and the large now-playing cover share one look: <b>Modern</b> or <b>Retro hi-fi</b>, which is the look until you choose one. The <b>Style</b> switch in the equalizer, or <b>Style</b> under <strong>gear → Appearance → Look</strong> changes them all at once, and this browser keeps the choice — other open SoniqBoom tabs switch along. Both looks come in the light and the dark theme. The <a href="#apps">phone page</a> is always Retro hi-fi; this switch doesn't change it.</p></div>
+      <div class="card"><span class="ico">🌗</span><h4>Theme</h4><p>Dark is the default. Switch to light under <strong>gear → Appearance → Theme</strong>, which is saved as you pick it; the choice is saved in this browser. The phone page follows your device's light or dark mode.</p></div>
+      <div class="card"><span class="ico">🔊</span><h4>Startup logo</h4><p>The desktop page shows the SoniqBoom logo for a few seconds when it opens. Any key, click or scroll ends it at once, and it never shows when your system asks for reduced motion. To turn it off for every account, clear <em>Show the logo when the page opens</em> under <strong>gear → Library options → Features</strong>; it applies from the next time a page opens.</p></div>
       <div class="card"><span class="ico">📁</span><h4>Retro albums</h4><p>In <strong>gear → Metadata → Retro albums</strong>, the opt-in <em>Album from folder name for retro formats</em> gives retro tracks with no album the name of their folder or archive; generic, artist and format folders are skipped, and a folder or archive named like a part of a game's music, such as “Level 1”, “Ingame” or “Game Over”, gets no album unless it sits directly in a folder such as “Games” or “Soundtracks” (or in an A–Z letter or platform folder there, such as “Games/Amiga/Game Over”; a platform folder alone, such as “Amiga/Game Over”, is not enough), where it is taken as the game; a game's own “Soundtrack” or “OST” folder and plural names such as “Loaders” or “Jingles” never name a game. It applies right away and after each scan, those albums show a “guessed from folder name” note in Track Info, and turning it off removes only the albums it added.</p></div>
       <div class="card"><span class="ico">⏩</span><h4>Playback preparation</h4><p>In <strong>gear → Renderers → Playback preparation</strong>: <em>Prepare upcoming tracks in advance</em> (on by default) renders the next retro or Amiga track while the current one plays, so it starts at once; it also renders Amiga, HVL, SC68 and PSF tracks in the background to show their length in lists. With it off, tracks are rendered when they start, and Amiga, HVL, SC68 and PSF tracks show their length once they have played; AdLib and console chiptune rows still learn their length in the background. <em>Per-voice VU meters for Amiga modules</em> (on by default) runs an extra background pass per new Amiga track for its channel meters; with it off, new Amiga tracks show the spectrum meter. Both save as soon as you change them.</p></div>
-      <div class="card"><span class="ico">💾</span><h4>Conversion cache</h4><p>Rendered chiptune and transcoded audio are cached for instant replay. Whenever no render is running, kept renders are compressed losslessly in the background (WavPack, bit for bit the same audio) to about half their size, so the cache holds up to about twice as many; the most recently played ones also stay uncompressed while there is room. The stems made for <em>Save audio</em> are kept there too (<em>Stems (Save audio)</em>), so the same stems are quick to save again; they are the first to make room, so they never push out a played render. <strong>gear → Renderers → Transcode &amp; render cache</strong> shows how full it is and how much each kind of format takes. Set <em>Cache size (MB)</em> from 256&nbsp;MB to 100&nbsp;GB and press <strong>Apply</strong> — a lower size removes the least recently used entries at once. <strong>Clear transcoded only</strong> frees converted files (DSD, ALAC, AIFF …) and keeps the retro renders; <strong>Clear all conversion cache</strong> empties it.</p></div>
-      <div class="card" id="settings-daw"><span class="ico">🎛️</span><h4>Logic Pro and MIDI exports</h4><p>Under <strong>gear → System → Settings</strong>: <em>Offer Logic Pro and MIDI exports</em> (on by default) is for the whole server — off, it removes the <a href="#voices-logic">Logic Pro project and MIDI file</a> keys and menu rows for every account, and the server refuses those exports; they take more CPU time and disk space than the other ways to save a tune. <em>Logic Pro export: audio tracks</em> chooses a tracker module's audio tracks — <em>Per channel</em> (the default) or <em>Per channel and instrument</em>, a track for each instrument a channel plays — from the next Logic Pro export; the MIDI tracks are always per channel and instrument. It is saved in this browser; accounts that aren't admins find it under <strong>gear → Preferences</strong>.</p></div>
-      <div class="card"><span class="ico">🩺</span><h4>Renderer status</h4><p>The <strong>Renderers</strong> panel shows every decoder SoniqBoom found, with the version it reports, and flags anything to fix — for example an ffmpeg build without MP3 or DSD support — with a one-click re-download so every format keeps playing. On the server (from inside the SoniqBoom folder), <code>.venv/bin/soniqboom fetch-ffmpeg</code> downloads that ffmpeg too (<code>--force</code> downloads it again even when it is current); restart SoniqBoom afterwards.</p><p>If a renderer is installed somewhere SoniqBoom doesn't look, give its full path under <strong>gear → Renderers → Renderer binaries</strong> (uade123, gme, adplay, psgplay, sc68, zxtune123, kssrender, dsfrender, milkyrender, mlrender, mdxrender, gt2reloc, sunvoxrender, furnace, xmprender, sawteethrender, soundmonrender) and press <strong>Save paths</strong>; leave a field empty to find it automatically. The paths of sidplayfp, fluidsynth and openmpt123 go in <code>SoniqBoom.conf</code> under <code>renderers</code> (<code>sidplayfp_path</code>, <code>fluidsynth_path</code>, <code>openmpt123_path</code>).</p></div>
-      <div class="card"><span class="ico">🗃️</span><h4>Backup &amp; restore</h4><p>Download a single compressed <code>.sbz</code> snapshot of your library — tracks, playlists, ratings and play history — from the <strong>gear → Backup</strong> tab, and restore it later with <code>soniqboom import</code>. Back up the data folder too, for user accounts and Subsonic app state, and <code>SoniqBoom.conf</code> for your shares and admin settings (see <a href="#manage">Back up &amp; restore</a>).</p></div>
-      <div class="card"><span class="ico">🎚️</span><h4>This browser's preferences</h4><p>Some settings are kept per browser: <em>Crossfade</em>, <em>Streaming quality</em> (below), <em>Preload buffer</em> (wait until this many seconds are buffered before a track starts), <em>“Converting…” notice delay</em> (how long a conversion may take before the notice shows), <em>Let shuffle repeat tracks you've heard</em>, <em>Sync the play queue across devices</em>, the visualization switches and <em>Theme</em>. Admins find them under <strong>gear → System → Settings</strong>; for other accounts the gear opens <strong>Preferences</strong> with the same choices, plus the account's Subsonic app password and API keys.</p></div>
-      <div class="card"><span class="ico">✨</span><h4>Visualizations</h4><p>Under <strong>gear → System → Settings → Visualizations</strong>: <em>Enable visualizations</em> switches every animation on or off; <em>Now-playing</em> turns the player's VU meters, the signal chain and the full-width visualizer (its CRT scope included) on or off; <em>Admin diagnostics</em> the animated views in the admin panel; <em>VU meter style</em> picks <em>Bars</em> or <em>Circuit board</em> (the Retro hi-fi style shows LED columns and needle meters instead). <em>Play SID in browser</em> (experimental) also renders C64 tunes in this browser to drive their per-voice meter — playback still streams from the server. These choices apply at once to this device. Accounts without admin rights find them in <strong>gear → Preferences</strong> as <em>Visualizations</em>, <em>Now-playing visualizations</em>, <em>VU meter style</em> and <em>Play SID in browser (experimental)</em>, applied when you press <strong>Save</strong>. When your system asks for reduced motion, animations stay still.</p></div>
-      <div class="card"><span class="ico">📶</span><h4>Streaming quality</h4><p>To use less data, for example on a phone on mobile data, set <em>Streaming quality</em> in this browser (<strong>gear → System → Settings</strong>, <strong>gear → Preferences</strong>, or <strong>Settings → Playback</strong> on the phone page): <em>Original</em> (the default) plays every file as it is; <em>High</em>, <em>Normal</em>, <em>Low</em> and <em>Data saver</em> cap music files at 320, 192, 128 or 96&nbsp;kbps: a file above the rate is converted — a lossless or AAC file to MP3, an MP3 or Ogg file in its own format — and a file at or below it plays as it is. Retro tunes, internet radio, tracks downloaded for offline listening and multi-room rooms are not converted. The setting applies from the next track. A track starts at once while the server converts it; a seek to a part not loaded yet waits a moment for the conversion (the <em>Converting…</em> notice shows — its × calls off the seek), and later plays and seeks use the converted file.</p></div>
+      <div class="card"><span class="ico">💾</span><h4>Conversion cache</h4><p>Rendered chiptune and transcoded audio are cached for instant replay. Whenever no render is running, kept renders are compressed losslessly in the background (WavPack, bit for bit the same audio) to about half their size, so the cache holds up to about twice as many; the most recently played ones also stay uncompressed while there is room. The stems made for <em>Save audio</em> are kept there too (<em>Stems (Save audio)</em>), so the same stems are quick to save again; they are the first to make room, so they never push out a played render. <strong>gear → Storage &amp; backup → Conversion cache</strong> shows how full it is, and <strong>By format</strong> how much each kind of format takes. Set <em>Cache size (MB)</em> from 256&nbsp;MB to 100&nbsp;GB and press <strong>Apply</strong>. A lower size asks first and says how much it frees; the least recently used entries are then removed at once. The remote cache's size (<em>Remote cache (MB)</em>, 100 to 50000&nbsp;MB) works the same way. <strong>Clear transcoded only</strong> frees converted files (DSD, ALAC, AIFF …) and keeps the retro renders; <strong>Clear all conversion cache</strong> empties it.</p></div>
+      <div class="card" id="settings-daw"><span class="ico">🎛️</span><h4>Logic Pro and MIDI exports</h4><p>Under <strong>gear → Library options → Features</strong>, <em>Offer Logic Pro and MIDI exports</em> (on by default) is for the whole server — off, it removes the <a href="#voices-logic">Logic Pro project and MIDI file</a> keys and menu rows for every account, and the server refuses those exports; they take more CPU time and disk space than the other ways to save a tune. <em>Logic Pro export: audio tracks</em> chooses a tracker module's audio tracks — <em>Per channel</em> (the default) or <em>Per channel and instrument</em>, a track for each instrument a channel plays — from the next Logic Pro export; the MIDI tracks are always per channel and instrument. It is under <strong>gear → Playback</strong> and is saved in this browser.</p></div>
+      <div class="card"><span class="ico">🩺</span><h4>Renderer status</h4><p>The top of the <strong>Renderers</strong> page counts the players that are ready and lists those that need attention, with the reason; <strong>Show all engines</strong> shows every decoder SoniqBoom found, with the version it reports. The page flags anything to fix — for example an ffmpeg build without MP3 or DSD support — with a one-click re-download so every format keeps playing. On the server (from inside the SoniqBoom folder), <code>.venv/bin/soniqboom fetch-ffmpeg</code> downloads that ffmpeg too (<code>--force</code> downloads it again even when it is current); restart SoniqBoom afterwards.</p><p>If a renderer is installed somewhere SoniqBoom doesn't look, give its full path under <strong>gear → Renderers → Advanced: engine paths</strong> (uade123, gme, adplay, psgplay, sc68, zxtune123, kssrender, dsfrender, milkyrender, mlrender, mdxrender, gt2reloc, sunvoxrender, furnace, xmprender, sawteethrender, soundmonrender) and press <strong>Save paths</strong>; leave a field empty to find it automatically. The paths of sidplayfp, fluidsynth and openmpt123 go in <code>SoniqBoom.conf</code> under <code>renderers</code> (<code>sidplayfp_path</code>, <code>fluidsynth_path</code>, <code>openmpt123_path</code>).</p></div>
+      <div class="card"><span class="ico">🗃️</span><h4>Backup &amp; restore</h4><p>Download a single compressed <code>.sbz</code> snapshot of your library — tracks, playlists, ratings and play history — from <strong>gear → Storage &amp; backup → Backup</strong>, and restore it later with <code>soniqboom import</code>. Passwords, roles, network shares and their sign-in details, and caches are not in it. Back up the data folder too, for user accounts and Subsonic app state, and <code>SoniqBoom.conf</code> for your shares and admin settings (see <a href="#manage">Back up &amp; restore</a>).</p></div>
+      <div class="card"><span class="ico">🎚️</span><h4>This browser's preferences</h4><p>Some settings are kept per browser: <em>Crossfade</em>, <em>Streaming quality</em> (below), <em>Preload buffer</em> (wait until this many seconds are buffered before a track starts), <em>“Converting…” notice delay</em> (how long a conversion may take before the notice shows), <em>Let shuffle repeat tracks you've heard</em>, <em>Sync the play queue across devices</em>, the visualization switches and <em>Theme</em>. Every account finds them under <strong>gear → Playback</strong> and <strong>gear → Appearance</strong>.</p></div>
+      <div class="card"><span class="ico">✨</span><h4>Visualizations</h4><p>Under <strong>gear → Appearance → Visualizations</strong>: <em>Enable visualizations</em> switches every animation on or off; <em>Now-playing</em> turns the player's VU meters, the signal chain and the full-width visualizer (its CRT scope included) on or off; <em>Live diagrams in Settings</em> (admins) the animated views in Settings; <em>VU meter style</em> picks <em>Bars</em> or <em>Circuit board</em> (the Retro hi-fi style shows LED columns and needle meters instead). <em>Play SID in browser</em> (experimental) also renders C64 tunes in this browser to drive their per-voice meter — playback still streams from the server. These choices apply at once to this device. When your system asks for reduced motion, animations stay still.</p></div>
+      <div class="card"><span class="ico">📶</span><h4>Streaming quality</h4><p>To use less data, for example on a phone on mobile data, set <em>Streaming quality</em> in this browser (<strong>gear → Playback</strong>, or <strong>Settings → Playback</strong> on the phone page): <em>Original</em> (the default) plays every file as it is; <em>High</em>, <em>Normal</em>, <em>Low</em> and <em>Data saver</em> cap music files at 320, 192, 128 or 96&nbsp;kbps: a file above the rate is converted — a lossless or AAC file to MP3, an MP3 or Ogg file in its own format — and a file at or below it plays as it is. Retro tunes, internet radio, tracks downloaded for offline listening and multi-room rooms are not converted. The setting applies from the next track. A track starts at once while the server converts it; a seek to a part not loaded yet waits a moment for the conversion (the <em>Converting…</em> notice shows — its × calls off the seek), and later plays and seeks use the converted file.</p></div>
       <div class="card"><span class="ico">🌐</span><h4>Scene groups (Demozoo)</h4><p>In <strong>gear → Metadata → Scene groups (Demozoo)</strong>, <strong>Download / refresh index</strong> (about 200&nbsp;MB) and then <strong>Apply to library</strong> match each retro composer's name and scene handle against Demozoo and add their scene groups, release years and composers (a name that matches more than one scener is left alone). The same index fills the <b>Scene</b> tab of Track Info; an index downloaded by an older version is downloaded again once, by itself, about a minute and a half after SoniqBoom starts (while a full library scan runs, it is tried again every 10 minutes until the scan has ended; not with offline mode on). A download that fails is tried again at the next start, or use the button. <strong>Reset enrichment</strong> removes what it added and keeps your own edits; <em>Re-apply automatically after each library scan</em> keeps new tracks covered.</p></div>
-      <div class="card"><span class="ico">📜</span><h4>Logs</h4><p>The <strong>gear → Log</strong> tab shows the end of the server log (pick how many lines, or tick <em>Auto-refresh</em>). How much is logged is set under <strong>System → Logging</strong>: <em>Application log</em> (<em>Errors &amp; warnings</em>, <em>Normal</em> or <em>Verbose</em>) and <em>HTTP access log</em> (<em>Off</em>, <em>Problems only</em> or <em>All requests</em>) — both apply at once. The log itself is <code>log/soniqboom.log</code> in the data folder (<code>/data/log</code> in Docker).</p></div>
-      <div class="card"><span class="ico">🧹</span><h4>Disk, caches &amp; restart</h4><p><strong>gear → System</strong> shows how much disk the library data, art cache, SoundFonts and remote cache use, and its <strong>Cache Management</strong> buttons empty the art, waveform, aggregation, remote, ZIP-extract and lyrics caches. The ZIP-extract cache holds up to 2&nbsp;GB; to change that, set <code>"zip_extract_cache_max_mb"</code> (in megabytes) in <code>SoniqBoom.conf</code> and restart the server. <strong>Restart SoniqBoom</strong> restarts the server; everyone using the web app stays signed in. <strong>About</strong> shows the version you run, with a link to its source code.</p></div>
-      <div class="card"><span class="ico">⬆️</span><h4>Updates</h4><p>Once a day the server asks GitHub for the latest SoniqBoom release (nothing else is sent; never in offline mode). When a newer one is out, admins get one notice per release, with its release notes and <strong>Skip this version</strong>, and a badge next to the version in <strong>gear → System → About</strong>. There, <strong>Update by hand</strong> shows the commands for the way this server is installed, with a <strong>Copy</strong> button, and <strong>Check now</strong> asks at once; <em>Check for updates daily</em> turns the check off (<code>"update_check": false</code> in <code>SoniqBoom.conf</code>). A server installed from the release ZIP or with <code>git clone</code> also has <strong>Upgrade to x.y.z</strong>: after you confirm, it downloads the release from GitHub, checks it against the release's SHA-256 checksum (no checksum, or a different one: nothing is installed), keeps your <code>.venv</code>, SoundFonts, plugins and the files and folders you added to the install folder (the files the release ships are replaced), updates the Python packages and restarts. The previous version stays next to it as <code>&lt;folder&gt;.previous</code> (a git clone: the previous commit, and <code>.venv.previous</code>); if the new version doesn't answer within five minutes (twenty when it converts the library database), it is put back and started again. When the new version had converted the library database before it failed, the previous version couldn't read it, so the database from before is put back as well — from the backup the conversion made (<code>backups/db-v&lt;N&gt;-&lt;date-time&gt;</code> in the data folder), checked against its checksums and swapped in file by file, so an interruption never leaves half a database (the next start finishes it). The converted files are kept, never deleted, in <code>backups/db-v&lt;N+1&gt;-failed-&lt;date-time&gt;</code>, and the result names both folders. A version that answered its health check is never rolled back. A clone with local changes, or on neither <code>main</code> / <code>master</code> nor a release tag, and a server that a service manager runs — a systemd service, or a launchd LaunchAgent or LaunchDaemon on a Mac — are updated by hand: the steps are shown instead of the button — for launchd they unload the job, stop a server it left running (<code>bash shutdown.sh</code> in the old folder), install the release and load the job again from its plist (pointed at the new folder). A server started from Terminal, with <code>run.sh</code> too, upgrades as usual. When a release needs new system packages or players, the result says to run <code>bash install.sh</code> afterwards. In Docker with the prebuilt image, the button can ask <a href="https://watchtower.nickfedor.com/" target="_blank" rel="noopener">Watchtower</a> to update the container once its URL and API token are set there (DEPLOY.md shows the lines to add); the Mac app links to the release page. Accounts without admin rights see none of this.</p></div>
+      <div class="card"><span class="ico">📜</span><h4>Logs</h4><p>The <strong>gear → Log</strong> page shows the end of the server log (pick how many lines, or tick <em>Auto-refresh</em>). <em>Show</em> narrows it to <em>Warnings and errors</em> or <em>Errors</em>, <em>Filter</em> to the lines that contain the text you type, and <strong>Copy</strong> copies the lines shown. How much is logged is set under <strong>Log → Log levels</strong>: <em>Application log</em> (<em>Errors &amp; warnings</em>, <em>Normal</em> or <em>Verbose</em>) and <em>HTTP access log</em> (<em>Off</em>, <em>Problems only</em> or <em>All requests</em>) — both apply at once. The log itself is <code>log/soniqboom.log</code> in the data folder (<code>/data/log</code> in Docker).</p></div>
+      <div class="card"><span class="ico">🧹</span><h4>Disk, caches &amp; restart</h4><p><strong>gear → Storage &amp; backup</strong> shows how much disk the library data, art cache, SoundFonts and remote cache use, and its <strong>Other caches</strong> buttons empty the art, waveform, aggregation, remote, ZIP-extract and lyrics caches. The ZIP-extract cache holds up to 2&nbsp;GB; to change that, set <code>"zip_extract_cache_max_mb"</code> (in megabytes) in <code>SoniqBoom.conf</code> and restart the server. <strong>Restart SoniqBoom</strong> under <strong>gear → About → Restart</strong> restarts the server; everyone using the web app stays signed in. A window shows the restart's progress — stopping, then starting the server, the seconds so far and how long the last start took — and the page reconnects by itself once the new server answers (when it takes long, the window offers <strong>Reload</strong>; when the server doesn't restart, it says so). Music that was playing goes on afterwards, unless you paused it or the sleep timer stopped it meanwhile. <strong>Restart now</strong> on the Services page shows the same window and reloads the page when the server is back. <strong>About</strong> shows the version you run, with a link to its source code.</p></div>
+      <div class="card"><span class="ico">⬆️</span><h4>Updates</h4><p>Once a day the server asks GitHub for the latest SoniqBoom release (nothing else is sent; never in offline mode). When a newer one is out, admins get one notice per release, with its release notes and <strong>Skip this version</strong>, a badge next to the version in <strong>gear → About</strong>, and a mark by <strong>About</strong> in the Settings rail; the notice's <strong>Open About</strong> link opens that page. There, under <strong>Updates</strong>, <strong>Update by hand</strong> shows the commands for the way this server is installed, with a <strong>Copy</strong> button, and <strong>Check now</strong> asks at once; <em>Check for updates daily</em> turns the check off (<code>"update_check": false</code> in <code>SoniqBoom.conf</code>). A server installed from the release ZIP or with <code>git clone</code> also has <strong>Upgrade to x.y.z</strong>: after you confirm, it downloads the release from GitHub, checks it against the release's SHA-256 checksum (no checksum, or a different one: nothing is installed), keeps your <code>.venv</code>, SoundFonts, plugins and the files and folders you added to the install folder (the files the release ships are replaced), updates the Python packages and restarts. The previous version stays next to it as <code>&lt;folder&gt;.previous</code> (a git clone: the previous commit, and <code>.venv.previous</code>); if the new version doesn't answer within five minutes (twenty when it converts the library database), it is put back and started again. When the new version had converted the library database before it failed, the previous version couldn't read it, so the database from before is put back as well — from the backup the conversion made (<code>backups/db-v&lt;N&gt;-&lt;date-time&gt;</code> in the data folder), checked against its checksums and swapped in file by file, so an interruption never leaves half a database (the next start finishes it). The converted files are kept, never deleted, in <code>backups/db-v&lt;N+1&gt;-failed-&lt;date-time&gt;</code>, and the result names both folders. A version that answered its health check is never rolled back. A clone with local changes, or on neither <code>main</code> / <code>master</code> nor a release tag, and a server that a service manager runs — a systemd service, or a launchd LaunchAgent or LaunchDaemon on a Mac — are updated by hand: the steps are shown instead of the button — for launchd they unload the job, stop a server it left running (<code>bash shutdown.sh</code> in the old folder), install the release and load the job again from its plist (pointed at the new folder). A server started from Terminal, with <code>run.sh</code> too, upgrades as usual. When a release needs new system packages or players, the result says to run <code>bash install.sh</code> afterwards. In Docker with the prebuilt image, the button can ask <a href="https://watchtower.nickfedor.com/" target="_blank" rel="noopener">Watchtower</a> to update the container once its URL and API token are set there (DEPLOY.md shows the lines to add); the Mac app links to the release page. Accounts without admin rights see none of this.</p></div>
     </div>
     <div class="fig-2">
       <figure>
@@ -2945,7 +3084,7 @@ bash setup-admin.sh -user bob -disable                                 <span cla
        The HivelyTracker (<code>.hvl</code>) and StSound (Atari&nbsp;ST <code>.ym</code>) engines are built the first
        time such a tune plays; outside Docker that needs a C compiler (HivelyTracker) and a C++ compiler (StSound). A tune that needs a file beside it — an AdLib instrument bank, a PSF rip's
        library file, an MDX song's PDX sample file — names the missing file; a damaged file, or a tune that renders nothing but silence, says so.
-       <strong>gear → Renderers → Renderer Status</strong> shows what is installed. Everything else keeps working in
+       <strong>gear → Renderers → Status</strong> shows what is installed. Everything else keeps working in
        the meantime.</p>
     <h3>A track shows an “offline” badge</h3>
     <p>Its drive or share isn't connected right now — or, for a <a href="#modland">Modland catalogue</a> tune,
@@ -2954,10 +3093,10 @@ bash setup-admin.sh -user bob -disable                                 <span cla
        reaches it again. Meanwhile the folder tree marks the drive or share <em>unavailable</em> (the Modland folder
        shows <em>offline</em>). A drive folder that is still there but empty counts as not connected while the
        library has tracks in it. To leave such tracks out of searches and lists instead, choose <em>Hide them</em>
-       under <strong>System → Settings → Tracks on unavailable drives</strong>.</p>
+       under <strong>Library options → Lists → Tracks on unavailable drives</strong>.</p>
     <h3>A SID tune shows the wrong length</h3>
     <p>Configure HVSC in <a href="#settings">Settings</a> — without it, a SID plays for the <em>SID duration</em>
-       (<strong>System → Settings</strong>, 3&nbsp;minutes by default) that was set when the SID was scanned; changing
+       (<strong>Renderers → SID duration without HVSC</strong>, 3&nbsp;minutes by default) that was set when the SID was scanned; changing
        the setting later doesn't change SIDs already in the library.</p>
     <h3>MIDI sounds thin or silent</h3>
     <p>Install or select a SoundFont in <a href="#settings">Settings</a>; MIDI is synthesised from the active
@@ -3000,7 +3139,7 @@ bash setup-admin.sh -user bob -disable                                 <span cla
        the next scan. Tracks already in your library stay. Once the files or the share are readable again, use the
        folder's <strong>Re-Index</strong> button — it tries skipped files again without the wait (a limited number each time).</p>
     <h3>A network share won't connect</h3>
-    <p>In the admin panel's <strong>Music Folders → Network Share</strong> form, use <strong>Test</strong> before
+    <p>In the <strong>Music folders → Folders → Network Share</strong> form, use <strong>Test</strong> before
        connecting — it reports the exact connection error. Check the host, share name / path and credentials, and that
        the server can reach the share on your network. The form connects to SMB shares on port 445 and to FTP servers
        on port 21; a WebDAV URL can name its own port.</p>
@@ -3016,11 +3155,10 @@ bash setup-admin.sh -user bob -disable                                 <span cla
        on the <code>/data</code> volume. A container from an image before 1.14.0 kept its settings, and the SoundFonts
        added in it, inside the container, so after the first update to 1.14.0 or later, settings (shares, services,
        sign-up and password rules, renderer settings, the <em>Re-apply automatically</em> switches) need to be set once more — <em>Allow self-registration</em> is
-       back on until you switch it off again. Enter them in the admin panel; from then on they're kept. Add the
+       back on until you switch it off again. Enter them in Settings; from then on they're kept. Add the
        SoundFonts again under <strong>gear → Renderers → Soundfonts</strong> (copied out of the old container with
        <code>docker cp soniqboom:/app/soundfonts ./old-soundfonts</code> before it was replaced, or downloaded again),
-       and enter the last.fm / ListenBrainz logins again under <strong>gear → System → My Account</strong> (admin
-       accounts only).</p>
+       and enter the last.fm / ListenBrainz logins again under <strong>gear → Account → Scrobbling</strong>.</p>
     <h3>The app didn't change after an upgrade</h3>
     <p>SoniqBoom is an installable PWA, so the browser may still be serving a cached shell — reload the page
        (or remove and re-add the installed app) to fetch the new version.</p>

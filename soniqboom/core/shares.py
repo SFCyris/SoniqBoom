@@ -20,10 +20,16 @@ A record::
      "name": "<the playlist's name when it was shared>" | "",
      "description": "…", "created": <unix s>, "expires": <unix s> | None,
      "allow_download": bool, "show_owner": bool,
+     "look": "retro" | "modern",  # the page's and the embed's look (LOOKS)
      "visits": int, "last_visited": <unix s> | None,
      "made": {"via": "session" | "apikey" | "app_password" | "token" | "password",
               "ref": "<sha256 of the session token | API key id>" | None,
               "pw": "<the owner's password binding then — core.users._pw_binding>"}}
+
+``look`` came in 2.5.0: a record without it (made before) reads as
+``DEFAULT_LOOK``, Retro hi-fi, as does every link a Subsonic app makes.  The
+file's ``version`` stays 1: an older server reads the file as before (it drops
+the field and shows every link as Retro).
 
 The items are a SNAPSHOT taken when the share is made (a playlist's tracks
 too): what the owner looked at is what is public — a track added to the
@@ -100,6 +106,11 @@ WEB_VIAS = ("session",)
 # app channel like the others: capped, and not kept by an own password change)
 MADE_VIAS = ("session", "apikey", "app_password", "token", "password", "rest_session")
 MAX_ITEMS = 500
+# A link's page and embed: the Retro hi-fi player (the default, and every link
+# made before there was a choice or by a Subsonic app) or the desktop's Modern
+# look — chosen per link in the share dialog.
+LOOKS = ("retro", "modern")
+DEFAULT_LOOK = "retro"
 MAX_PER_USER = 1000
 MAX_TOTAL = 20000
 MAX_DESCRIPTION = 500
@@ -125,6 +136,12 @@ def valid_token(token: str) -> bool:
 def clean_description(text) -> str:
     s = _CTRL_RE.sub("", str(text or "")).strip()
     return s[:MAX_DESCRIPTION]
+
+
+def clean_look(look) -> str:
+    """A record's look: one of ``LOOKS``; anything else (missing, unknown) is
+    ``DEFAULT_LOOK``."""
+    return look if isinstance(look, str) and look in LOOKS else DEFAULT_LOOK
 
 
 def clean_items(items) -> list[dict]:
@@ -346,6 +363,7 @@ class ShareStore:
             "expires": float(exp) if isinstance(exp, (int, float)) and exp > 0 else None,
             "allow_download": bool(r.get("allow_download")),
             "show_owner": bool(r.get("show_owner")),
+            "look": clean_look(r.get("look")),
             "visits": int(r.get("visits") or 0),
             "last_visited": (float(r["last_visited"]) if isinstance(r.get("last_visited"), (int, float))
                              else None),
@@ -497,7 +515,7 @@ class ShareStore:
     def create(self, owner: str, items: list[dict], *, kind: str = "tracks",
                name: str = "", description: str = "", expires: "float | None" = None,
                allow_download: bool = False, show_owner: bool = False,
-               made: "dict | None" = None) -> dict:
+               made: "dict | None" = None, look: str = DEFAULT_LOOK) -> dict:
         items = clean_items(items)
         if not items:
             raise ValueError("Nothing to share.")
@@ -528,6 +546,7 @@ class ShareStore:
                 "created": time.time(),
                 "expires": capped_expiry(made, expires),
                 "allow_download": bool(allow_download), "show_owner": bool(show_owner),
+                "look": clean_look(look),
                 "visits": 0, "last_visited": None, "made": made,
             }
             self._by_id[sid] = rec
@@ -541,10 +560,11 @@ class ShareStore:
             raise
         return dict(rec)
 
-    _UPDATABLE = ("description", "expires", "allow_download", "show_owner")
+    _UPDATABLE = ("description", "expires", "allow_download", "show_owner", "look")
 
     def update(self, share_id: str, *, via: "dict | None" = None, **fields) -> "dict | None":
-        """Change a record's description / expiry / download / owner line.
+        """Change a record's description / expiry / download / owner line /
+        look.
         An expiry is capped (``capped_expiry``) when the link was made — or
         is changed now (``via``) — outside the web UI."""
         with self._lock:
@@ -560,6 +580,8 @@ class ShareStore:
                 elif k == "expires":
                     exp = capped_expiry(rec.get("made"), v)
                     rec[k] = capped_expiry(clean_made(via), exp)
+                elif k == "look":
+                    rec[k] = clean_look(v)
                 else:
                     rec[k] = bool(v)
         try:

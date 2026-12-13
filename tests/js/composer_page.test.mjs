@@ -85,8 +85,9 @@ test('every new view entry takes the nav token first', () => {
     const first = body.indexOf('++_browseNavGen');
     assert.ok(first >= 0, `${fn} takes no nav token`);
     assert.ok(first < body.indexOf('await'), `${fn} awaits before it takes the token`);
-    // (bails when a newer view was asked for)
-    assert.match(body, /_gen !== _browseNavGen\) return/, fn);
+    // (bails when a newer view was asked for — itself, or the exact drill it
+    // hands its token to, which does)
+    assert.match(body, /_gen !== _browseNavGen\) return|await _openExactDrill\(_gen, /, fn);
     // (the stale-view flags cleared at entry: restoreFullHeader / setGroupHeader)
     assert.match(body.slice(0, body.indexOf('await')), /restoreFullHeader\(\)|setGroupHeader\(/, fn);
   }

@@ -98,6 +98,10 @@ def _check_password_unchanged(user, expected_hash: str | None) -> None:
         raise PasswordChangedMeanwhile(user.id)
 
 
+class FirstAdminExists(RuntimeError):
+    """``UserStore.create_first_admin``: an enabled admin exists already."""
+
+
 class UsersFileUnreadable(OSError):
     """users.json changed on disk since this store read it and can't be read
     now: nothing is saved (saving would replace whatever it holds)."""
@@ -877,8 +881,8 @@ class UserStore:
         it and silently wipe whatever it held.
 
         Neither file holding an account: on a fresh install (no users file
-        ever — ``_install_evidence``) nothing changes, the open first-run
-        setup as before; otherwise the store is in recovery
+        ever — ``_install_evidence``) nothing changes, the first-run setup
+        (setup code or ``soniqboom-setadm``) as before; otherwise the store is in recovery
         (``recovery_required``, see the module docstring) — never an install
         without accounts.  Accounts already in memory (a ``reload``) are kept
         when nothing could be read.
@@ -1262,7 +1266,7 @@ class UserStore:
         if removed:
             log.info("Removed %d leftover temp file(s) of users.json / sessions.json", removed)
 
-    def _save(self) -> None:
+    def _save(self, before_write=None) -> None:
         """Crash-safe write of users.json (``durable.atomic_write_bytes``)
         and then of the same bytes to ``users.json.bak``, under the
         cross-process flock.  A users.json another process changed since this
@@ -1270,9 +1274,16 @@ class UserStore:
         ``UsersFileUnreadable`` for one that changed and can't be read), and a
         backup that can't be read is moved aside before it is replaced.
         Sensitive token fields (last.fm session, ListenBrainz token) are
-        encrypted with the credentials key (``core/credentials.py``) before write."""
+        encrypted with the credentials key (``core/credentials.py``) before write.
+
+        ``before_write``: called under the flock and the lock once users.json
+        is merged in, before anything is written — a change that must be
+        judged against the accounts as they are on disk too
+        (``create_first_admin``); an exception it raises writes nothing."""
         with self._flock(), self._lock:
             self._reconcile_with_disk()
+            if before_write is not None:
+                before_write()
             data = {
                 "version": 1,
                 "users": [self._storage_record(u) for u in self._users.values()],
@@ -1406,6 +1417,47 @@ class UserStore:
             self._ss_custom[user.id] = False            # the seeded login password
         self._save()
         log.info("Created user '%s' (role=%s)", user.username, user.role)
+        return user
+
+    def create_first_admin(self, username: str, password: str,
+                           display_name: str | None = None) -> User:
+        """Create an admin account only while no enabled admin exists — judged
+        under the users.json flock, after another process's change there
+        (``soniqboom-setadm`` creating an admin meanwhile) is merged in, so of
+        two such creates (in this process or another) at most one succeeds.
+        Raises ``FirstAdminExists`` when an enabled admin exists or the store
+        is in recovery (nothing is written), ``ValueError`` for an invalid or
+        taken name or password."""
+        if self.recovery_required:
+            # (a save now could move the unreadable users.json aside)
+            raise FirstAdminExists("The user store is in recovery.")
+        validate_username(username)
+        validate_password(password)
+        validate_display_name(display_name)
+        user = User(
+            id=str(uuid.uuid4()),
+            username=username,
+            password_hash=hash_password(password),
+            role="admin",
+            created_at=time.time(),
+            display_name=display_name,
+            subsonic_password=password,
+        )
+
+        def _add() -> None:
+            if self.has_any_admin():
+                # (memory now holds what users.json holds: it becomes the base)
+                self._mark_synced(self._file_sig(self._path))
+                raise FirstAdminExists()
+            if user.username.lower() in self._by_username:
+                self._mark_synced(self._file_sig(self._path))
+                raise ValueError(f"Username already taken: {username}")
+            self._users[user.id] = user
+            self._by_username[user.username.lower()] = user.id
+            self._ss_custom[user.id] = False
+
+        self._save(before_write=_add)
+        log.info("Created user '%s' (role=admin) as the first administrator", user.username)
         return user
 
     def subsonic_password_custom(self, user: User) -> bool | None:
@@ -1610,6 +1662,9 @@ class UserStore:
                     # binding — the kept session never sees a mismatch)
                     keep_rec["pw_next"] = new_bind
                 user.password_hash = new_hash
+                # (a password someone chose: an account single sign-on
+                # created can change it under Settings › Account now)
+                user.local_password = True
                 if follows:
                     user.subsonic_password = new_password
                     self._ss_custom[user_id] = False
@@ -2627,6 +2682,20 @@ class UserStore:
                 setattr(user, k, (v.strip() if isinstance(v, str) else None) or None)
         self._save()
         return user
+
+    def note_local_password(self, user_id: str) -> None:
+        """The account signed in with its password: someone knows it
+        (``User.local_password``) — an account single sign-on created that
+        an administrator gave a password before that was recorded."""
+        with self._lock:
+            user = self._users.get(user_id)
+            if user is None or user.local_password:
+                return
+            user.local_password = True
+        try:
+            self._save()
+        except Exception:               # noqa: BLE001 — (the sign-in goes on)
+            log.error("users.json not written after a password sign-in", exc_info=True)
 
     def record_sso_sign_in(self, user_id: str) -> None:
         """A sign-in through the proxy header or OIDC: the last-sign-in stamp

@@ -840,6 +840,9 @@ def test_a_plays_push_goes_to_that_users_sockets_only(monkeypatch):
     a1, a2, b = _WS(), _WS(), _WS()
     monkeypatch.setattr(library, "_ws_user_id", {a1: "ann", a2: "ann", b: "bob"})
     monkeypatch.setattr(library, "_verify_ws_session", lambda ws: True)
+    # (the sockets' sessions are valid; send_to_user asks _ws_session_user —
+    # with no user store loaded it now refuses a socket)
+    monkeypatch.setattr(library, "_ws_session_user", lambda ws: (True, None))
     assert asyncio.run(library.send_to_user("ann", {"event": "plays_changed"})) == 2
     assert a1.sent == a2.sent == [{"event": "plays_changed"}] and b.sent == []
     assert asyncio.run(library.send_to_user("", {"event": "x"})) == 0

@@ -3888,12 +3888,17 @@ def uade_get_info(path: Path) -> dict:
     # (``xpk.stage_for_uade``).
     probe = Path(path)
     unpacked = None
+    stage_error = None
     try:
         unpacked = _xpk.stage_for_uade(probe, binary)
     except _xpk.XpkError as exc:
         return {"_ok": False, "_error": f"XPK: {exc}"}
-    except OSError:
+    except OSError as exc:
+        # (probed as it is — but uade's "module check failed" on it is then
+        # no verdict that it isn't a module: a packed one that couldn't be
+        # unpacked here says the same — ``_stage_error``)
         unpacked = None
+        stage_error = exc
     if unpacked is not None:
         probe = unpacked
     try:
@@ -3912,6 +3917,8 @@ def uade_get_info(path: Path) -> dict:
         if unpacked is not None:
             _shutil.rmtree(unpacked.parent, ignore_errors=True)
     info: dict = {"_ok": r.returncode == 0}
+    if stage_error is not None:
+        info["_stage_error"] = f"{type(stage_error).__name__}: {stage_error}"
     # uade prints "module check failed" to stderr ONLY when the input is
     # genuinely NOT an Amiga module (a PC ``.dat``/``.fc``, a Gravis ``.pat``
     # patch, a ``.jpg`` image that matched an eagleplayer token by name).  A
@@ -4985,6 +4992,10 @@ NOT_PLAYABLE_HERE = "NotPlayableHere: "
 # refused where the whole file is read (a 15-sample module cut before its
 # samples), so the scan fetches more on it (``scanner``).
 LIBOPENMPT_REFUSAL = "module libopenmpt reads: "
+# What a NotPlayableHere for a file uade's module check refuses says — also a
+# judgement of the bytes it was given, so a remote scan's front window of it
+# gets the bigger fetch too (``scanner._window_refusal``).
+UADE_CHECK_REFUSAL = "uade's module check refuses: "
 
 
 def is_goattracker_song(head: bytes) -> bool:
@@ -6588,8 +6599,11 @@ def _extract(
     if _is_uade:
         # Cheap binary sniff first (QA M1): Amiga modules are binary; a file
         # whose head is pure printable text (README.md next to the music,
-        # docs named like tokens) is silently NOT music — no uade boot, no
-        # scan-error noise.
+        # docs named like tokens — ``custom.js`` matches the ``custom.``
+        # prefix) is silently NOT music — no uade boot, no scan-error noise:
+        # NotPlayableHere, which the scan skips without counting an error.
+        # (Empty bytes stay an error: a remote scan's front window that came
+        # back empty is fetched again whole.)
         try:
             with open(path, "rb") as _fh:
                 _head = _fh.read(256)
@@ -6597,7 +6611,10 @@ def _extract(
             _head = b""
         _texty = _head and all(
             32 <= b < 127 or b in (9, 10, 13) for b in _head)
-        if (_texty or not _head) and not _owned_prefix:
+        if _texty and not _owned_prefix:
+            raise NotPlayableHere(
+                f"not an Amiga module (text content): {path.name}")
+        if not _head and not _owned_prefix:
             raise ValueError(
                 f"not an Amiga module (text or empty content): {path.name}")
         _uade_probe = uade_get_info(path) if not (_texty or not _head) else {"_ok": False}
@@ -6647,6 +6664,20 @@ def _extract(
                     raise ProbeTimedOut(
                         f"uade123 didn't finish reading {path.name} in "
                         f"{_UADE123_INFO_TIMEOUT_S} s")
+                if _uade_probe.get("_stage_error"):
+                    # (the copy uade reads couldn't be made — an I/O error,
+                    # a full disk: its "module check failed" on the file as
+                    # it is says nothing — a packed module reads so too.  A
+                    # scan error, counted and logged.)
+                    raise ValueError(
+                        f"uade123 rejected {path.name}: its staged copy could "
+                        f"not be made ({_uade_probe['_stage_error']})")
+                if _uade_probe.get("_module_check_failed"):
+                    # (D1 above: uade's verdict that the file is no module at
+                    # all — a PC ``.dat`` named like a player's token.  Skipped
+                    # like a file nothing here plays, not a scan error.)
+                    raise NotPlayableHere(
+                        f"not an Amiga module ({UADE_CHECK_REFUSAL}{path.name})")
                 raise ValueError(
                     f"uade123 rejected {path.name}: unknown/corrupt Amiga "
                     f"module or missing companion sample file"

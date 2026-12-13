@@ -257,6 +257,52 @@ def test_health_version_only_for_the_signed_in_and_the_servers_own_host(env):
     assert env.client(peer=lan).get("/api/health").json()["status"] == "ok"
 
 
+def test_health_started_follows_the_version_rule(env, monkeypatch):
+    # ``started`` (this run's start) tells a restart's page the new run from
+    # the old one still answering (restart.js) — shown as ``version`` is.
+    monkeypatch.setitem(startup_status._status, "started_at", 1797000000.25)
+    lan = ("192.168.1.50", 40000)
+    assert env.client(peer=lan).get("/api/health").json()["started"] is None
+    assert env.client(env.tok, peer=lan).get("/api/health").json()["started"] == 1797000000.25
+    assert env.client().get("/api/health").json()["started"] == 1797000000.25    # loopback
+    proxied = env.client().get("/api/health", headers={"x-forwarded-for": "203.0.113.9"})
+    assert proxied.json()["started"] is None
+
+
+def test_the_restart_reply_carries_the_run_and_its_start_time(env, monkeypatch):
+    from soniqboom.api import admin as admin_api
+    ran = []
+    monkeypatch.setattr(admin_api, "_do_restart", lambda loop=None: ran.append(loop))
+    monkeypatch.setitem(startup_status._status, "started_at", 1797000000.25)
+    monkeypatch.setitem(startup_status._status, "elapsed_ms", 26123)
+    monkeypatch.setitem(startup_status._status, "ready", True)
+    body = asyncio.run(admin_api.admin_restart(_tok="t"))
+    assert body["status"] == "restarting"
+    assert body["started"] == 1797000000.25 and body["last_start_ms"] == 26123
+    monkeypatch.setitem(startup_status._status, "ready", False)     # (still starting)
+    assert asyncio.run(admin_api.admin_restart(_tok="t"))["last_start_ms"] is None
+    assert ran == []                     # (the loop ended before the 0.4 s wait)
+
+
+def test_the_restart_runs_on_a_thread_of_its_own(env, monkeypatch):
+    # Not the shared pool: pool jobs stuck on a share would hold it back
+    # (restart.js says "didn't restart" when the old run answers 30 s).
+    import threading
+    from soniqboom.api import admin as admin_api
+    ran = []
+    done = threading.Event()
+    monkeypatch.setattr(admin_api, "_do_restart",
+                        lambda loop=None: (ran.append((threading.current_thread().name, loop)), done.set()))
+
+    async def go():
+        await admin_api.admin_restart(_tok="t")
+        loop = asyncio.get_running_loop()
+        await loop.run_in_executor(None, done.wait, 5)
+        return loop
+    loop = asyncio.run(go())
+    assert ran and ran[0][0] == "sb-restart" and ran[0][1] is loop
+
+
 # ── Finding 15: the re-check button never moves a half-copied file aside ────
 
 def test_anonymous_recheck_leaves_a_half_copied_users_json_alone(tmp_data_dir, monkeypatch):

@@ -16,6 +16,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from pathlib import Path
 
@@ -92,16 +93,14 @@ def _require_token(sb_session: str = Cookie(default=None)) -> str:
     """Authorise an admin request — requires a signed-in user with
     ``role == 'admin'`` (session cookie ``sb_session``).
 
-    Pre-bootstrap exception: before the FIRST user exists, a fresh install is
-    still being set up (the operator runs ``soniqboom-setadm`` to create the
-    first admin), so requests are allowed through — matching the
-    ``require_user`` middleware's pre-bootstrap allowance.  The instant the
-    first user exists this closes and only an admin session is accepted.
+    No exception before the first administrator exists: then every call is
+    401 "SoniqBoom isn't set up yet" (the first admin is made with the setup
+    code, ``POST /api/auth/setup``, or ``soniqboom-setadm``).
 
     A valid session of a NON-admin user gets 403, not 401: the web client
     treats any ``/api`` 401 as an expired session and shows the sign-in
     overlay, which would sign-out-loop an edit/readonly user opening
-    Preferences.  401 stays for a missing or invalid session.
+    Settings.  401 stays for a missing or invalid session.
     """
     # Imported lazily — admin.py is loaded before users.py runs in some boot
     # orders, and ``init_user_store`` has to have run first.
@@ -109,18 +108,27 @@ def _require_token(sb_session: str = Cookie(default=None)) -> str:
         from soniqboom.core.users import get_user_store
         store = get_user_store()
     except Exception:
-        # User store not initialised yet (very early boot) — allow, so the app
-        # stays operable; the middleware applies the same early-boot grace.
-        return "__bootstrap__"
+        # (user store not initialised yet: very early boot — nothing is open)
+        raise HTTPException(503, "SoniqBoom is starting — try again in a moment.")
     if sb_session:
         user = store.lookup_session(sb_session)
         if user:
             if user.role == "admin":
                 return f"user:{user.id}"
             raise HTTPException(403, "Admin role required.")
-    if store.has_any():
-        raise HTTPException(401, "Sign in as an admin user.")
-    return "__bootstrap__"       # no users yet — first-run setup (setadm)
+    if not store.has_any_admin():
+        from soniqboom.core.setup_code import NOT_SET_UP
+        raise HTTPException(401, NOT_SET_UP)
+    raise HTTPException(401, "Sign in as an admin user.")
+
+
+def _require_admin_session(sb_session: str = Cookie(default=None)) -> str:
+    """A signed-in admin only (``_require_token``, which has no first-run
+    exception any more).  Kept by name for what must never be open to an
+    anonymous caller: listing the server's folders (``/dirs/browse``),
+    reading the server log (it holds the first-run setup code,
+    ``core/setup_code``)."""
+    return _require_token(sb_session)
 
 
 # ── Endpoints ─────────────────────────────────────────────────────────────────
@@ -598,7 +606,151 @@ async def admin_list_dirs(_tok: str = Depends(_require_token)):
     except Exception:                                   # noqa: BLE001
         log.debug("watch status for /admin/dirs failed", exc_info=True)
     from soniqboom.core import removals
-    return {"dirs": dirs, "removing": removals.status()}
+    out = {"dirs": dirs, "removing": removals.status()}
+    suggest = await _docker_music_suggestion(dirs)
+    if suggest:
+        out["suggest"] = suggest
+    return out
+
+
+# The folder a Docker deployment mounts the music at (docker-compose.yml,
+# DEPLOY.md): offered as "Add /music" while no folder of one's own is added.
+_DOCKER_MUSIC_DIR = "/music"
+
+
+async def _docker_music_suggestion(dirs: list) -> "str | None":
+    """``/music`` when this server runs in a container, no folder of one's
+    own (an online collection does not count) is added yet, and ``/music``
+    is a folder with something in it; else None."""
+    from soniqboom.core.update_check import install_type
+    if not install_type().startswith("docker"):
+        return None
+    if any(not d.get("catalogue") for d in dirs):
+        return None
+
+    def _has_entries() -> bool:
+        try:
+            with os.scandir(_DOCKER_MUSIC_DIR) as it:
+                return next(it, None) is not None
+        except OSError:
+            return False
+    return _DOCKER_MUSIC_DIR if await asyncio.to_thread(_has_entries) else None
+
+
+# Folder browser of "Add folder" (``GET /dirs/browse``): at most this many
+# folders per answer, and this many entries read from one directory.
+_BROWSE_MAX_DIRS = 500
+_BROWSE_MAX_SCAN = 20_000
+_BROWSE_TIMEOUT_SEC = 10.0
+# Listings at most in progress at once: a listing that timed out keeps its
+# thread (and its slot) until the filesystem answers, so a stalled mount can
+# tie up two threads, never more; a third request gets 503 at once.
+_BROWSE_SLOTS = threading.BoundedSemaphore(2)
+
+
+def _utf8_ok(s: str) -> bool:
+    """``s`` (a name from the filesystem) can go into a JSON answer: a name
+    that isn't valid UTF-8 on disk comes back with surrogate escapes."""
+    try:
+        s.encode("utf-8")
+        return True
+    except UnicodeEncodeError:
+        return False
+
+
+def _browse_listing(raw: str) -> dict:
+    """The sub-folders of ``raw`` (``_browse_dirs``): an absolute path,
+    ``~`` expanded, then resolved (``realpath`` — symlinks and ``..`` are
+    followed, the answer names the real folder).  Hidden entries (a leading
+    dot) are left out.  An entry is a folder by its directory entry type —
+    no ``stat`` of it, so a stalled network mount among the entries is never
+    touched; a symlink is listed (``link``) without being followed until it
+    is opened.  A folder whose name isn't valid UTF-8 can't be shown: it is
+    left out and counted (``unreadable``)."""
+    raw = (raw or "").strip()
+    if not raw:
+        raw = _DOCKER_MUSIC_DIR if (
+            _in_container_now() and os.path.isdir(_DOCKER_MUSIC_DIR)) else "~"
+    if "\x00" in raw or "://" in raw:
+        raise HTTPException(400, "Only folders on the server's own disks can be browsed.")
+    p = os.path.expanduser(raw)
+    if not os.path.isabs(p):
+        raise HTTPException(400, "Give a full path (starting with /).")
+    real = os.path.realpath(p)
+    if not _utf8_ok(real):
+        raise HTTPException(400, "That folder's path has characters that can't be shown.")
+    if not os.path.isdir(real):
+        raise HTTPException(404, f"Not a folder: {real}")
+    out: list[dict] = []
+    unreadable = 0
+    seen = 0
+    truncated = False
+    try:
+        with os.scandir(real) as it:
+            for e in it:
+                seen += 1
+                if seen > _BROWSE_MAX_SCAN:
+                    truncated = True
+                    break
+                if e.name.startswith("."):
+                    continue
+                try:
+                    link = e.is_symlink()
+                    is_dir = e.is_dir(follow_symlinks=False)
+                except OSError:
+                    continue
+                if not (is_dir or link):
+                    continue
+                if not _utf8_ok(e.name):
+                    unreadable += 1
+                    continue
+                out.append({"name": e.name, "path": os.path.join(real, e.name),
+                            "link": link})
+    except PermissionError:
+        raise HTTPException(403, f"No permission to open {real}.")
+    except OSError as e:
+        raise HTTPException(400, f"Can't open {real}: {e.strerror or e}")
+    out.sort(key=lambda d: (d["name"].casefold(), d["name"]))
+    if len(out) > _BROWSE_MAX_DIRS:
+        out = out[:_BROWSE_MAX_DIRS]
+        truncated = True
+    parent = os.path.dirname(real)
+    return {"path": real, "parent": parent if parent != real else None,
+            "dirs": out, "truncated": truncated, "unreadable": unreadable}
+
+
+def _in_container_now() -> bool:
+    from soniqboom.core.update_check import install_type
+    return install_type().startswith("docker")
+
+
+@router.get("/dirs/browse")
+async def admin_browse_dirs(path: str = "", _tok: str = Depends(_require_admin_session)):
+    """The folders in one folder of the server, for "Browse…" next to the
+    Music Folders path field: ``{path, parent, dirs: [{name, path, link}],
+    truncated, unreadable}`` (``_browse_listing``).  A signed-in admin only —
+    never before the first account exists (``_require_admin_session``).  At
+    most two listings run at once (``_BROWSE_SLOTS``: 503 when both are busy);
+    one that takes longer than ``_BROWSE_TIMEOUT_SEC`` answers 504 and keeps
+    its slot until its thread ends."""
+    if not _BROWSE_SLOTS.acquire(blocking=False):
+        raise HTTPException(503, "The server is still reading other folders — try again "
+                                 "in a moment.", headers={"Retry-After": "5"})
+
+    def _run():
+        try:
+            return _browse_listing(path)
+        finally:
+            _BROWSE_SLOTS.release()
+    try:
+        fut = asyncio.get_running_loop().run_in_executor(None, _run)
+    except BaseException:
+        _BROWSE_SLOTS.release()
+        raise
+    try:
+        return await asyncio.wait_for(asyncio.shield(fut), _BROWSE_TIMEOUT_SEC)
+    except asyncio.TimeoutError:
+        raise HTTPException(504, "That folder took too long to list.")
 
 
 @router.post("/dirs/undo")
@@ -792,7 +944,7 @@ async def _scan_dirs_split(dirs: list[str], progress_cb=None) -> dict:
     """
     from soniqboom.core import catalogue as _catalogue
     # A catalogue root (core/catalogue.py) is never scanned — its index is
-    # refreshed instead (Settings → Collections).
+    # refreshed instead (Settings › Online collections).
     dirs = [d for d in dirs if not _catalogue.is_catalogue_root(d)]
     local = [d for d in dirs if not _is_remote(d)]
     remote = [d for d in dirs if _is_remote(d)]
@@ -1512,7 +1664,8 @@ def _graceful_pre_exec_flush(loop=None) -> None:
 
       0. Quiesce the background work that writes the store (``loop``: the
          server's event loop, this running in a worker thread —
-         ``main.quiesce_for_exec``): the share health monitor, the folder
+         ``main.quiesce_for_exec``): the conversion-cache packer, the shares'
+         warm-up, index re-warms and cover rounds, the share health monitor, the folder
          watcher and its supervisor, the remote freshness loops, the
          availability watch, the index-integrity sweep, a pending startup
          reconcile, the duplicate re-group runner, then the scans and
@@ -1544,7 +1697,7 @@ def _graceful_pre_exec_flush(loop=None) -> None:
         try:
             from soniqboom import main as _main_quiesce
             asyncio.run_coroutine_threadsafe(_main_quiesce.quiesce_for_exec(), loop).result(
-                timeout=20.0)              # (its own steps' bounds add up to 17.5 s)
+                timeout=24.0)              # (its own steps' bounds add up to 21.5 s)
         except Exception:
             log.exception("Pre-restart stop of the background work failed — continuing")
     try:
@@ -1683,24 +1836,42 @@ def _exec_failed_keep_records() -> None:
         log.exception("Restart: the records set aside for the exec could not be kept")
 
 
+_RESTART_TASKS: set = set()
+
+
 @router.post("/restart")
 async def admin_restart(_tok: str = Depends(_require_token)):
     """Restart the application.
 
     Returns a 200 response immediately, then triggers the restart from a
     worker thread so the browser gets a clean acknowledgement to react to.
+    The reply carries ``started`` (this run's ``/api/health`` ``started``:
+    an answer with another value comes from the new run) and
+    ``last_start_ms`` (how long this run took to start, null while it is
+    still starting) — restart.js's progress estimate.
     """
     async def _go() -> None:
         # Let the response flush all the way to the client.
         await asyncio.sleep(0.4)
-        # Run the blocking restart in a worker thread so the event loop can
-        # finish any pending writes.
+        # Run the blocking restart in a thread of its own so the event loop
+        # can finish any pending writes — not in the shared pool, where jobs
+        # stuck on a share that stopped answering would hold it back (the
+        # restart page counts on the old run stopping within ~18 s).  Not a
+        # daemon: stopped by a signal mid-way, the exit still waits for its
+        # flush, as it waited for the pool's workers.
         loop = asyncio.get_running_loop()
-        await loop.run_in_executor(None, _do_restart, loop)
+        threading.Thread(target=_do_restart, args=(loop,), name="sb-restart",
+                         daemon=False).start()
 
-    asyncio.create_task(_go())
+    from soniqboom.core import startup_status
+    run = startup_status.get_status()
+    task = asyncio.create_task(_go())
+    _RESTART_TASKS.add(task)                  # (a task nobody holds can be collected)
+    task.add_done_callback(_RESTART_TASKS.discard)
     in_bundle = _detect_app_bundle() is not None
-    return {"status": "restarting", "mode": "app" if in_bundle else "python"}
+    return {"status": "restarting", "mode": "app" if in_bundle else "python",
+            "started": run.get("started_at"),
+            "last_start_ms": run.get("elapsed_ms") if run.get("ready") else None}
 
 
 # ── Optional access services (subsonic / multiroom / cast) ─────────────────
@@ -1712,9 +1883,14 @@ async def admin_restart(_tok: str = Depends(_require_token)):
 
 @router.get("/services")
 async def admin_services_list(_tok: str = Depends(_require_token)):
-    """Return the current enable-state of every optional access service."""
+    """Return the current enable-state of every optional access service.
+
+    ``enabled`` is the saved switch; ``running`` whether the service runs in
+    this process (a restart-bound one keeps its startup state until the next
+    restart, so ``enabled != running`` means a restart is pending)."""
     from soniqboom.config import (
         SERVICE_LIVE, SERVICE_NAMES, SERVICE_LABELS, is_service_enabled,
+        is_service_running,
     )
     return {
         "services": [
@@ -1722,6 +1898,7 @@ async def admin_services_list(_tok: str = Depends(_require_token)):
                 "name":    n,
                 "label":   SERVICE_LABELS.get(n, n),
                 "enabled": is_service_enabled(n),
+                "running": is_service_running(n),
                 "live":    n in SERVICE_LIVE,
             }
             for n in SERVICE_NAMES
@@ -1917,7 +2094,7 @@ async def add_share(body: dict, _tok: str = Depends(_require_token)):
         _new_root = ""
     if _new_root and any(_new_root.lower() == r["root"].lower() for r in _catalogue.roots()):
         raise HTTPException(409, "This folder is already in the library as a catalogue "
-                                 "(Settings → Collections).")
+                                 "(Settings › Online collections).")
     scan_root = _scan_root_for_share(share_conf)
 
     try:
@@ -3591,7 +3768,7 @@ async def clear_aggregation_cache(_tok: str = Depends(_require_token)):
 
 @router.post("/cache/clear-lyrics")
 async def clear_lyrics_cache_ep(_tok: str = Depends(_require_token)):
-    """Empty the resolved-lyrics cache (Admin → System → Cache Management).
+    """Empty the resolved-lyrics cache (Settings › Storage & backup › Other caches).
     The next LYRICS open re-resolves online — use this if a track cached a
     wrong or stale match."""
     from soniqboom.api.tracks import clear_lyrics_cache
@@ -3694,9 +3871,12 @@ async def clear_zip_extract_cache(_tok: str = Depends(_require_token)):
 @router.get("/logs")
 async def get_logs(
     lines: int = 200,
-    _tok: str = Depends(_require_token),
+    _tok: str = Depends(_require_admin_session),
 ):
     """Return the most recent *lines* from soniqboom.log.
+
+    A signed-in admin only, also on a fresh install (the log holds the
+    first-run setup code); the code is masked in the lines all the same.
 
     Uses an efficient tail-read: seeks backwards from EOF so we never load
     the entire file into memory regardless of rotation size.
@@ -3726,7 +3906,12 @@ async def get_logs(
     # written since it existed, and never sees a URL another logger printed.
     from soniqboom.core.log_control import redact_query
     result = [redact_query(ln) if "?" in ln else ln for ln in result]
+    result = [_SETUP_CODE_RE.sub(r"\1****-****-****", ln) if "setup code" in ln else ln
+              for ln in result]
     return {"lines": result, "count": len(result)}
+
+
+_SETUP_CODE_RE = re.compile(r"(setup code: )[A-Z2-7]{4}-[A-Z2-7]{4}-[A-Z2-7]{4}")
 
 
 # ── HVSC integration ─────────────────────────────────────────────────────────
@@ -4004,6 +4189,9 @@ async def get_settings(_tok: str = Depends(_require_token)):
         "scan_zips": settings.scan_zips,
         "scan_remote_zips": settings.scan_remote_zips,
         "startup_reconcile_scan": settings.startup_reconcile_scan,
+        # Settings › Library options "Show the logo when the page opens" (ui-config's
+        # display_startup_logo — the desktop page's startup logo).
+        "display_startup_logo": bool(settings.display_startup_logo),
         "art_cache_dir": settings.art_cache_dir,
         "expose_local_files": settings.expose_local_files,
         "folder_aliases": conf.get("folder_aliases", {}),
@@ -4079,7 +4267,7 @@ async def get_settings(_tok: str = Depends(_require_token)):
         # pipeline).
         "render_prewarm": await get_config("render_prewarm", True),
         "uade_vu_meters": await get_config("uade_vu_meters", True),
-        # In-memory resolved-lyrics cache size (Admin → System → Cache).
+        # In-memory resolved-lyrics cache size (Settings › Storage & backup › Other caches).
         "lyrics_cache_size": _lyrics_cache_size(),
         # Log verbosity dials (see core/log_control.py): app level +
         # HTTP access-log mode, both applied live and persisted in config.
@@ -4438,6 +4626,9 @@ async def update_settings(body: dict, _tok: str = Depends(_require_token)):
     if "startup_reconcile_scan" in body:
         conf["startup_reconcile_scan"] = _flag(body["startup_reconcile_scan"])
         settings.startup_reconcile_scan = conf["startup_reconcile_scan"]
+    if "display_startup_logo" in body:
+        conf["display_startup_logo"] = _flag(body["display_startup_logo"])
+        settings.display_startup_logo = conf["display_startup_logo"]   # ui-config: from the next page load
     if "art_cache_dir" in body:
         conf["art_cache_dir"] = body["art_cache_dir"]
     if "expose_local_files" in body:

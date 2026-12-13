@@ -455,6 +455,19 @@ class DirEntry:
     is_dir: bool = False
     size: int = 0
     mtime: float = 0.0
+    # True: ``mtime`` is a coarse FTP LIST date — the time cut to the
+    # minute, or only the day (midnight) for a file older than about six
+    # months — which says only that the file's real time lies within
+    # ``mtime_res`` seconds from ``mtime``.  Every entry an FTP folder listed
+    # with LIST carries it (MLSD failed or is missing there).  The scanner
+    # compares such a date with a stored time at that precision, and asks
+    # ``MDTM`` before it takes a difference for a change where the stored
+    # times are precise ones (``scanner._listed_time_same``,
+    # ``scanner._remote_scan_body``).
+    coarse: bool = False
+    # (a coarse date's precision in seconds: 60, or 86400 for a date without
+    # a time; 0 when not known)
+    mtime_res: float = 0.0
 
 
 class SourceStream:
@@ -3102,6 +3115,25 @@ def _mlsd_unsupported(exc: Exception) -> bool:
     return str(exc).strip()[:3] in _MLSD_UNSUPPORTED_CODES
 
 
+# Pause before an MLSD listing that failed with a passing error is tried once
+# more (a NAS out of passive ports frees one within moments).
+_MLSD_RETRY_PAUSE_S = 0.3
+
+
+def _mlsd_transient(exc: Exception) -> bool:
+    """True iff an MLSD listing that failed with *exc* is worth one more try
+    on another connection: a 4xx reply (``error_temp`` — "425 PASV: Address
+    already in use", "421 timeout", "450 busy"), an unexpected reply, a
+    connection reset / closed (``ConnectionError``, ``EOFError``).  Not a 5xx
+    (``error_perm``: unsupported, missing path, refused login), and not a
+    timeout (``TimeoutError``: a pool borrow or a socket read that ran out of
+    time — another try only doubles the wait)."""
+    if isinstance(exc, TimeoutError):
+        return False
+    return isinstance(exc, (ftplib.error_temp, ftplib.error_reply,
+                            ConnectionError, EOFError))
+
+
 # (host, port) → monotonic time the last data bytes of a transfer arrived
 # (any pool / lane / encoding of that server).  The share health probe takes
 # a probe that timed out behind transfers that are moving as a busy share,
@@ -3205,6 +3237,16 @@ class FTPFileSource(FileSource):
         self._use_mlsd: bool = True  # try MLSD first, fall back to LIST
         self._mlsd_disabled_at: float = 0.0  # wall time MLSD was latched off (0 = never); drives the periodic re-probe
         self._mlsd_fail_streak: int = 0  # consecutive 500/502 MLSD replies; latches at _MLSD_LATCH_STREAK
+        # An MLSD listing of this source succeeded (this process) — a hint
+        # for the scanner that the share's stored times are precise ones
+        # (``mlsd_seen_ok``); LIST entries are coarse either way.
+        self._mlsd_seen_ok: bool = False
+        self.mlsd_retries = 0  # MLSD listings retried after a passing error
+        # Wall time the server last answered MDTM with 500/502 ("not
+        # implemented"): the scanner asks it no dates for a while
+        # (``mdtm_unsupported``).
+        self._mdtm_unsupported_at = 0.0
+        self._mdtm_fail_streak = 0     # consecutive 500/502 MDTM replies
         # One FTPFileSource per share is SHARED across threads (scanner scan
         # lane, interactive browse lane, freshness poller — see _active_sources
         # + the pool's lane split).  The MLSD latch trio above is read-decide-
@@ -3340,6 +3382,44 @@ class FTPFileSource(FileSource):
             self._use_mlsd = True
             self._mlsd_fail_streak = 0
             self._mlsd_disabled_at = 0.0
+            self._mlsd_seen_ok = True
+
+    @property
+    def mdtm_unsupported(self) -> bool:
+        """MDTM answered 500/502 ``_MLSD_LATCH_STREAK`` times in a row, within
+        ``_MLSD_REPROBE_S``: not asked for now (as the MLSD latch: a one-off
+        "500 OOPS" is no "not implemented", and a latch lasts a while, not
+        the process's life)."""
+        at = self._mdtm_unsupported_at
+        return at > 0 and time.time() - at < _MLSD_REPROBE_S
+
+    @property
+    def mlsd_seen_ok(self) -> bool:
+        """An MLSD listing of this source succeeded in this process."""
+        with self._mlsd_lock:
+            return self._mlsd_seen_ok
+
+    def _list_via_mlsd_retrying(self, abs_path: str, lane: str) -> list[DirEntry]:
+        """``_list_via_mlsd``, tried once more after a passing error
+        (``_mlsd_transient``: a 4xx such as "425 PASV: Address already in
+        use", a dropped connection).  The failed borrow discarded its
+        connection, so the second try runs on another one.  Not retried: a
+        5xx (500/502 "unsupported" feeds the latch; 550, 530 fail again), a
+        timeout (a second one only doubles the wait), a decoding error."""
+        try:
+            return self._list_via_mlsd(abs_path, lane)
+        except Exception as exc:
+            if not _mlsd_transient(exc):
+                raise
+            # (recorded as it was before the retry: a passing error breaks a
+            # run of 500/502s — ``_note_mlsd_failure``)
+            self._note_mlsd_failure(exc)
+            self.mlsd_retries += 1
+            log.debug("MLSD listing of %s on %s failed (%s); trying it once more",
+                      abs_path, self._host, exc)
+            if _MLSD_RETRY_PAUSE_S > 0:
+                time.sleep(_MLSD_RETRY_PAUSE_S)
+            return self._list_via_mlsd(abs_path, lane)
 
     def _list_entries(self, path: str, lane: str = "scan", *,
                       error_sink: "list | None" = None) -> list[DirEntry]:
@@ -3394,31 +3474,41 @@ class FTPFileSource(FileSource):
                 self._use_mlsd = True
             use_mlsd = self._use_mlsd
 
-        # Prefer MLSD (structured output, RFC 3659)
+        # Prefer MLSD (structured output, RFC 3659).  A passing error (425,
+        # a dropped connection) is retried once before this folder falls to
+        # LIST (``_list_via_mlsd_retrying``).
+        mlsd_exc: "Exception | None" = None
         if use_mlsd:
             try:
-                entries = self._list_via_mlsd(abs_path, lane)
+                entries = self._list_via_mlsd_retrying(abs_path, lane)
                 self._mark_mlsd_ok()          # success → consistent "MLSD on" state
                 return self._rooted(entries)
             except UnicodeDecodeError:
                 self._switch_encoding_latin1()
                 try:
-                    entries = self._list_via_mlsd(abs_path, lane)
+                    entries = self._list_via_mlsd_retrying(abs_path, lane)
                     self._mark_mlsd_ok()
                     return self._rooted(entries)
                 except Exception as exc:
-                    self._note_mlsd_failure(exc)
-                    log.info("MLSD failed on %s (%s), using LIST fallback",
-                             self._host, exc)
+                    mlsd_exc = exc
             except Exception as exc:
+                mlsd_exc = exc
+            if mlsd_exc is not None:
                 # Latch decision is delegated to _note_mlsd_failure: disable
                 # MLSD only on repeated genuine "command unrecognized / not
                 # implemented" (FTP 500/502).  Any other error_perm (550 bogus
                 # path, 530 auth), a borrow-timeout, or a socket error is NOT
                 # evidence the server lacks MLSD.
-                self._note_mlsd_failure(exc)
-                log.info("MLSD not supported on %s (%s), using LIST fallback",
-                         self._host, exc)
+                self._note_mlsd_failure(mlsd_exc)
+                log.info("MLSD listing failed on %s (%s); this folder was "
+                         "listed with LIST", self._host, mlsd_exc)
+
+        # The LIST dates are coarse (minutes; midnight once a file is older
+        # than about six months): every LIST entry says so (``coarse``, with
+        # its ``mtime_res``), whatever this process knows of the share's MLSD
+        # — the scanner compares it with the stored time at that precision
+        # (``scanner._listed_time_same``), so after a restart a folder that
+        # falls to LIST is no change either.
 
         # Fallback: LIST (universally supported).  On error the pool's borrow()
         # already marks the connection broken and discards it, so there is
@@ -3427,11 +3517,11 @@ class FTPFileSource(FileSource):
         # is recorded in ``error_sink`` as a ROOT-RELATIVE dir path so the
         # scanner can protect exactly that subtree's tracks from ghost cleanup.
         try:
-            return self._rooted(self._list_via_list(abs_path, lane))
+            return self._rooted(self._list_via_list(abs_path, lane), coarse=True)
         except UnicodeDecodeError:
             self._switch_encoding_latin1()
             try:
-                return self._rooted(self._list_via_list(abs_path, lane))
+                return self._rooted(self._list_via_list(abs_path, lane), coarse=True)
             except Exception as exc:
                 log.warning("FTP LIST failed for %s: %s", abs_path, exc)
                 if error_sink is not None:
@@ -3443,10 +3533,12 @@ class FTPFileSource(FileSource):
                 error_sink.append((self._rel(abs_path), str(exc)))
             return []
 
-    def _rooted(self, entries: list[DirEntry]) -> list[DirEntry]:
-        """A listing's entries (server-absolute paths) as ROOT-RELATIVE ones."""
+    def _rooted(self, entries: list[DirEntry], *, coarse: bool = False) -> list[DirEntry]:
+        """A listing's entries (server-absolute paths) as ROOT-RELATIVE ones
+        (``coarse``: see ``DirEntry.coarse``)."""
         return [DirEntry(name=e.name, path=self._rel(e.path), is_dir=e.is_dir,
-                         size=e.size, mtime=e.mtime)
+                         size=e.size, mtime=e.mtime, coarse=coarse or e.coarse,
+                         mtime_res=e.mtime_res)
                 for e in entries if e.name]
 
     def _list_via_mlsd(self, abs_path: str, lane: str = "scan") -> list[DirEntry]:
@@ -3535,7 +3627,9 @@ class FTPFileSource(FileSource):
                 parts[5], parts[6], parts[7])
             entry_path = f"{parent}/{name}" if parent != "/" else f"/{name}"
             return DirEntry(name=name, path=entry_path, is_dir=is_dir,
-                            size=size, mtime=mtime)
+                            size=size, mtime=mtime, coarse=True,
+                            mtime_res=(0.0 if mtime <= 0 else
+                                       60.0 if ":" in parts[7] else 86400.0))
 
         # Windows-style: 01-01-26  12:00PM  <DIR>  dirname
         wparts = line.split(None, 3)
@@ -3553,7 +3647,8 @@ class FTPFileSource(FileSource):
             mtime = FTPFileSource._parse_list_mtime_windows(wparts[0], wparts[1])
             entry_path = f"{parent}/{name}" if parent != "/" else f"/{name}"
             return DirEntry(name=name, path=entry_path, is_dir=is_dir,
-                            size=size, mtime=mtime)
+                            size=size, mtime=mtime, coarse=True,
+                            mtime_res=60.0 if mtime > 0 else 0.0)
 
         return None
 
@@ -3573,22 +3668,15 @@ class FTPFileSource(FileSource):
         year (this year, or last year if that would fall in the future —
         ``ls``'s own rule).
 
-        Irreducible LIST tradeoff (deliberate choice, see the two review
-        rounds): the recent form carries a time, the aged form does not, so
-        ONE representation can't be stable across the ~6-month display switch
-        AND detect a same-day re-tag.  We keep the time here, which means:
-          * a same-day, same-size re-tag is DETECTED while the file is still
-            recent (its minute changes → re-extract), and
-          * a file re-extracts exactly ONCE as it ages past ~6 months (its
-            stored HH:MM no longer matches the aged midnight), after which the
-            stored value is the aged midnight and stays stable.
-        The alternative (store midnight always) is stable across the switch
-        but SILENTLY misses same-size same-day re-tags forever — a permanent
-        correctness miss traded for avoiding a bounded, visible, self-
-        correcting re-extract.  We prefer the visible re-extract.  (Aged
+        The two forms are compared at their own precision
+        (``DirEntry.mtime_res``, ``scanner._listed_time_same``): a stored
+        time within the listed minute — or, once the file is older, within
+        the listed day — is the same file.  So a file no longer reads again
+        as it ages past ~6 months, a same-size re-tag (which makes the file
+        recent: a new minute) is still seen, and a folder of an MLSD share
+        that falls to LIST compares its MLSD seconds the same way.  (Aged
         same-size re-tags are undetectable from LIST regardless — the aged
-        form has no time; that needs MDTM/MLSD.)  All of this is moot on an
-        MLSD-capable server, which never reaches LIST.
+        form has no time; that needs MDTM/MLSD.)
 
         Time zone: LIST carries none.  The date is read as UTC — what MLSD
         reports (RFC 3659) and what vsftpd (``use_localtime=NO``) and ProFTPD
@@ -4084,6 +4172,49 @@ class FTPFileSource(FileSource):
             if strict:
                 raise
             return FileStat()
+
+    def mdtm(self, path: str, *, lane: str = "scan", strict: bool = False) -> float:
+        """The file's modification time by ``MDTM`` (UTC, whole seconds — as
+        MLSD's ``modify`` fact), 0.0 when the server can't tell: a 5xx reply
+        (no such file; 500/502 "not implemented" twice in a row also sets
+        ``mdtm_unsupported`` for a while) or another reply than 213.  A passing failure
+        (a 4xx reply, a dropped connection, a timeout) is 0.0 too, or raised
+        with ``strict``.  A 4xx reply other than 421 (the server closing the
+        connection) leaves the connection in the pool.  Used for a file a
+        LIST listing found new or changed (``DirEntry.coarse``), so its
+        stored time is the precise one."""
+        temp: "Exception | None" = None
+        try:
+            with self._pool.borrow(lane=lane) as handle:
+                try:
+                    resp = handle.conn.sendcmd(f"MDTM {self._abs(path)}")
+                except ftplib.error_perm as exc:
+                    with self._mlsd_lock:
+                        if _mlsd_unsupported(exc):
+                            self._mdtm_fail_streak += 1
+                            if self._mdtm_fail_streak >= _MLSD_LATCH_STREAK:
+                                self._mdtm_unsupported_at = time.time()
+                        else:
+                            self._mdtm_fail_streak = 0
+                    return 0.0                    # (no MDTM, or not a file)
+                except ftplib.error_temp as exc:
+                    if str(exc).strip()[:3] == "421":
+                        raise                     # (closing: not reused)
+                    temp = exc                    # (answered: the connection is fine)
+        except Exception:                       # noqa: BLE001 — best effort
+            if strict:
+                raise
+            return 0.0
+        if temp is not None:
+            if strict:
+                raise temp
+            return 0.0
+        code, _, val = str(resp).partition(" ")
+        if code != "213":
+            return 0.0
+        with self._mlsd_lock:
+            self._mdtm_fail_streak = 0
+        return self._parse_mtime(val.strip())
 
     def is_dir(self, path: str) -> bool:
         self.last_error_auth = False

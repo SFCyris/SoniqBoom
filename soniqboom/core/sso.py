@@ -91,6 +91,8 @@ MESSAGES = {
                   "your password, or ask for the admin group at your provider.",
     "proxy_header": "The sign-in proxy sent its user or groups header more than once — "
                     "ask an administrator.",
+    "not_set_up": "SoniqBoom has no administrator yet — create one with the setup code "
+                  "from the server log, then sign in.",
 }
 
 
@@ -329,9 +331,9 @@ def password_hidden() -> bool:
 # What a Subsonic app / a stream URL is told while ``password_hidden`` (the
 # same text for every account name).  Stream URLs take no API key.
 APP_PASSWORD_HINT = ("Accounts without admin rights sign in to apps with a Subsonic app "
-                     "password or an API key (SoniqBoom: gear \u2192 Preferences).")
+                     "password or an API key (SoniqBoom: Settings \u203a Account).")
 STREAM_PASSWORD_HINT = ("Accounts without admin rights use a Subsonic app password here "
-                        "(SoniqBoom: gear \u2192 Preferences).")
+                        "(SoniqBoom: Settings \u203a Account).")
 
 
 def account_password_refused(user) -> bool:

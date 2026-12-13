@@ -113,7 +113,7 @@
   -webkit-font-smoothing: antialiased;
 }
 
-/* Light-mode palette — opt-in via Settings → System → Theme.
+/* Light-mode palette — opt-in via Settings → Appearance → Theme.
    Dark mode is the default; we no longer auto-flip on
    prefers-color-scheme so the brand identity stays consistent unless
    the user explicitly picks light. */
@@ -384,12 +384,12 @@ body::before {
 :root[data-theme="light"] .ti-art-placeholder,
 :root[data-theme="light"] .sp-art .sp-art-ph,
 :root[data-theme="light"] .queue-row-art .qr-art-ph,
-:root[data-theme="light"] .col-cover .row-art-placeholder,
 :root[data-theme="light"] .auth-brand-icon,
 :root[data-theme="light"] .archive-card,
 :root[data-theme="light"] .archive-card:hover {
   filter: none;
 }
+:root[data-theme="light"] .col-cover .row-art-placeholder { text-shadow: none; }   /* (its glow, ~:1530) */
 :root[data-theme="light"] .logo-title { text-shadow: none; }
 :root[data-theme="light"] .meta-title,
 :root[data-theme="light"] .ctrl-toggle,
@@ -738,15 +738,48 @@ body::before {
 .hdr-more-ico svg { display: block; margin: 0 auto; }
 .hdr-more-item.on .hdr-more-ico { color: var(--accent); }
 
-/* The player bar's ⋯: radio, download, now-playing view and Cast fold into its
-   menu at ≤1100 px (the icon row ran out of room and scrolled them away).  The
+/* The player bar's ⋯, at every width: Sleep timer and Visualizer (app.js:
+   each shows its choices in place of the list — data-view), and the keys that
+   don't fit: radio, download, now-playing view and Cast at ≤1100 px — in
+   Retro hi-fi at ≤1199 px, its wider keys leave no room for ⋯ beside them
+   below that.  ☾ with the key's lamp (.on) while the sleep timer is set.  The
    menu sits above the ⋯ key (app.js places it; the bar clips its overflow). */
 #btn-bar-more { display: none; font-size: 18px; }
-.bar-more-menu { position: fixed; z-index: 650; }   /* over the side panels (600), under the EQ / Track Info overlays */
+/* (one width for ⋯ and ☾: the row doesn't shift when the timer is set —
+   Retro hi-fi's keys are 38 px whatever the legend) */
+#player-bar #btn-bar-more { display: flex; justify-content: center; min-width: 37px; }
+.bar-more-menu { position: fixed; z-index: 650; overflow-y: auto; }   /* over the side panels (600), under the EQ / Track Info overlays; app.js caps its height */
 @media (max-width: 1100px) {
   #player-bar :is(#btn-radio, #btn-download, #btn-np-art, #btn-cast) { display: none; }
-  #player-bar #btn-bar-more { display: flex; }
 }
+@media (max-width: 1199px) {
+  :root[data-ui-style="retro"] #player-bar :is(#btn-radio, #btn-download, #btn-np-art, #btn-cast) { display: none; }
+}
+/* Retro hi-fi, 601–1279 px: "More like this" (shown while one row is
+   selected) folds into ⋯ too — beside it the row of wide keys is wider than
+   its column (at 1200–1279 px with the Cast key) and scrolls, which put ⋯
+   (and the sleep timer's ☾) out of view. */
+@media (min-width: 601px) and (max-width: 1279px) {
+  :root[data-ui-style="retro"] #player-bar #btn-similar { display: none; }
+}
+.bar-more-sep { height: 1px; margin: 4px 8px; background: var(--border-bright); flex: none; }
+.bar-more-sep[hidden] { display: none; }
+.bar-more-lbl { flex: 1 1 auto; }
+.bar-more-val { margin-left: 16px; font-size: 12px; color: var(--text2); white-space: nowrap; }
+.bar-more-val::after { content: " \203A"; }
+.bar-more-group { display: flex; flex-direction: column; }
+.bar-more-group[hidden] { display: none; }
+.bar-more-menu[data-view] > :not(.bar-more-group) { display: none; }
+.bar-more-note { padding: 4px 12px 6px; font-size: 12px; color: var(--text2); }
+.bar-more-radio[aria-checked="true"] .hdr-more-ico { color: var(--accent); }
+.bar-more-settings { font-size: 13px; color: var(--text2); }
+:root[data-ui-style="retro"] .bar-more-sep { background: rgba(255,255,255,0.10); }
+:root[data-ui-style="retro"] .bar-more-val,
+:root[data-ui-style="retro"] .bar-more-note { font-family: var(--pb-face); letter-spacing: 0.04em; color: #6ff7e9; }
+:root[data-ui-style="retro"] .bar-more-radio[aria-checked="true"] .hdr-more-ico { color: #ffb12b; }
+:root[data-theme="light"][data-ui-style="retro"] .bar-more-sep { background: rgba(0,0,0,0.14); }
+:root[data-theme="light"][data-ui-style="retro"] :is(.bar-more-val, .bar-more-note) { color: #0b6f68; }
+:root[data-theme="light"][data-ui-style="retro"] .bar-more-radio[aria-checked="true"] .hdr-more-ico { color: #8a4a00; }
 /* 601–900 px: the keys share their column with the transport (185–280 px) —
    Lyrics and Playlists fold too, and the equalizer at ≤720 px; at ≤600 px the
    keys get a row of their own and come back. */
@@ -806,6 +839,47 @@ body::before {
   color: var(--text2);
   padding: 6px 14px 4px;
 }
+
+/* Sidebar folds (app.js [sidebar-folds]): a section's title folds it to its
+   heading; <html data-sb-fold> lists the folded sections (set before first
+   paint).  The title is the heading's own text in an inline span (role=button),
+   and its ▾ / ▸ is drawn outside the flow, so an unfolded heading keeps the
+   exact box it has without the fold — the section floors below count on it. */
+.sec-fold-hdr { cursor: pointer; user-select: none; -webkit-user-select: none; }
+.sec-fold { position: relative; border-radius: 3px; }   /* (its focus ring: the global :focus-visible) */
+.sec-fold::after {
+  content: '\25BE';
+  position: absolute;
+  left: 100%;
+  top: 50%;
+  margin-left: 6px;
+  transform: translateY(-50%);
+  font-size: 9px;
+  letter-spacing: 0;
+  opacity: 0;
+  pointer-events: none;
+}
+.sec-fold-hdr:hover .sec-fold::after,
+.sec-fold:focus-visible::after { opacity: 0.85; }
+:root[data-sb-fold~="library"]  #section-library  .sec-fold::after,
+:root[data-sb-fold~="stations"] #section-stations .sec-fold::after,
+:root[data-sb-fold~="smart"]    #section-smart    .sec-fold::after { content: '\25B8'; opacity: 0.85; }
+/* Folded: the heading alone — no floor, no restored splitter height. */
+:root[data-sb-fold~="library"]  #sidebar #section-library,
+:root[data-sb-fold~="stations"] #sidebar #section-stations,
+:root[data-sb-fold~="smart"]    #sidebar #section-smart {
+  flex: none !important;
+  height: auto !important;
+  min-height: 0 !important;
+  overflow: hidden;
+}
+:root[data-sb-fold~="library"]  #section-library  > :not(h3),
+:root[data-sb-fold~="stations"] #section-stations > :not(h3),
+:root[data-sb-fold~="smart"]    #section-smart    > :not(h3) { display: none !important; }
+/* A splitter beside a folded section has nothing to resize: it keeps its
+   place but can't be dragged (a drag would store the heading's height). */
+:root[data-sb-fold~="library"] #splitter-library-folders,
+:root[data-sb-fold~="smart"]   :is(#splitter-folders-smart, #sidebar-splitter) { visibility: hidden; pointer-events: none; }
 
 .section-hdr-collapsible {
   display: flex;
@@ -1535,8 +1609,12 @@ button.ti-composer-page { border: 0; font: inherit; font-size: 11px; cursor: poi
   font-size: 18px;
   line-height: 1;
   color: rgba(107,200,240,0.82);
-  filter: drop-shadow(0 0 4px rgba(107,200,240,0.85))
-          drop-shadow(0 0 10px rgba(107,200,240,0.45));
+  /* The glow as a text-shadow, not filter: drop-shadow() — a filter is a
+     layer of its own per row, repainted on every scroll step (measured: 180
+     slow frames of 382 at 4× CPU throttle → 1–2); the glyph's glow looks the
+     same. */
+  text-shadow: 0 0 4px rgba(107,200,240,0.85),
+               0 0 10px rgba(107,200,240,0.45);
   user-select: none;
   pointer-events: none;
 }
@@ -1966,7 +2044,12 @@ td.col-compo .cell-link:hover {
   align-items: center;
   gap: 10px;
   min-width: 260px;
-  max-width: 420px;
+  /* (420 px left titles ≤ 225 px at any window width: wide windows give the
+     title room now — .player-right mirrors it, so the transport stays centred.
+     The seek bar comes first: the flanks pass 420 px only where the centre
+     column keeps the seek row's full 720 px — 100% - 2 × flank - 2 × 16 px
+     gap ≥ 720 px — so no window width gets a narrower seek bar than before.) */
+  max-width: min(560px, max(420px, calc(50% - 376px)));
   width: 32%;
   position: relative;
   z-index: 1;
@@ -2184,74 +2267,85 @@ a.crumb-link:hover { color: var(--accent); }
   font-style: italic;
 }
 
-/* Converting badge: was viewport-centred at 55px which overflowed narrow
-   panes.  Now docked top-right of the content pane at a saner 26px,
-   shrinking to ~22px on phones via the responsive override below. */
-.converting-badge {
-  position: absolute;
-  top: 16px;
-  right: 16px;
-  background: rgba(180, 50, 50, 0.85);
-  color: #eee;
-  font-size: 26px;
+/* The wait, said in the player bar (UX5): "Rendering…" / "Converting…" (with
+   its × and, for a conversion, a percent bar and the time left) and
+   "Buffering…" — a line under the bar's title, where the eye already is, not a
+   red pill over the track list.  player.js shows / hides them by id (the phone
+   page has its own copies, styled in mobile.css).  Modern: neutral text with a
+   small turning accent ring; Retro hi-fi (player-styles.css): an amber lamp. */
+.converting-badge,
+.buffering-badge {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  margin-top: 3px;
+  font-size: 11px;
   font-weight: 600;
-  padding: 8px 22px;
-  border-radius: 12px;
-  letter-spacing: 1px;
-  z-index: 500;
-  animation: converting-pulse 2.4s ease-in-out infinite;
-  pointer-events: auto;   /* allow inline cancel button to receive clicks */
-  max-width: calc(100% - 32px);
+  line-height: 18px;
+  letter-spacing: 0.02em;
+  color: var(--text1);
+  white-space: nowrap;
+  overflow: hidden;
+  pointer-events: auto;   /* (the inline × receives clicks) */
+}
+.converting-badge::before,
+.buffering-badge::before {
+  content: "";
+  flex: none;
+  width: 9px;
+  height: 9px;
+  box-sizing: border-box;
+  border-radius: 50%;
+  border: 1.5px solid color-mix(in srgb, var(--accent) 30%, transparent);
+  border-top-color: var(--accent);
+  animation: wait-spin 0.9s linear infinite;
+}
+@keyframes wait-spin { to { transform: rotate(360deg); } }
+.converting-badge .badge-label,
+.converting-badge .progress-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
 }
 /* Inline cancel button — hidden by default; JS sets .cancellable when the
    transcoder has cooperative cancel support so the X becomes interactive. */
-.converting-badge .badge-cancel {
+.converting-badge .badge-cancel,
+.converting-badge .progress-cancel {
   display: none;
-  background: rgba(0,0,0,0.30);
-  border: 1px solid rgba(255,255,255,0.25);
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  background: none;
+  border: 1px solid color-mix(in srgb, var(--text2) 45%, transparent);
   border-radius: 999px;
-  color: #fff;
+  color: var(--text1);
   cursor: pointer;
-  width: 22px;
-  height: 22px;
-  font-size: 13px;
+  font-size: 12px;
   line-height: 1;
-  margin-left: 10px;
-  vertical-align: middle;
 }
-.converting-badge.cancellable .badge-cancel { display: inline-flex; align-items: center; justify-content: center; }
-.converting-badge .badge-cancel:hover { background: rgba(0,0,0,0.55); }
-.converting-badge[hidden] { display: none; }
-@keyframes converting-pulse {
-  0%, 100% { opacity: 1; }
-  50%      { opacity: 0.5; }
-}
+.converting-badge.cancellable .badge-cancel,
+.converting-badge .progress-cancel { display: inline-flex; }
+.converting-badge .badge-cancel:hover,
+.converting-badge .progress-cancel:hover { color: var(--text0); border-color: var(--text1); }
+.converting-badge[hidden],
+.converting-badge.has-progress[hidden],
+.buffering-badge[hidden] { display: none; }
 
 /* Determinate variant — promoted by player.js as soon as transcode-status
-   returns a non-zero percent.  The pulse stops because the moving bar
-   itself is the animation: a determinate signal is psychologically more
-   reassuring than a pulsing-but-static one (Hofman 2009 / Card 1983). */
-.converting-badge.has-progress[hidden] { display: none; }
-.converting-badge.has-progress {
-  display: flex;
-  flex-direction: column;
-  align-items: stretch;
-  gap: 10px;
-  font-size: 24px;
-  letter-spacing: 0.6px;
-  padding: 16px 28px;
-  min-width: 320px;
-  animation: none;
-}
-.converting-badge.has-progress .progress-label {
-  font-weight: 600;
-  text-align: center;
-}
+   returns a non-zero percent: label, a thin bar, the time left, ×.  The
+   moving bar is the animation, so the ring stops (Hofman 2009 / Card 1983:
+   a determinate indicator past ~3 s reads as faster than an opaque one). */
+.converting-badge.has-progress::before { animation: none; border-color: var(--accent); }
 .converting-badge.has-progress .progress-bar {
   position: relative;
-  width: 100%;
-  height: 10px;
-  background: rgba(255, 255, 255, 0.18);
+  flex: 0 1 84px;
+  min-width: 0;      /* (it gives way first: the label stays whole) */
+  height: 4px;
+  background: color-mix(in srgb, var(--text2) 22%, transparent);
   border-radius: 999px;
   overflow: hidden;
 }
@@ -2261,24 +2355,38 @@ a.crumb-link:hover { color: var(--accent); }
   left: 0;
   height: 100%;
   width: 0%;
-  background: linear-gradient(90deg, #ffd1c2, #ffffff);
+  background: var(--accent);
   border-radius: 999px;
   transition: width 0.45s cubic-bezier(0.22, 0.61, 0.36, 1);
-  box-shadow: 0 0 8px rgba(255, 255, 255, 0.55);
 }
 .converting-badge.has-progress .progress-eta {
-  font-size: 16px;
+  flex: none;
   font-weight: 500;
-  text-align: center;
-  opacity: 0.92;
-  min-height: 1em;     /* reserve the row so the badge doesn't jump
-                          between "n s left" and "" */
+  color: var(--text2);
+  font-variant-numeric: tabular-nums;
+}
+.converting-badge.has-progress .progress-eta:empty { display: none; }
+/* A narrow title column (≈1024–1300 px windows) keeps "Converting…" whole and
+   its ×: the time left goes first, then the bar (it shrinks before that).
+   The container's width must not depend on its content, so the title block
+   fills its column while the determinate notice shows (Retro's always does:
+   player-styles.css) — else a short title would shrink it to nothing. */
+.converting-badge.has-progress .progress-label { flex: none; }
+@supports selector(:has(*)) {
+  .converting-badge.has-progress { container-type: inline-size; }
+  .player-meta:has(> .converting-badge.has-progress:not([hidden])) { flex: 1 1 auto; }
+}
+@container (max-width: 195px) {
+  .converting-badge.has-progress .progress-eta { display: none; }
+}
+@container (max-width: 139px) {
+  .converting-badge.has-progress .progress-bar { display: none; }
 }
 @media (prefers-reduced-motion: reduce) {
-  /* Respect the user's preference — skip the easing on the fill so the
-     bar snaps instead of animating.  The reset is intentional: a
-     reduced-motion user has explicitly opted out of even subtle
-     transition curves. */
+  /* Respect the user's preference — no turning ring, and the fill snaps
+     instead of easing. */
+  .converting-badge::before,
+  .buffering-badge::before { animation: none; border-color: var(--accent); }
   .converting-badge.has-progress .progress-fill { transition: none; }
   .converting-badge.has-progress .progress-bar.viz-packets .progress-fill { animation: none; }
 }
@@ -2292,9 +2400,9 @@ a.crumb-link:hover { color: var(--accent); }
   background:
     linear-gradient(90deg, rgba(255,255,255,0.55), rgba(255,255,255,0.0) 60%) 0 0 / 22px 100% no-repeat,
     repeating-linear-gradient(90deg,
-      #ffe6db 0, #ffe6db 8px,
-      rgba(255,255,255,0.35) 8px, rgba(255,255,255,0.35) 10px);
-  background-color: #ffd1c2;
+      var(--accent) 0, var(--accent) 6px,
+      color-mix(in srgb, var(--accent) 45%, transparent) 6px, color-mix(in srgb, var(--accent) 45%, transparent) 8px);
+  background-color: var(--accent);
   animation: viz-packet-shimmer 1.1s linear infinite;
 }
 @keyframes viz-packet-shimmer {
@@ -2302,25 +2410,9 @@ a.crumb-link:hover { color: var(--accent); }
   to   { background-position: 60px 0, 0 0; }
 }
 
-/* Buffering badge — smaller, less alarming than the converting badge.
-   Shown briefly while we wait for the preload buffer to fill. */
-.buffering-badge {
-  position: absolute;
-  top: 50%;
-  left: 50%;
-  transform: translate(-50%, -50%);
-  background: rgba(40, 40, 50, 0.78);
-  color: #f0f0f0;
-  font-size: 22px;
-  font-weight: 500;
-  padding: 8px 22px;
-  border-radius: 12px;
-  letter-spacing: 0.6px;
-  z-index: 500;
-  animation: converting-pulse 1.6s ease-in-out infinite;
-  pointer-events: none;
-}
-.buffering-badge[hidden] { display: none; }
+/* Buffering: the same line, quieter (a stall, not work in progress). */
+.buffering-badge { font-weight: 500; color: var(--text2); }
+.buffering-badge::before { border-color: color-mix(in srgb, var(--text2) 30%, transparent); border-top-color: var(--text2); }
 
 /* ── Transport controls — frosted pill ─────────────────────────────────── */
 .player-controls {
@@ -2391,13 +2483,32 @@ a.crumb-link:hover { color: var(--accent); }
     0 0 0 4px rgba(240,114,42,0.30),
     0 0 30px rgba(240,114,42,0.55);
 }
+/* A track still starting (app.js _paintPlayKey: .is-starting, "Starting…"):
+   a ring turns round the key — after 0.3 s, so a quick start shows none. */
+.btn-play-pause.is-starting { position: relative; }
+.btn-play-pause.is-starting::after {
+  content: "";
+  position: absolute;
+  inset: -5px;
+  border-radius: 50%;
+  border: 2px solid transparent;
+  border-top-color: var(--accent);
+  border-right-color: color-mix(in srgb, var(--accent) 45%, transparent);
+  pointer-events: none;
+  opacity: 0;
+  animation: start-ring-in 0.2s ease 0.3s forwards, wait-spin 0.9s linear infinite;
+}
+@keyframes start-ring-in { to { opacity: 1; } }
+@media (prefers-reduced-motion: reduce) {
+  .btn-play-pause.is-starting::after { animation: start-ring-in 0.2s ease 0.3s forwards; }
+}
 
 .player-progress {
   display: flex;
   align-items: center;
   gap: 8px;
   width: 100%;
-  max-width: 480px;
+  max-width: 720px;      /* (was 480: an 8-minute tune got 1.3 s per pixel) */
 }
 .player-progress span {
   font-size: 11px;
@@ -2490,7 +2601,7 @@ input[type="range"]:hover::-moz-range-thumb {
   gap: 33px;
   margin-bottom: 16px;
   flex-shrink: 0;
-  /* Mirror .player-art-info's sizing (width:32%, max 420px) so the two flanks
+  /* Mirror .player-art-info's sizing (width:32%, max 560px) so the two flanks
      are SYMMETRIC and the flex:1 .player-center is truly centred in the bar.
      Previously this was content-width (260–320px) while the left flank was 32%,
      so the centre column — and the radio-mode transport pill in it — sat ~80px
@@ -2500,7 +2611,7 @@ input[type="range"]:hover::-moz-range-thumb {
      stay flex-end (right-aligned); the extra width is just empty space. */
   width: 32%;
   min-width: 260px;
-  max-width: 420px;
+  max-width: min(560px, max(420px, calc(50% - 376px)));   /* (mirrors .player-art-info) */
   position: relative;
   z-index: 1;
 }
@@ -2535,6 +2646,24 @@ input[type="range"]:hover::-moz-range-thumb {
 .ctrl-toggle.on:hover {
   text-shadow: 0 0 8px rgba(240,114,42,0.9), 0 0 22px rgba(240,114,42,0.55);
 }
+/* The queue key's count of tracks up next (app.js _paintQueueBadge; at most
+   "99+"): a small pill on its top-right corner — Retro: player-styles.css. */
+#btn-queue { position: relative; }
+#btn-queue[data-count]::after {
+  content: attr(data-count);
+  position: absolute; top: 1px; right: 0;
+  min-width: 16px; height: 14px; box-sizing: border-box; padding: 0 3px;
+  border-radius: 7px;
+  font: 700 9.5px/14px system-ui, -apple-system, "Segoe UI", sans-serif;
+  letter-spacing: 0; text-align: center; text-shadow: none;
+  color: #1a1208; background: var(--accent);
+  pointer-events: none;
+}
+/* (light: a dark rim — the pale glass behind the key can be grey, ≥ 3:1 for the rim) */
+:root[data-theme="light"] #btn-queue[data-count]::after { color: #fff; background: #b4490b; box-shadow: 0 0 0 1px #1a1d22; }
+@media (forced-colors: active) {
+  #btn-queue[data-count]::after { border: 1px solid CanvasText; }
+}
 
 /* EQ button */
 #btn-eq {
@@ -2558,6 +2687,7 @@ input[type="range"]:hover::-moz-range-thumb {
   align-items: center;
   gap: 5px;
   width: 100%;   /* match the full width of .player-right, same as controls row */
+  max-width: 420px;   /* (no wider than before the flanks grew: right-aligned) */
 }
 .volume-wrap span { font-size: 13px; color: var(--text2); flex-shrink: 0; }
 #volume-bar { flex: 1; min-width: 0; }
@@ -3469,18 +3599,20 @@ a.btn-secondary { display: inline-flex; align-items: center; text-decoration: no
   border: 1px solid var(--glass-border);
   border-radius: 16px;
   box-shadow: var(--glass-shadow);
-  /* Width: bumped from 580px → 720px so the share-edit form + the
-     new FTP Connection Pools panel can both render comfortably without
-     wrapping the slider rows.  ``max-width: 94vw`` still keeps the
-     panel from breaching the viewport on narrow displays. */
-  width: 720px;
-  max-width: 94vw;
-  height: 75vh;               /* fixed height — no resize when switching tabs */
-  max-height: 85vh;
+  /* A left rail of pages and the page beside it (index.html: the 13 pages
+     of .settings-shell); 1120 × 810 at 1440 × 900, 827 × 540 at the menubar
+     window's 880 × 600 minimum. */
+  width: min(1120px, 94vw);
+  height: min(820px, 90vh);   /* fixed height — no resize when switching pages */
+  height: min(820px, 90dvh);
   display: flex;
   flex-direction: column;
   animation: dialog-in 0.22s ease;
+  /* Only the body scrolls.  ``clip`` (not just ``hidden``) keeps the box itself
+     from ever being scrolled — by a focus() or an anchor — which took the
+     header and its close button out of view; ``hidden`` is the fallback. */
   overflow: hidden;
+  overflow: clip;
 }
 
 /* ── FTP Connection Pools section ───────────────────────────────────────
@@ -3561,8 +3693,35 @@ a.btn-secondary { display: inline-flex; align-items: center; text-decoration: no
   border-color: transparent;
 }
 #admin-panel.hidden { display: none; }
+/* A short window (below ~560 px): Settings takes the whole of it. */
+@media (max-height: 560px) {
+  #admin-panel {
+    width: 100vw;
+    height: 100vh;
+    height: 100dvh;
+    border-radius: 0;
+    border: none;
+  }
+}
 #admin-alias-dialog.hidden { display: none; }
 #confirm-dialog.hidden { display: none; }
+/* A confirm's message keeps its line breaks (paragraphs, bullet lines). */
+#confirm-dialog-message { white-space: pre-line; }
+/* A confirm opened from Settings sits ABOVE the panel, which stays in view
+   (inert, under a scrim) — not in its place.  ``translate`` composes with the
+   dialog-in animation's ``transform``. */
+#admin-overlay.confirm-over-panel #confirm-dialog {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  translate: -50% -50%;
+  z-index: 2;
+  width: 400px;
+  max-height: 90vh;
+  overflow-y: auto;
+  box-shadow: var(--glass-shadow), 0 0 0 100vmax rgba(0,0,0,0.45);
+}
+#confirm-dialog .dialog-actions [hidden] { display: none; }
 .btn-danger-action {
   flex: 1;
   background: #c0392b;
@@ -3766,6 +3925,8 @@ a.btn-secondary { display: inline-flex; align-items: center; text-decoration: no
 /* Add folder row */
 .admin-add-row {
   display: flex;
+  flex-wrap: wrap;            /* (a narrow window: the controls go to a second line, no sideways scroll) */
+  align-items: center;
   gap: 8px;
   margin-top: 8px;
 }
@@ -3781,6 +3942,7 @@ a.btn-secondary { display: inline-flex; align-items: center; text-decoration: no
   transition: border-color 0.15s;
 }
 .admin-add-row input:focus { border-color: var(--accent); }
+.admin-add-row > input { flex: 1 1 160px; min-width: 0; }
 .admin-add-row button {
   background: rgba(255,255,255,0.07);
   border: 1px solid var(--glass-border);
@@ -3793,6 +3955,44 @@ a.btn-secondary { display: inline-flex; align-items: center; text-decoration: no
   transition: background 0.12s;
 }
 .admin-add-row button:hover { background: rgba(255,255,255,0.13); color: var(--text0); }
+/* The folder list sits under the add controls (index.html Music Folders). */
+#admin-dir-list { margin-top: 12px; }
+/* "Your music is mounted at /music" + Add (admin.js _renderDirSuggestion). */
+.admin-dir-suggest {
+  display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+  margin: 4px 0 6px; padding: 8px 12px;
+  border: 1px solid var(--accent); border-radius: 8px;
+  font-size: 12px; color: var(--text1);
+}
+.admin-dir-suggest code { font-family: ui-monospace, "SF Mono", Menlo, monospace; color: var(--text0); }
+/* Browse… (admin.js _browseDir): the folder, Up / Use / Close, its sub-folders. */
+.admin-dir-browse {
+  margin-top: 8px; padding: 8px;
+  border: 1px solid var(--glass-border); border-radius: 8px;
+  background: rgba(255,255,255,0.03);
+}
+.admin-browse-head { display: flex; align-items: center; gap: 8px; }
+.admin-browse-path {
+  flex: 1 1 auto; min-width: 0;
+  font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 12px; color: var(--text0);
+  word-break: break-all;
+}
+.admin-browse-head button { font-size: 12px; padding: 5px 10px; white-space: nowrap; }
+.admin-browse-use {
+  background: var(--accent); color: #111; border: none; border-radius: 6px; cursor: pointer; font-weight: 600;
+}
+.admin-browse-use:disabled { opacity: 0.5; cursor: not-allowed; }
+.admin-browse-note { font-size: 12px; color: var(--text2); margin: 6px 2px 0; }
+.admin-browse-list {
+  display: flex; flex-direction: column; margin-top: 6px;
+  max-height: 240px; overflow-y: auto;
+}
+.admin-browse-item {
+  text-align: left; background: none; border: none; border-radius: 6px;
+  color: var(--text1); font-size: 12px; padding: 5px 8px; cursor: pointer;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.admin-browse-item:hover, .admin-browse-item:focus-visible { background: rgba(255,255,255,0.08); color: var(--text0); }
 
 /* Source toggle (Local / Network) */
 .admin-source-toggle {
@@ -3844,6 +4044,19 @@ a.btn-secondary { display: inline-flex; align-items: center; text-decoration: no
 }
 .net-form-row select { flex: 0 0 auto; width: 80px; cursor: pointer; }
 .net-form-row input:focus { border-color: var(--accent); outline: none; }
+/* A labelled field: its name above the box (a placeholder alone names nothing). */
+.net-form-row { align-items: flex-end; }
+.net-field {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  flex: 1;
+  min-width: 0;
+}
+.net-field-label { font-size: 11px; color: var(--text1); line-height: 1.2; }
+.net-field input, .net-field select { width: 100%; flex: 0 0 auto; }
+.net-field-protocol { flex: 0 0 auto; width: 112px; }
+.net-auth-row .net-anon-label { align-self: flex-end; margin-bottom: 8px; }
 .net-form-actions { margin-top: 2px; }
 /* Anonymous / Guest toggle */
 .net-anon-label {
@@ -4037,6 +4250,8 @@ a.btn-secondary { display: inline-flex; align-items: center; text-decoration: no
 }
 .btn-reindex-small:hover { background: rgba(240,114,42,0.22); }
 .btn-reindex-small:disabled { opacity: 0.5; cursor: default; }
+/* (light: the accent at 4.5:1 or better on its own tint) */
+:root[data-theme="light"] .btn-reindex-small { color: #9a420b; }
 
 .admin-msg {
   font-size: 12px;
@@ -4103,10 +4318,10 @@ a.btn-secondary { display: inline-flex; align-items: center; text-decoration: no
   50%      { opacity: 1; }
 }
 .renderer-item { min-width: 0; }
+/* (a long name wraps: "MSX / Master System KSS, MGSDRV (kssrender)" stays readable in a narrow window) */
 .renderer-name {
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  white-space: normal;
+  overflow-wrap: anywhere;
   min-width: 0;
   flex: 0 1 auto;
 }
@@ -4244,7 +4459,6 @@ a.btn-secondary { display: inline-flex; align-items: center; text-decoration: no
 .sf-known-meta {
   font-size: 10px;
   color: var(--text2);
-  opacity: 0.7;
 }
 .sf-known-btn {
   background: rgba(76,175,122,0.14);
@@ -4263,8 +4477,9 @@ a.btn-secondary { display: inline-flex; align-items: center; text-decoration: no
   background: rgba(76,175,122,0.08);
   border-color: rgba(76,175,122,0.15);
   color: #4caf7a;
-  opacity: 0.7;
 }
+:root[data-theme="light"] .sf-known-btn,
+:root[data-theme="light"] .sf-known-btn.sf-known-installed { color: #1d6b42; }
 
 /* ═══════════════════════════════════════════════════════════════════════════
    Track Info Panel
@@ -5126,6 +5341,17 @@ body.ti-open {
 }
 #queue-panel.hidden { display: none; }
 
+/* Docked (wide windows — app.js _syncPanelDock): the queue / playlists panel
+   stands beside the list instead of over it — the list narrows by the panel's
+   width (--dock-w), the header stays uncovered, no drop shadow. */
+@media screen {
+  body.panel-docked #content { margin-right: var(--dock-w, 0px); }
+  body.panel-docked :is(#queue-panel, #playlist-panel) { top: var(--header-h); box-shadow: none; }
+  /* (the header's ⋯ menu drops down beside the panel, not under it: the panel
+     stacks over the whole page) */
+  body.panel-docked #header > #hdr-more-menu { right: calc(var(--dock-w, 0px) + 8px); }
+}
+
 .queue-header {
   display: flex;
   align-items: center;
@@ -5382,20 +5608,31 @@ tr.dragging { opacity: 0.4; }
 }
 
 /* ── Selection bar ─────────────────────────────────────────────────────────── */
+/* An overlay floating over the foot of the list (``top`` / ``left`` / ``right``
+   set by library.js _placeSelectionBar: past the A–Z rail and the scrollbar),
+   not a block in the flow — showing it must not move the rows under the
+   pointer — and clear of the column header, which stays clickable for sorting.
+   The list keeps room for it below its last row (.sel-bar-room). */
 #selection-bar {
+  position: absolute;
+  top: 0; left: 0; right: 0;
+  z-index: 7;                     /* over the sticky header (2) and the A–Z rail (6) */
   align-items: center;
   gap: 10px;
-  padding: 8px 14px;
-  background: rgba(240,114,42,0.10);
-  border-bottom: 1px solid rgba(240,114,42,0.18);
-  flex-shrink: 0;
+  padding: 4px 14px;
+  box-sizing: border-box;
+  background: linear-gradient(rgba(240,114,42,0.10), rgba(240,114,42,0.10)), var(--bg1);
+  border: 1px solid rgba(240,114,42,0.28);
+  border-radius: 8px;
+  box-shadow: 0 4px 16px rgba(0,0,0,0.45);
   animation: sel-bar-in 0.15s ease;
 }
+#track-list-wrap.sel-bar-room { padding-bottom: 52px; }
 #selection-bar:not([hidden]) {
   display: flex;
 }
 @keyframes sel-bar-in {
-  from { opacity: 0; transform: translateY(-4px); }
+  from { opacity: 0; transform: translateY(4px); }
   to   { opacity: 1; transform: none; }
 }
 #sel-count {
@@ -6728,6 +6965,8 @@ tr.dragging { opacity: 0.4; }
   vertical-align: middle;
 }
 .welcome-actions { display: flex; gap: 10px; justify-content: flex-end; flex-wrap: wrap; }
+/* (a non-admin: no folder can be added from here) */
+.welcome-ask { margin: 0 0 12px; font-size: 13px; color: var(--text1); line-height: 1.45; text-align: center; }
 .welcome-foot {
   margin: 16px 0 0;
   padding-top: 14px;
@@ -6887,52 +7126,189 @@ tr.dragging { opacity: 0.4; }
   font-size: 12px;
 }
 
-/* ── Admin tabs ──────────────────────────────────────────────────────────── */
-.admin-tabs {
+/* ── Settings rail (left) and page picker (narrow dialogs) ─────────────────
+   <nav aria-label="Settings pages">: group labels (<h2>) over lists of page
+   buttons (.admin-tab[data-tab] — the pane's id), aria-current="page" on the
+   one shown, one Tab stop with Up / Down / Home / End (admin.js _railKey).
+   Below 760 px of dialog width the rail is a <select> page picker. */
+#admin-panel { container: settings / inline-size; }
+.settings-shell {
+  flex: 1 1 auto;
+  min-height: 0;
   display: flex;
-  gap: 0;
-  border-bottom: 1px solid var(--border);
-  padding: 0 16px;
-  flex-shrink: 0;
-  /* Tabs (Library / Renderers / Backup / System / Users / Log) overflow
-     the admin panel width on phones.  Allow horizontal scroll so every
-     tab stays reachable.  ``-webkit-overflow-scrolling: touch`` keeps
-     iOS momentum scroll active.  Hide the native scrollbar on macOS
-     desktop where the trackpad swipe already works. */
-  overflow-x: auto;
-  -webkit-overflow-scrolling: touch;
+}
+.settings-rail {
+  flex: 0 0 200px;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  border-right: 1px solid var(--border);
+  padding: 6px 8px 10px;
   scrollbar-width: thin;
 }
-.admin-tabs::-webkit-scrollbar { height: 3px; }
-.admin-tabs::-webkit-scrollbar-thumb { background: var(--scrollbar); }
-.admin-tab {
-  background: none;
-  border: none;
-  border-bottom: 2px solid transparent;
+.settings-rail-label {
+  margin: 10px 10px 3px;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 15px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
   color: var(--text2);
-  padding: 10px 16px 8px;
-  font-size: 12.5px;
-  font-weight: 500;
-  cursor: pointer;
-  transition: color 0.15s, border-color 0.15s;
-  white-space: nowrap;
 }
-.admin-tab:hover {
+.settings-rail-list { list-style: none; margin: 0; padding: 0; }
+/* Modern: a group's heading reads as a heading, not as one more page — dimmer,
+   smaller, lighter and letter-spaced over the 13 px entries, with more room
+   (and a hairline) above groups 2 and 3 than between two entries.  The colours
+   keep ≥ 4.5:1 on the rail (small text).  (Retro has its own: settings-styles.css.) */
+:root:not([data-ui-style="retro"]) .settings-rail-label {
+  margin: 8px 10px 4px;
+  font-size: 10.5px;
+  font-weight: 400;
+  line-height: 14px;
+  letter-spacing: 0.12em;
+  color: #868c98;
+}
+:root[data-theme="light"]:not([data-ui-style="retro"]) .settings-rail-label { color: #5f6673; }
+:root:not([data-ui-style="retro"]) .settings-rail-group + .settings-rail-group {
+  margin-top: 12px;
+  padding-top: 6px;
+  border-top: 1px solid var(--border-bright);
+}
+.settings-rail .admin-tab {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  height: 32px;
+  padding: 0 8px 0 9px;
+  border: none;
+  border-left: 3px solid transparent;
+  border-radius: 6px;
+  background: none;
   color: var(--text1);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  text-align: left;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background 0.12s, color 0.12s;
 }
-/* Desktop: every tab fits the panel (eight of them since Collections);
-   phones keep the horizontal scroll above. */
-@media (min-width: 769px) {
-  .admin-tab { padding-left: 8px; padding-right: 8px; }
+.settings-rail-text { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.settings-rail .admin-tab:hover { background: rgba(255,255,255,0.06); color: var(--text0); }
+.settings-rail .admin-tab.active {
+  background: rgba(240, 114, 42, 0.14);
+  border-left-color: var(--accent);
+  color: var(--text0);
+  font-weight: 600;
 }
-.admin-tab.active {
-  color: var(--accent);
-  border-bottom-color: var(--accent);
+:root[data-theme="light"] .settings-rail .admin-tab:hover { background: rgba(0,0,0,0.05); }
+:root[data-theme="light"] .settings-rail .admin-tab.active {
+  background: rgba(168, 72, 12, 0.10);
+  border-left-color: #a8480c;
 }
-.admin-tab {
-  flex: 1;                      /* equal-width tabs */
-  text-align: center;
+.settings-rail .admin-tab:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+/* Badges (admin.js _setRailBadge): a dot with its words for assistive tech. */
+.settings-rail-badges { display: inline-flex; gap: 4px; flex: none; }
+.settings-rail-badge {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--accent);
 }
+.settings-rail-badge[data-kind="restart"] { background: #e05a4a; }
+.settings-rail-badge[data-kind="scan"] { background: #3ba7e0; }
+.settings-rail-badge[data-kind="update"] { background: #e0a030; }
+.settings-rail-badge[data-kind="attention"] { background: #e0a030; }
+:root[data-theme="light"] .settings-rail-badge { background: #a8480c; }
+:root[data-theme="light"] .settings-rail-badge[data-kind="restart"] { background: #b42318; }
+:root[data-theme="light"] .settings-rail-badge[data-kind="scan"] { background: #0b6aa2; }
+:root[data-theme="light"] .settings-rail-badge[data-kind="update"] { background: #8a5a00; }
+:root[data-theme="light"] .settings-rail-badge[data-kind="attention"] { background: #8a5a00; }
+.settings-picker { display: none; }
+/* The page's own head: its name and who it applies to. */
+.settings-page-head {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin: 0 0 6px;
+}
+.settings-page-title { margin: 0; font-size: 17px; font-weight: 600; color: var(--text0); }
+.settings-scope {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text2);
+  border: 1px solid var(--border-bright, rgba(255,255,255,0.18));
+  border-radius: 999px;
+  padding: 1px 8px;
+}
+.admin-section-hint { font-size: 12px; color: var(--text2); margin: 0 0 10px; line-height: 1.4; }
+.services-public-address { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.services-public-address code { overflow-wrap: anywhere; }
+/* A shorter window (the menubar app's 880×600 minimum): 28 px rail rows. */
+@media (max-height: 720px) {
+  .settings-rail .admin-tab { height: 28px; font-size: 12.5px; }
+  .settings-rail-label { margin-top: 7px; margin-bottom: 2px; }
+  /* (Modern: the groups' extra room comes out of the headings' margins — the
+     rail still fits the 600 px window without scrolling) */
+  :root:not([data-ui-style="retro"]) .settings-rail-label { margin-top: 3px; margin-bottom: 2px; }
+  :root:not([data-ui-style="retro"]) .settings-rail-group + .settings-rail-group { margin-top: 3px; padding-top: 2px; }
+  .admin-panel-header { padding-top: 12px; padding-bottom: 10px; }
+}
+/* A narrow dialog: the rail becomes a page picker above the page. */
+@container settings (max-width: 759px) {
+  .settings-shell { flex-direction: column; }
+  .settings-rail {
+    flex: none;
+    overflow: visible;
+    border-right: none;
+    border-bottom: 1px solid var(--border);
+    padding: 8px 16px;
+  }
+  .settings-rail-group { display: none; }
+  .settings-picker { display: flex; align-items: center; gap: 10px; }
+  .settings-picker label { font-size: 12px; color: var(--text2); }
+  .settings-picker select {
+    flex: 1 1 auto; min-width: 0; max-width: 360px; min-height: 32px; font-size: 14px;
+    /* (the look of Settings' other selects: .admin-setting select) */
+    background: rgba(255,255,255,0.06); border: 1px solid var(--glass-border);
+    border-radius: 6px; padding: 4px 8px; color: var(--text0); cursor: pointer;
+  }
+  .settings-picker option, .settings-picker optgroup { background: var(--bg1, #161a22); color: var(--text0); }
+  .admin-panel-body { padding-left: 16px; padding-right: 16px; }
+  .admin-settings-grid { grid-template-columns: minmax(0, 1fr); }
+}
+
+/* "Unsaved changes · Save · Discard" under a grouped form's Save button. */
+.form-unsaved-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 8px;
+  padding: 6px 10px;
+  border: 1px solid rgba(240, 114, 42, 0.45);
+  border-radius: 8px;
+  background: rgba(240, 114, 42, 0.10);
+  font-size: 12px;
+  color: var(--text0);
+}
+.form-unsaved-bar[hidden] { display: none; }
+.form-unsaved-text { flex: 1 1 auto; font-weight: 600; }
+.form-unsaved-text::before {
+  content: "";
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  margin-right: 6px;
+  border-radius: 50%;
+  background: var(--accent);
+  vertical-align: 1px;
+}
+:root[data-theme="light"] .form-unsaved-bar { border-color: rgba(168, 72, 12, 0.55); }
+:root[data-theme="light"] .form-unsaved-text::before { background: #a8480c; }
+.form-unsaved-bar button { font-size: 12px; padding: 4px 12px; min-height: 26px; }
 .admin-tab-pane {
   display: none;
 }
@@ -6987,10 +7363,22 @@ th.col-rating { font-size: 14px; color: var(--accent); cursor: default; }
 .ctx-item:hover .ctx-item-sub, .ctx-item:focus .ctx-item-sub { color: inherit; }
 .ctx-sep { height: 1px; background: var(--border); margin: 4px 6px; }
 .ctx-rate { display: flex; gap: 3px; padding: 5px 12px; }
-.ctx-star { cursor: pointer; font-size: 16px; line-height: 1; color: var(--bg4); }
+/* (each star is a key: the button's own box, border and font reset; an unlit
+   star ≥ 3:1 on the menu — --bg4 was 1.3:1, a focus ring round nothing) */
+.ctx-menu { --ctx-star-off: #7d828c; }
+:root[data-theme="light"] .ctx-menu { --ctx-star-off: #6b7180; }
+.ctx-star {
+  cursor: pointer; font-size: 16px; line-height: 1; color: var(--ctx-star-off);
+  background: none; border: none; padding: 0; margin: 0; font-family: inherit; border-radius: 3px;
+}
 .ctx-star.on { color: var(--accent); }
+/* The keyboard's star: a ring on :focus (WebKit doesn't match :focus-visible
+   for a focus moved by the menu's arrow keys; a star never keeps the focus
+   from a click — the click closes the menu). */
+.ctx-star:focus { outline: 2px solid var(--state-focus); outline-offset: 2px; }
+:root[data-theme="light"] .ctx-star:focus { outline-color: #1a1d22; }
 .ctx-rate:hover .ctx-star { color: var(--accent-dim); }
-.ctx-star:hover ~ .ctx-star { color: var(--bg4); }
+.ctx-star:hover ~ .ctx-star { color: var(--ctx-star-off); }
 /* Opened by a finger (a long press on a row): finger-sized items and stars. */
 @media (pointer: coarse) {
   .ctx-menu { min-width: 220px; }
@@ -7262,8 +7650,8 @@ th.col-rating { font-size: 14px; color: var(--accent); cursor: default; }
   /* minmax(0, 1fr) lets columns actually shrink past their min-content,
      so a long label or an absolutely-positioned tooltip can't force the
      panel into horizontal scroll. */
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 12px 14px;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 14px;
 }
 .admin-setting {
   display: flex;
@@ -7285,7 +7673,7 @@ th.col-rating { font-size: 14px; color: var(--accent); cursor: default; }
 .admin-setting--sub { flex-wrap: wrap; }
 .admin-setting-sub { flex: 1 0 100%; font-size: 11px; color: var(--text2); line-height: 1.35; }
 .admin-setting-sub:empty { display: none; }
-/* Settings › System: a row's "Saved …" / "Not saved: …" line (admin.js _sysStatus). */
+/* Settings' instant rows: a row's "Saved …" / "Not saved: …" line (admin.js _sysStatus). */
 .admin-setting-saved.is-err { color: #e06060; }
 .admin-setting-sub button.link-btn {
   background: none; border: 0; padding: 0; color: var(--accent); font: inherit; cursor: pointer; text-decoration: underline;
@@ -7303,6 +7691,8 @@ th.col-rating { font-size: 14px; color: var(--accent); cursor: default; }
    reads as a single aligned unit (the bare OS <select> was the odd one out). */
 .admin-setting input[type="number"],
 .admin-setting input[type="text"],
+.admin-setting input[type="password"],
+.admin-setting input[type="url"],
 .admin-setting select {
   flex: 0 0 auto;
   width: 72px;
@@ -7321,7 +7711,9 @@ th.col-rating { font-size: 14px; color: var(--accent); cursor: default; }
 }
 /* Text fields hold lists / paths — wider than the number boxes, and allowed to
    shrink in a narrow grid cell instead of overflowing it. */
-.admin-setting input[type="text"] {
+.admin-setting input[type="text"],
+.admin-setting input[type="password"],
+.admin-setting input[type="url"] {
   flex: 0 1 220px;
   width: 220px;
   min-width: 0;
@@ -7400,62 +7792,138 @@ th.col-rating { font-size: 14px; color: var(--accent); cursor: default; }
   width: 150px;
   min-width: 150px;
 }
-.setting-info {
-  position: relative;
-  cursor: help;
-  font-size: 11px;
-  color: var(--text2);
-  opacity: 0.5;
-  margin-left: 2px;
-  line-height: 1;
-}
-.setting-info:hover,
-.setting-info:focus,
-.setting-info:focus-within { opacity: 0.9; }
-.setting-info::after {
-  content: attr(data-tip);
-  position: absolute;
-  bottom: calc(100% + 6px);
-  left: 50%;
-  transform: translateX(-50%);
-  /* Wrap long tooltips and cap width so the absolute box can't bloat the
-     parent's scrollWidth and force the admin panel into horizontal scroll. */
-  white-space: normal;
-  width: max-content;
-  max-width: 220px;
-  text-align: center;
-  line-height: 1.35;
-  font-size: 11px;
-  color: var(--text0);
-  background: var(--bg2);
-  border: 1px solid var(--glass-border);
-  border-radius: 6px;
-  padding: 5px 10px;
-  pointer-events: none;
-  opacity: 0;
-  transition: opacity 0.15s;
-  z-index: 20;
-  box-shadow: 0 6px 18px rgba(0,0,0,0.35);
-}
-/* Keyboard parity — Tab + Enter onto a setting-info icon now reveals its
-   tooltip; previously this only showed on :hover and was invisible to
-   keyboard users. */
-.setting-info:hover::after,
-.setting-info:focus::after,
-.setting-info:focus-within::after { opacity: 1; }
-/* Drawn below the ⓘ when the row is too close to the top of the panel's
-   scroll box for the tip to fit above (admin.js _placeSettingTip). */
-.setting-info.tip-below::after { bottom: auto; top: calc(100% + 6px); }
+/* Placeholders in Settings: the browsers' own grey measured 3.7:1 on the dark
+   fields (Firefox also dims it to 54 %). */
+#admin-panel ::placeholder { color: var(--text2); opacity: 0.8; }
 
-/* ── About section (System tab) ───────────────────────────────────────── */
+/* ── A Settings row (settings_rows.js): the label, the first sentence of its
+   help under it with "More" for the rest, the control on the right and a
+   status slot under the control ("Saved …"), which keeps its place so the
+   row does not move when it fills or empties. ─────────────────────────── */
+.admin-setting.set-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, max-content);
+  grid-template-areas: "label ctl" "desc status";
+  column-gap: 16px;
+  row-gap: 2px;
+  align-items: center;
+}
+/* (an instant row: its status line is reserved even with no help, and the
+   control column is at least 140 px so a "Saved …" line fits under the
+   control without widening the column — it adds no width of its own) */
+.settings-instant > .admin-setting.set-row {
+  grid-template-rows: auto minmax(15px, auto);
+  grid-template-columns: minmax(0, 1fr) minmax(140px, max-content);
+}
+.set-row > label { grid-area: label; align-self: end; }
+.set-row > .setting-desc { grid-area: desc; align-self: start; }
+.set-row > input, .set-row > select, .set-row > textarea { grid-area: ctl; justify-self: end; max-width: 100%; }
+.set-row > .admin-setting-sub, .set-row > .setting-hint { grid-column: 1 / -1; }
+.set-row > .admin-setting-saved {
+  grid-area: status;
+  justify-self: stretch;
+  align-self: start;
+  text-align: right;
+  contain: inline-size;     /* (sized by the column, never sizing it: the row keeps its place) */
+  min-width: 0;
+  flex: none;
+}
+.setting-desc {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--text2);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+/* "More" / "Less": a real button that reads as a link, inside the sentence
+   (an inline target: WCAG 2.5.8's size minimum does not apply). */
+#admin-panel .setting-more {
+  background: none;
+  border: 0;
+  border-radius: 0;
+  padding: 0;
+  margin: 0;
+  min-height: 0;
+  height: auto;
+  line-height: inherit;
+  vertical-align: baseline;
+  font: inherit;
+  font-weight: 600;
+  color: var(--accent);
+  cursor: pointer;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  white-space: nowrap;
+}
+#admin-panel .setting-more:hover { text-decoration-thickness: 2px; }
+#admin-panel .setting-more:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; border-radius: 3px; }
+:root[data-theme="light"] #admin-panel .setting-more { color: #a8480c; }
+/* A description under a row that is not a grid row (the Modland interval). */
+.ext-refresh-row + .setting-desc { margin: 4px 0 0; }
+/* Rows outside a grid stack with the grid's rhythm. */
+.admin-section > .admin-setting.set-row + .admin-setting,
+.admin-section > .admin-setting + .admin-setting.set-row,
+.ext-source-options > .admin-setting.set-row + .admin-setting { margin-top: 10px; }
+
+/* A cache size: its field and Apply together in the row's control column. */
+.set-row > .cache-size-ctl { grid-area: ctl; justify-self: end; display: flex; gap: 8px; align-items: center; }
+.cache-size-ctl input[type="number"] { width: 110px; }
+#cache-breakdown-fold { margin: 8px 0; }
+
+/* ── Renderers' status summary and Settings' folds (<details>) ─────────── */
+.renderer-summary-row { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 8px; }
+.renderer-summary { margin: 0; font-size: 13px; color: var(--text0); flex: 1 1 auto; }
+.renderer-summary.is-warn::before { content: "! "; font-weight: 700; color: #e0a030; }
+:root[data-theme="light"] .renderer-summary.is-warn::before { color: #8a5a00; }
+.renderer-problems { margin: 0 0 10px; padding-left: 18px; font-size: 12px; line-height: 1.45; color: var(--text1); }
+.renderer-problems li + li { margin-top: 4px; }
+.settings-fold > summary {
+  cursor: pointer;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text1);
+  padding: 4px 0;
+  list-style-position: inside;
+}
+.settings-fold > summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 4px; }
+.settings-fold[open] > summary { margin-bottom: 8px; }
+.settings-fold > summary h3 { display: inline; margin: 0; }
+details.admin-section.settings-fold > summary { padding: 0; }
+
+/* ── Metadata: groups of source cards ──────────────────────────────────── */
+.md-intro { margin-bottom: 4px; }
+.md-group-title {
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--text2);
+  margin: 14px 0 0;
+}
+.md-card-title { font-size: 13px; font-weight: 600; color: var(--text0); margin: 0 0 8px; }
+.admin-section.md-card {
+  border: 1px solid var(--border, rgba(255,255,255,0.08));
+  border-radius: 8px;
+  padding: 12px 14px;
+  margin-top: 0;
+}
+.admin-section.md-card + .admin-section.md-card { margin-top: 4px; padding-top: 12px; border-top: 1px solid var(--border, rgba(255,255,255,0.08)); }
+.md-card > [role="status"] { margin-bottom: 8px; }
+.md-about { margin-top: 8px; }
+.md-about > summary { font-weight: 500; color: var(--text2); }
+.md-about[open] > summary { margin-bottom: 4px; }
+.md-about > .admin-hint { margin: 0 0 6px; }
+
+/* ── About section (Settings › About) ───────────────────────────────────────── */
 .about-section { }
 .about-grid {
   display: flex;
-  flex-direction: column;
+  flex-direction: row;
   align-items: center;
-  text-align: center;
-  gap: 10px;
-  padding: 8px 4px;
+  text-align: left;
+  gap: 16px;
+  padding: 4px 0;
 }
 .about-logo {
   position: relative;
@@ -7512,6 +7980,10 @@ th.col-rating { font-size: 14px; color: var(--accent); cursor: default; }
   transition: opacity 0.15s;
 }
 .about-links a:hover { opacity: 0.78; text-decoration: underline; }
+/* Light theme: links in Settings take the accent's deep tone (5.4:1; the
+   accent itself is 2.7:1 on the panel). */
+:root[data-theme="light"] #admin-panel :is(.about-links a, .admin-inline-link, .service-link,
+  .admin-setting-sub button.link-btn, .link-btn, .about-update-notes) { color: #a8480c; }
 .about-links a + a { margin-left: 12px; }
 .about-license {
   margin-top: 6px;
@@ -7531,11 +8003,7 @@ th.col-rating { font-size: 14px; color: var(--accent); cursor: default; }
   font-weight: 600;
   vertical-align: 1px;
 }
-.about-update {
-  margin-top: 12px;
-  padding-top: 12px;
-  border-top: 1px solid var(--border, rgba(255,255,255,0.08));
-}
+.about-update { margin: 0; }
 .about-update-status { font-size: 13px; color: var(--text0); font-weight: 600; }
 .about-update-when { margin: 2px 0 8px; }
 .about-update-actions { align-items: center; flex-wrap: wrap; }
@@ -7596,6 +8064,16 @@ th.col-rating { font-size: 14px; color: var(--accent); cursor: default; }
   align-items: center;
   gap: 4px;
 }
+.admin-log-toolbar input[type="search"] {
+  background: var(--bg0);
+  color: var(--text1);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 3px 6px;
+  font-size: 12px;
+  width: 200px;
+}
+.log-count { font-size: 12px; color: var(--text2); margin-left: auto; }
 .admin-log-toolbar select {
   background: var(--bg0);
   color: var(--text1);
@@ -8024,8 +8502,9 @@ th.col-rating { font-size: 14px; color: var(--accent); cursor: default; }
 #restart-overlay.visible { display: flex; }
 
 #restart-overlay .restart-card {
-  min-width: 280px;
-  max-width: 420px;
+  /* (a fixed width: the card doesn't change size as its lines change) */
+  box-sizing: border-box;
+  width: min(400px, calc(100vw - 32px));
   padding: 28px 32px;
   border-radius: 16px;
   background: rgba(22, 26, 32, 0.92);
@@ -8035,6 +8514,9 @@ th.col-rating { font-size: 14px; color: var(--accent); cursor: default; }
   color: #eaeef3;
   font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
 }
+
+/* (the card takes the focus when the overlay opens: no ring on it) */
+#restart-overlay .restart-card:focus { outline: none; }
 
 #restart-overlay .restart-spinner {
   width: 44px;
@@ -8058,7 +8540,74 @@ th.col-rating { font-size: 14px; color: var(--accent); cursor: default; }
   color: rgba(234, 238, 243, 0.72);
   line-height: 1.45;
 }
+#restart-overlay .restart-subtitle:empty { display: none; }
 
+/* Progress (restart.js): the phase, the seconds so far (and the last start's
+   duration), a bar estimated from it — Modern in the accent colour, Retro in
+   the engaged amber, red only when the server didn't restart. */
+#restart-overlay .restart-phase {
+  font-size: 14px;
+  color: #eaeef3;
+  margin-bottom: 4px;
+}
+#restart-overlay .restart-phase:empty { display: none; }
+#restart-overlay .restart-clock {
+  font-size: 12px;
+  color: rgba(234, 238, 243, 0.72);
+  font-variant-numeric: tabular-nums;
+  margin-bottom: 10px;
+}
+#restart-overlay .restart-clock:empty { display: none; }
+#restart-overlay .restart-bar {
+  --restart-bar: var(--accent, #f0722a);
+  position: relative;
+  height: 6px;
+  margin: 0 0 14px;
+  border-radius: 3px;
+  background: rgba(255, 255, 255, 0.12);
+  overflow: hidden;
+}
+#restart-overlay .restart-bar-fill {
+  height: 100%;
+  width: 0;
+  border-radius: inherit;
+  background: var(--restart-bar);
+  transition: width 250ms linear;
+}
+#restart-overlay .restart-bar.is-indeterminate .restart-bar-fill {
+  width: 30%;
+  animation: restart-sweep 1.4s ease-in-out infinite;
+}
+#restart-overlay .restart-bar.is-failed { --restart-bar: #e05a4a; }
+:root[data-ui-style="retro"] #restart-overlay .restart-bar { --restart-bar: #ffb12b; }
+:root[data-ui-style="retro"] #restart-overlay .restart-bar.is-failed { --restart-bar: #e05a4a; }
+#restart-overlay.is-failed .restart-spinner { display: none; }
+#restart-overlay .restart-actions {
+  margin-top: 16px;
+}
+#restart-overlay .restart-actions[hidden] { display: none; }
+#restart-overlay .restart-action {
+  min-height: 32px;
+  padding: 6px 18px;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  background: rgba(255, 255, 255, 0.08);
+  color: #eaeef3;
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+#restart-overlay .restart-action:hover { background: rgba(255, 255, 255, 0.14); }
+#restart-overlay .restart-action:focus-visible { outline: 2px solid #6bc8f0; outline-offset: 2px; }
+@media (prefers-reduced-motion: reduce) {
+  #restart-overlay .restart-bar-fill { transition: none; }
+  #restart-overlay .restart-bar.is-indeterminate .restart-bar-fill { animation: none; width: 100%; opacity: 0.5; }
+}
+
+@keyframes restart-sweep {
+  from { transform: translateX(-100%); }
+  to   { transform: translateX(340%); }
+}
 @keyframes restart-spin  { to { transform: rotate(360deg); } }
 @keyframes restart-fade-in {
   from { opacity: 0; }
@@ -8179,9 +8728,11 @@ th.col-rating { font-size: 14px; color: var(--accent); cursor: default; }
   /* New overlays added by the multi-user / password flows: must also
      stay out of printed pages so a "Print" while logged-out doesn't
      dump a full-page login modal. */
-  .auth-overlay, #password-dialog, #restart-overlay, .user-chip {
+  .auth-overlay, #password-dialog, #restart-overlay, .user-chip,
+  #selection-bar {
     display: none !important;
   }
+  #track-list-wrap.sel-bar-room { padding-bottom: 0; }
   #content, #track-list-wrap { overflow: visible !important; }
   table, tr, td, th {
     color: black !important;
@@ -8260,7 +8811,8 @@ th.col-rating { font-size: 14px; color: var(--accent); cursor: default; }
   z-index: 20000;            /* above admin (999) and the modals (10000); the
                                 toasts (100000, utils.js) are above it */
   display: flex;
-  align-items: center;
+  align-items: flex-start;   /* (the card centres by its auto margins: a card taller
+                               than the window keeps its top reachable by scrolling) */
   justify-content: center;
   background: var(--bg0);
   /* Slight gradient + accent glow so the bare login card doesn't feel like
@@ -8290,6 +8842,7 @@ th.col-rating { font-size: 14px; color: var(--accent); cursor: default; }
     var(--bg0);
 }
 .auth-overlay.hidden { display: none; }
+.auth-card { margin-block: auto; }
 .auth-card {
   width: 100%;
   max-width: 380px;
@@ -8428,7 +8981,7 @@ th.col-rating { font-size: 14px; color: var(--accent); cursor: default; }
   background: rgba(255, 255, 255, 0.04);
   border: 1px solid var(--border);
   border-radius: var(--radius-md, 8px);
-  font-size: 11px;
+  font-size: 12px;
   color: var(--text2);
   line-height: 1.55;
 }
@@ -8439,6 +8992,22 @@ th.col-rating { font-size: 14px; color: var(--accent); cursor: default; }
   background: var(--bg3);
   padding: 1px 5px;
   border-radius: 4px;
+}
+/* A command of the setup hint (auth.js _setupHint) with its Copy key. */
+.auth-cmd { display: flex; align-items: flex-start; gap: 6px; margin: 6px 0 8px; }
+.auth-cmd code { flex: 1 1 auto; min-width: 0; word-break: break-all; padding: 4px 6px; }
+.auth-copy {
+  flex: 0 0 auto;
+  background: transparent; color: var(--accent);
+  border: 1px solid var(--accent); border-radius: 6px;
+  font-size: 11px; padding: 3px 8px; cursor: pointer;
+}
+.auth-copy:hover { background: var(--accent); color: #111; }
+.auth-bootstrap-datadir { margin: 4px 0; color: var(--text2); }
+.auth-setup-intro { font-size: 13px; color: var(--text1, var(--text0)); line-height: 1.5; margin: 0; }
+.auth-field-code input {
+  font-family: ui-monospace, "SF Mono", Menlo, monospace;
+  letter-spacing: 0.08em; text-transform: uppercase;
 }
 body.auth-blocked { overflow: hidden; }
 /* While the login overlay is up, soften (but don't filter:blur — that
@@ -8548,9 +9117,21 @@ body.auth-blocked > #app {
   user-select: none;
 }
 .users-row-actions { display: flex; gap: 6px; }
-.users-row-actions .btn-danger[aria-disabled="true"] { opacity: 0.45; cursor: default; }
-.users-row-actions .btn-danger[aria-disabled="true"]:hover { background: rgba(220,60,60,0.14); }
-.users-row-actions .btn-lib[aria-disabled] { opacity: 0.45; cursor: default; }
+/* Not available for this row (your own account, the last admin): drawn
+   without colour or fill, a dashed outline — the label stays readable (4.5:1). */
+.users-row-actions .btn-danger[aria-disabled="true"],
+.users-row-actions .btn-lib[aria-disabled] {
+  cursor: default;
+  color: var(--text2);
+  background: transparent;
+  border-style: dashed;
+  border-color: var(--border, rgba(255,255,255,0.18));
+}
+:root:not([data-theme="light"]) .users-row-actions .btn-danger[aria-disabled="true"] { color: var(--text2); }
+:root[data-theme="light"] .users-row-actions .btn-danger[aria-disabled="true"],
+:root[data-theme="light"] .users-row-actions .btn-lib[aria-disabled] { color: var(--text2); }
+.users-row-actions .btn-danger[aria-disabled="true"]:hover,
+.users-row-actions .btn-lib[aria-disabled]:hover { background: transparent; }
 .users-tag-lib { background: rgba(107,200,240,0.16); color: #6bc8f0; }
 :root[data-theme="light"] .users-tag-lib { background: rgba(54,131,184,0.16); color: #1e5274; }
 /* an admin's kept list, not applied while it is an admin: grey italic text
@@ -8632,6 +9213,11 @@ body.auth-blocked > #app {
   outline: none;
   transition: border-color 0.15s;
 }
+.users-new-form[hidden] { display: none; }
+.users-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 10px; }
+.users-head h3 { margin: 0; }
+.users-new-form { margin-bottom: 14px; }
+.settings-fold-note { font-size: 12px; font-weight: 400; color: var(--text2); margin-left: 6px; }
 .users-new-form input::placeholder { color: var(--text2); opacity: 0.7; }
 .users-new-form input:focus { border-color: var(--accent); }
 .users-new-form select { width: 100%; min-width: 0; border-radius: 8px; padding: 6px 8px; }
@@ -8655,10 +9241,10 @@ body.auth-blocked > #app {
 .users-add-btn:disabled { opacity: 0.5; cursor: default; }
 :root[data-theme="light"] .users-add-btn { color: #8c3d0e; }
 #users-new-msg, #users-list-msg, #users-reg-msg { margin-top: 10px; }
-.users-settings { grid-template-columns: minmax(0, 1fr); max-width: 420px; }
+.users-settings { grid-template-columns: minmax(0, 1fr); }
 /* Settings › Users › Sign-in (sso_settings.js) */
 .sso-settings .sso-sub { margin: 16px 0 8px; font-size: 13px; color: var(--text0); font-weight: 600; }
-.sso-settings .sso-grid { grid-template-columns: minmax(0, 1fr); max-width: 560px; }
+.sso-settings .sso-grid { grid-template-columns: minmax(0, 1fr); max-width: 760px; }
 .sso-settings .admin-setting input[type="text"],
 .sso-settings .admin-setting input[type="password"] {
   flex: 0 1 280px; width: 280px; min-width: 0; box-sizing: border-box;
@@ -9528,19 +10114,6 @@ body.auth-blocked > #app {
   .time-display { font-size: 11px; }
 }
 
-/* Narrow-viewport converting badge: reposition into the player-bar info
-   column instead of the content-area top-right (which collides with the
-   stacked-row tracklist on phones). */
-@media (max-width: 600px) {
-  .converting-badge {
-    top: auto;
-    right: 12px;
-    bottom: calc(var(--player-h, 152px) + 8px);
-    font-size: 22px;
-    padding: 6px 14px;
-  }
-}
-
 /* iOS: input font-size must be ≥16px to suppress the auto-zoom-on-focus
    behaviour Safari triggers when an input is below that threshold.  Scope
    to touch/narrow viewports so the desktop UI keeps its tighter form
@@ -9629,6 +10202,12 @@ body.auth-blocked > #app {
 }
 .service-status.is-on  { background: rgba(56, 178, 107, 0.18); color: #4ddc8a; }
 .service-status.is-off { background: rgba(220, 80, 70, 0.18);  color: #ff9b8a; }
+/* Light theme: deep text on the pale tints (the dark theme's light green /
+   salmon measured 1.3:1 and 1.4:1 there). */
+:root[data-theme="light"] .service-status.is-on  { color: #0f6b36; }
+:root[data-theme="light"] .service-status.is-off { color: #9e2a20; }
+:root[data-theme="light"] .service-pending { color: #6b4e00; }
+:root[data-theme="light"] .services-restart-banner.is-active { color: #6b4e00; }
 .service-link { display: inline-block; margin: 4px 0 0 10px; font-size: 12px; color: var(--accent); }
 
 /* Toggle switch (CSS-only) ────────────────────────────────────────────── */
@@ -9737,6 +10316,7 @@ body.auth-blocked > #app {
   gap: 10px;
   transition: background 0.2s, border-color 0.2s, color 0.2s;
 }
+.services-restart-banner[hidden] { display: none; }
 .services-restart-banner.is-active {
   background: rgba(220, 180, 60, 0.16);
   border-color: rgba(220, 180, 60, 0.4);

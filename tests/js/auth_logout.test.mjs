@@ -39,6 +39,7 @@ function makeLogout(answers, { clockStep = 0 } = {}) {
     STATE: { user: { id: 'u' } },
     location: { reload: () => reloads.push(1) },
     _syncUserChip: () => chipSyncs.push(env.STATE.user),   // the header chip follows the sign-out
+    _crossSignal: () => {},                                 // (the other tabs are told: settings_set6)
   };
   const body = `${fn('logout')}; return logout;`;
   const logout = new Function(...Object.keys(env), body)(...Object.values(env));

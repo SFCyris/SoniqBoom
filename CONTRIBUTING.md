@@ -15,13 +15,13 @@ ideas are all warmly welcome and all read.
 ## Ways to take part
 
 - **Report a bug.** Open an [Issue](https://github.com/SFCyris/SoniqBoom/issues)
-  with the SoniqBoom version (gear → **System** → **About** for admins, or
+  with the SoniqBoom version (gear → **About** for admins, or
   **Settings** on the phone layout), how you run it (Docker / bare-metal, OS,
   CPU arch), and the exact steps. The matching lines from the log help too
   (admins: gear → **Log**; the file is `log/soniqboom.log` in SoniqBoom's data
   folder, `/data/log/soniqboom.log` in Docker). For a format that won't play,
   include the file's extension, the renderer and version that
-  gear → **Renderers → Renderer Status** shows for it (admins), and, if you
+  gear → **Renderers → Show all engines** shows for it (admins), and, if you
   can, a short sample.
 - **Request a format or feature.** Start a thread in
   [Discussions → Ideas](https://github.com/SFCyris/SoniqBoom/discussions/categories/ideas).

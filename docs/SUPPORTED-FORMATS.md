@@ -47,7 +47,7 @@ from Homebrew or the Linux distribution.
 | `sc68render` (sc68's libraries) | sc68render 1.0, sc68 2.2.1 | The voices and notes of an `.sc68` file's Logic Pro export | Not in a `SLIM=1` build (built with sc68) |
 | AdPlug (`adplay`) | Debian package | AdLib / OPL FM formats | Included |
 
-gear → **Renderers → Renderer Status** shows which of these an install has and
+gear → **Renderers → Status** shows which of these an install has, and **Show all engines**
 the version each reports.
 
 A file that holds several tunes lists each as a tune of its own — SID, SNDH,

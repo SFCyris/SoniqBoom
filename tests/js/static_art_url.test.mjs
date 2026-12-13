@@ -23,3 +23,10 @@ test('everything else is left alone', () => {
     assert.equal(staticArtUrl(u), u);
   }
 });
+
+test('a stored URL without a size takes the size asked for (artTier)', () => {
+  assert.equal(staticArtUrl('/api/art/abc', 'xs'), '/api/art/abc/xs.jpg');
+  assert.equal(staticArtUrl('/api/art/abc?fallback=none', 'xs'), '/api/art/abc/xs.jpg?fallback=none');
+  assert.equal(staticArtUrl('/api/art/abc?size=lg', 'xs'), '/api/art/abc/lg.jpg');   // (its own size wins)
+  assert.equal(staticArtUrl('/api/art/abc/sm.jpg', 'xs'), '/api/art/abc/sm.jpg');
+});

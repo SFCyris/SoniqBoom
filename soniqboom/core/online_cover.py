@@ -855,10 +855,11 @@ async def state(track) -> State:
 
 async def image(st: State, size: str = "full") -> bytes | None:
     """The stored cover of ``st`` as JPEG bytes — ``sm`` / ``lg`` thumbnail or
-    the full one; None when there is none."""
+    the full one (``xs``, the list-row tier, is the ``sm`` one: none is
+    stored); None when there is none."""
     if not st.hit or not st.key:
         return None
-    name = size if size in ("sm", "lg") else "full"
+    name = "sm" if size == "xs" else size if size in ("sm", "lg") else "full"
     data = await asyncio.to_thread(_read_image, st.key, name)
     if data is None:
         # The record outlived its pictures (a partial clean-up): start over.

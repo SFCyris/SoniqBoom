@@ -456,6 +456,10 @@ input, select, textarea { touch-action: manipulation; }
   cursor: pointer;
 }
 .m-miniplayer.hidden { display: none; }
+/* Cast off on this server run (ui-config ``cast``, cast_entry.js): no cast
+   keys, and the mini player without their column. */
+:root[data-sb-cast-off] :is(#btn-cast, #m-np-cast) { display: none !important; }
+:root[data-sb-cast-off] .m-miniplayer { grid-template-columns: 48px minmax(0, 1fr) 48px 44px; }
 /* Now Playing on a phone (the shorter side under 428 px): the deck has the
    transport and its own cast key (#m-np-cast), so the mini player steps aside
    and its height goes to the deck (--mini-h 0: the deck's sizing, the toasts'
@@ -551,6 +555,19 @@ input, select, textarea { touch-action: manipulation; }
 .m-mp-play { width: 48px; padding-top: 6px; color: var(--hx-glyph); font-size: 20px; }
 .m-mp-play::before { top: 5px; left: 50%; margin-left: -3px; }
 .m-miniplayer[data-state="playing"] .m-mp-play::before { background: var(--hx-lamp-on); box-shadow: var(--hx-lamp-glow); }
+/* a track still starting (a render or a conversion — app.js paintMiniPlay):
+   the lamp blinks amber; steady and dimmer without motion */
+.m-miniplayer[data-state="starting"] .m-mp-play::before,
+.m-np[data-starting="on"] .m-np-btn.primary::before {
+  background: var(--hx-amber);
+  box-shadow: 0 0 6px var(--hx-amber);
+  animation: m-starting 0.9s steps(2, jump-none) infinite;
+}
+@keyframes m-starting { from { opacity: 1; } to { opacity: 0.25; } }
+@media (prefers-reduced-motion: reduce) {
+  .m-miniplayer[data-state="starting"] .m-mp-play::before,
+  .m-np[data-starting="on"] .m-np-btn.primary::before { animation: none; opacity: 0.6; }
+}
 /* the cast key's lamp: lit while casting (cast_picker.js .is-casting) */
 .m-mp-cast { padding-top: 6px; }
 .m-mp-cast::before { top: 5px; left: 50%; margin-left: -3px; }
@@ -1184,6 +1201,12 @@ input, select, textarea { touch-action: manipulation; }
   text-shadow: 0 0 5px rgba(111,247,233,0.55);
 }
 .m-np[data-repeat="one"] .m-np-ann-flag[data-ann="repeat"]::after { content: " 1"; }
+/* The sleep timer is set (nowplaying.js, js/player/sleep_timer.js): SLEEP lit
+   amber — engaged, as the deck's amber lamps. */
+.m-np[data-sleep="on"] .m-np-ann-flag[data-ann="sleep"] {
+  color: var(--np-amber);
+  text-shadow: 0 0 5px rgba(255,177,43,0.55);
+}
 .m-np-title {
   display: -webkit-box;
   -webkit-box-orient: vertical;
@@ -1376,6 +1399,9 @@ input, select, textarea { touch-action: manipulation; }
 }
 #m-np-shuffle::after { content: "SHUFFLE"; content: "SHUFFLE" / ""; }
 #m-np-repeat::after  { content: "REPEAT";  content: "REPEAT" / ""; }
+/* ⋯: the playing track's sheet (nowplaying.js) */
+#m-np-more { font-size: 19px; }
+#m-np-more::after { content: "MORE"; content: "MORE" / ""; }
 /* Cast: only where the mini player (and its cast key) steps aside — above */
 #m-np-cast { display: none; }
 #m-np-cast::after { content: "CAST"; content: "CAST" / ""; }
@@ -1579,6 +1605,15 @@ input, select, textarea { touch-action: manipulation; }
   cursor: pointer;
 }
 .m-sheet-actions li.danger { color: var(--danger); }
+/* A note under the title (showSheet's ``text``). */
+.m-sheet-text {
+  flex: none;
+  margin: 12px 4px 0;
+  color: var(--hx-ink);
+  font: 400 15px/1.45 var(--hx-face);
+  overflow-wrap: anywhere;
+}
+.m-sheet-text[hidden] { display: none; }
 
 .m-sheet-cancel {
   flex: none;
@@ -1747,6 +1782,42 @@ body:has(.m-sheet:not(.hidden), #cast-overlay:not(.hidden)) .sb-toast-host { vis
   transition: width 0.3s ease;
 }
 .m-badge .progress-eta { font-size: 12px; opacity: 0.85; white-space: nowrap; }
+
+/* A start that can't reach the server (js/mobile/offline_shell.js): the page
+   stays, under a display that says so with a red lamp (alert) and a Retry key.
+   The glass stays dark in both schemes. */
+.m-offline {
+  position: fixed;
+  top: calc(var(--topbar-h) + var(--safe-top) + 12px);
+  left: calc(12px + var(--safe-left));
+  right: calc(12px + var(--safe-right));
+  max-width: 520px;
+  margin: 0 auto;
+  z-index: 195;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 8px 8px 14px;
+  border: 1px solid #000;
+  border-radius: 6px;
+  background: var(--hx-vfd-glass);
+  box-shadow: var(--hx-vfd-shadow), 0 4px 16px rgba(0, 0, 0, 0.45);
+  color: var(--hx-vfd);
+  text-shadow: var(--hx-vfd-glow);
+  font: 600 15px/1.25 var(--hx-face);
+  letter-spacing: 0.03em;
+}
+.m-offline[hidden] { display: none; }
+.m-offline::before {
+  content: "";
+  flex: none;
+  width: 7px; height: 7px;
+  border-radius: 50%;
+  background: var(--hx-led-bad);
+  box-shadow: 0 0 6px var(--hx-led-bad);
+}
+.m-offline-text { flex: 1 1 auto; min-width: 0; }
+.m-offline-retry { flex: none; text-shadow: none; }
 
 /* ── Settings: engraved sections, recessed panels, lamps and switches ──── */
 
@@ -2026,6 +2097,59 @@ label.m-settings-row .label small {
   font: 700 12px/1.2 var(--hx-face);
   letter-spacing: 0.06em;
   color: var(--hx-print-2);
+  font-variant-numeric: tabular-nums;
+}
+/* A group list's filter (views/library.js): sticks under the chips (its top
+   set there — the chips' height) */
+.m-gfilter {
+  position: sticky; z-index: 2;
+  padding-top: 8px;
+  box-shadow: 0 2px 4px rgba(0,0,0,0.25);
+}
+/* The A–Z strip: at the right edge of a long group list by name, over the
+   list's part of the view (its top and bottom set by library.js placeAz) */
+.m-az {
+  position: fixed; z-index: 3;
+  right: var(--safe-right);
+  width: 30px;
+  display: flex; flex-direction: column;
+  padding: 4px 0;
+  touch-action: none;
+  user-select: none; -webkit-user-select: none;
+  -webkit-touch-callout: none;
+}
+.m-az-letter {
+  flex: 1 1 0; min-height: 0;
+  display: flex; align-items: center; justify-content: center;
+  padding: 0; border: 0; background: none;
+  font: 700 11px/1 var(--hx-face);
+  color: var(--hx-print-2);
+  pointer-events: none;           /* (the strip reads the finger's height) */
+}
+.m-az-letter.m-az-off { opacity: 0.35; }
+.m-az-bubble {
+  position: absolute; top: 50%; right: 44px;
+  width: 64px; height: 64px; margin-top: -32px;
+  display: flex; align-items: center; justify-content: center;
+  border-radius: 8px;
+  border: 1px solid #000;
+  background: var(--hx-vfd-glass);
+  box-shadow: var(--hx-vfd-shadow);
+  color: var(--hx-vfd);
+  text-shadow: var(--hx-vfd-glow);
+  font: 700 34px/1 var(--hx-face);
+  opacity: 0; pointer-events: none;
+  transition: opacity 120ms ease;
+}
+.m-az-bubble.on { opacity: 1; transition: none; }
+@media (prefers-reduced-motion: reduce) { .m-az-bubble { transition: none; } }
+/* (the rows keep clear of the strip) */
+.m-view.m-az-on #lib-list .m-row { padding-right: 34px; }
+/* An album's tracks: each row's number in its bezel instead of the cover */
+#lib-list[data-num="on"] .m-row[data-track-id] .m-row-art img { display: none; }
+#lib-list[data-num="on"] .m-row[data-track-id] .m-row-art > span {
+  font: 700 15px/1 var(--hx-face);
+  letter-spacing: 0.02em;
   font-variant-numeric: tabular-nums;
 }
 .m-fhead {
@@ -2417,7 +2541,8 @@ body.auth-blocked { overflow: hidden; }
   inset: 0;
   z-index: 20000;                 /* above topbar, tabbar, mini-player, sheet */
   display: flex;
-  align-items: center;
+  align-items: flex-start;   /* (the card centres by its auto margins: a card taller
+                               than the window keeps its top reachable by scrolling) */
   justify-content: center;
   background: var(--bg);
   padding:
@@ -2431,6 +2556,7 @@ body.auth-blocked { overflow: hidden; }
    weaker than our ``.auth-field{display:flex}`` class rule, so without this a
    hidden field (e.g. Display name in login mode) would still show. */
 .auth-overlay [hidden] { display: none !important; }
+.auth-card { margin-block: auto; }
 .auth-card {
   width: 100%;
   max-width: 400px;
@@ -2554,6 +2680,17 @@ body.auth-blocked { overflow: hidden; }
   background: #061517; padding: 2px 6px; border-radius: 4px;
   word-break: break-all;
 }
+.auth-cmd { display: flex; align-items: flex-start; gap: 8px; margin: 6px 0 10px; }
+.auth-cmd code { flex: 1 1 auto; min-width: 0; }
+.auth-copy {
+  flex: 0 0 auto; min-height: 32px;
+  background: transparent; color: var(--hx-link);
+  border: 1px solid var(--hx-link); border-radius: 6px;
+  font-size: 13px; padding: 4px 10px;
+}
+.auth-bootstrap-datadir { margin: 4px 0; }
+.auth-setup-intro { font-size: 14px; color: var(--hx-print-2); line-height: 1.5; margin: 0; }
+.auth-field-code input { font-family: ui-monospace, "SF Mono", Menlo, monospace; text-transform: uppercase; }
 
 /* ── Landscape phone: the tab keys stand in a rail on the left (the lists get
    the height back), a lower top bar; the keys stay ≥ 44 px ─────────────── */

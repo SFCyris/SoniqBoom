@@ -40,6 +40,7 @@ import { createVirtualList } from '../../vlist.js';
 import { offlineKind, offlineBadge } from '../../offline.js';
 import { healthBadge } from '../../health.js';
 import { buildCorrectedNote, buildNoMatchHelp, correctedText } from '../../search_help.js';
+import { autoRetry, retryFocus } from '../nav.js';
 
 const DEBOUNCE_MS = 250;
 const PAGE = 200;              // rows a page brings
@@ -126,6 +127,38 @@ function createSearchPager(q, fetchPage, onChange) {
 }
 // [m-search-pager:end]
 
+// [m-name-rows:begin] — tests/js/search_names_panel.test.mjs runs this region as is
+// The rows of a /api/search/names answer the phone shows: ``want`` (artist,
+// album) in that order, at most ``max`` of each.  An album row is one album
+// (the server's rows: "Greatest Hits" by Queen and by ABBA are two), with
+// ``of``, the track it opens by — the Library opens that album alone, as the
+// desktop's Album link does ("Various artists" for a compilation, else its
+// album artist or artist).
+function nameRows(j, want, max) {
+  const out = [];
+  const tracks = (n) => `${n.toLocaleString()} ${n === 1 ? 'track' : 'tracks'}`;
+  if (want.includes('artist')) {
+    for (const a of ((j && j.artists) || []).slice(0, max)) {
+      // (a scene musician's row: every spelling of his name — his tracks, as
+      // the Library's Artists row opens them)
+      out.push({ kind: 'artist', value: a.artist, count: Number(a.count) || 0,
+                 sub: `Artist · ${tracks(Number(a.count) || 0)}`,
+                 ...(a.composer ? { composer: a.composer } : {}) });
+    }
+  }
+  if (want.includes('album')) {
+    for (const a of ((j && j.albums) || []).filter((x) => x && String(x.album || '').trim()).slice(0, max)) {
+      const who = a.compilation ? 'Various artists' : (a.album_artist || a.artist || '');
+      const n = Number(a.count) || 0;
+      out.push({ kind: 'album', value: a.album, count: n,
+                 sub: `Album${who ? ` · ${who}` : ''} · ${tracks(n)}`,
+                 ...(a.of && typeof a.of === 'object' ? { of: a.of } : {}) });
+    }
+  }
+  return out;
+}
+// [m-name-rows:end]
+
 function _nowPlayingId() {
   return ('nowPlayingId' in Player) ? Player.nowPlayingId : Player.currentTrackId;
 }
@@ -175,6 +208,7 @@ export function mountSearch(root, ctx) {
     </div>
     <div class="m-search-count hidden" id="m-search-count" aria-live="polite"></div>
     <div id="m-search-fix" hidden></div>
+    <div class="m-search-names" id="m-search-names" role="group" aria-label="Artists and albums" hidden></div>
     <ul class="m-list" id="m-search-list"></ul>
     <div class="m-search-intro" id="m-search-intro">
       <div class="m-search-intro-title" id="m-search-intro-title"></div>
@@ -207,6 +241,7 @@ export function mountSearch(root, ctx) {
   const introEl = root.querySelector('#m-search-intro');
   const empty   = root.querySelector('#m-search-empty');
   const fixEl   = root.querySelector('#m-search-fix');
+  const namesEl = root.querySelector('#m-search-names');
   const loadEl  = root.querySelector('#m-search-loading');
   const bar     = root.querySelector('.m-search-bar');
   const sheet   = root.querySelector('#m-fsheet');
@@ -764,8 +799,66 @@ export function mountSearch(root, ctx) {
     paintIdle();
   }
 
+  // The search that failed (its error on screen): tried again by itself once
+  // the connection comes back or the page or this view shows again.
+  let _failed = null;
+  let _retryFocusSeq = -1;             // (the search a focused Try again started)
+  autoRetry(root, () => !!_failed && empty.dataset.kind === 'error' && !empty.classList.contains('hidden'),
+            () => { const f = _failed; _failed = null; return runQuery({ exact: !!(f && f.exact) }); });
+
+  // ── Artists and albums the words name ─────────────────────────────────
+  // Over the results (ALL, ARTIST, ALBUM; no filters applied): the artists and
+  // albums whose names the words start (GET /api/search/names; an album row
+  // is one album, opened by its ``of`` track — that album alone).  A tap
+  // opens it in the Library (views/library.js 'sb:m-open-group'), whose Back
+  // comes here: the same results (the view kept as it was), where they were
+  // scrolled.
+  const NAME_ROWS = 2;
+  async function loadNames(text, mySeq) {
+    const want = { all: ['artist', 'album'], artist: ['artist'], album: ['album'] }[scope];
+    if (!want || Object.keys(filters).length || text.length < 2) return;
+    let j = null;
+    try {
+      const r = await fetch(`/api/search/names?q=${encodeURIComponent(text)}&limit=${NAME_ROWS * 2}`);
+      j = r.ok ? await r.json() : null;
+    } catch (_) { j = null; }
+    if (mySeq !== _seq || !j) return;
+    const rows = nameRows(j, want, NAME_ROWS);
+    if (!rows.length) return;
+    namesEl.replaceChildren(...rows.map((n) => {
+      const row = document.createElement('div');
+      row.className = 'm-row m-name-row';
+      row.setAttribute('role', 'button');
+      row.tabIndex = 0;
+      row.innerHTML = `
+        <div class="m-row-content">
+          <div class="m-row-art"><span>${n.kind === 'artist' ? '🎤' : '💿'}</span></div>
+          <div class="m-row-meta"><div class="m-row-title"></div><div class="m-row-artist"></div></div>
+          <span class="m-row-chev" aria-hidden="true">›</span>
+        </div>`;
+      row.querySelector('.m-row-title').textContent = n.value;
+      row.querySelector('.m-row-meta .m-row-artist').textContent = n.sub;
+      const open = () => {
+        ctx.navigate('library', () => {
+          document.dispatchEvent(new CustomEvent('sb:m-open-group', {
+            detail: { kind: n.kind, value: n.value, back: () => ctx.navigate('search'),
+                      ...(n.composer ? { composer: n.composer } : {}),
+                      ...(n.of ? { of: n.of } : {}), ...(n.count ? { count: n.count } : {}) },
+          }));
+        });
+      };
+      row.addEventListener('click', open);
+      row.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); open(); }
+      });
+      return row;
+    }));
+    namesEl.hidden = false;
+    if (pager && pager.st.total) { measureChrome(); vl.render(true); }
+  }
   // ``exact``: "Only exact matches" — no near matches for this search.
   async function runQuery({ exact = false } = {}) {
+    _failed = null;
     const text = input.value.trim();
     const q = buildQuery({ text, scope, filters });
     if (pager) pager.close();
@@ -778,11 +871,14 @@ export function mountSearch(root, ctx) {
     delete empty.dataset.kind;
     countEl.classList.add('hidden');
     fixEl.hidden = true;
+    namesEl.hidden = true;
+    namesEl.replaceChildren();
     paintIdle();
     if (!q) { ++_seq; loadEl.classList.add('hidden'); return; }
 
     loadEl.classList.remove('hidden');
     const mySeq = ++_seq;
+    loadNames(text, mySeq);
     const rank = rankBy({ text, scope });
     const p = createSearchPager(q, (qq, rs, off, lim) => _fetchPage(qq, rs, off, lim, rank, exact), (reason) => {
       if (mySeq === _seq && p === pager) paint(reason);
@@ -796,9 +892,26 @@ export function mountSearch(root, ctx) {
     } catch (err) {
       if (mySeq !== _seq) return;          // superseded by a later query
       console.error('Search failed', err);
-      empty.textContent = 'Search failed.';
+      // Try again (by itself too, once, when the connection comes back or the
+      // page or this view is shown again — autoRetry below).
+      const msg = document.createElement('div');
+      msg.textContent = 'Search failed. Check the connection, then try again.';
+      const again = document.createElement('button');
+      again.type = 'button';
+      again.className = 'm-retry';
+      again.textContent = 'Try again';
+      // (the focus it held goes to the scope shown — and back to the next
+      // Try again should this search fail again)
+      again.addEventListener('click', () => {
+        const had = retryFocus(again, () => scopesEl.querySelector('[aria-checked="true"]'));
+        runQuery({ exact });
+        if (had) _retryFocusSeq = _seq;
+      });
+      empty.replaceChildren(msg, again);
       empty.dataset.kind = 'error';
       empty.classList.remove('hidden');
+      _failed = { exact };
+      if (_retryFocusSeq === mySeq) { _retryFocusSeq = -1; again.focus({ preventScroll: true }); }
     } finally {
       if (mySeq === _seq) loadEl.classList.add('hidden');
     }

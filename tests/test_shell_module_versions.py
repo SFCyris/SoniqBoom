@@ -34,9 +34,14 @@ def tree(tmp_path):
     (js / "app.js").write_text("import { P } from './player.js';\n")
     (js / "player.js").write_text("export const P = 1;\n")
     (js / "mobile" / "app.js").write_text("import { P } from '../player.js';\n")
+    css = tmp_path / "css"
+    css.mkdir()
+    (css / "app.css").write_text("body{}\n")
     html = tmp_path / "index.html"
     html.write_text(
         '<!doctype html><html><head><meta charset="utf-8">\n'
+        '<link rel="stylesheet" href="/assets/css/app.css?v=160">\n'
+        "<link rel='stylesheet' href='/assets/css/gone.css?v=3'>\n"
         '<link rel="modulepreload" href="/assets/js/player.js">\n'
         '</head><body>\n'
         '<script type="module" src="/assets/js/app.js?v=194"></script>\n'
@@ -135,3 +140,33 @@ def test_shell_revalidates_with_a_304(site):
     again = site.get("/m", headers={"If-None-Match": tag})
     assert again.status_code == 304 and again.content == b""
     assert again.headers["cache-control"] == "no-cache"
+
+
+def test_stylesheet_urls_carry_their_content_hash(tree):
+    root, js, html = tree
+    text = shell_html.render_shell(html, js)[0].decode()
+    h = shell_html.asset_hash(root, "css/app.css")
+    assert f'href="/assets/css/app.css?v={h}"' in text
+    assert "app.css?v=160" not in text
+    assert "'/assets/css/gone.css?v=3'" in text          # (not a file: as written)
+    # a stylesheet edit: a new URL (and a new shell ETag), the JS URLs unchanged
+    before, etag1 = shell_html.render_shell(html, js)
+    _bump(root / "css" / "app.css", "body{color:red}\n")
+    after, etag2 = shell_html.render_shell(html, js)
+    h2 = shell_html.asset_hash(root, "css/app.css")
+    assert h2 != h and f'href="/assets/css/app.css?v={h2}"' in after.decode()
+    assert _map(after.decode()) == _map(before.decode())
+    assert etag2 != etag1
+
+
+@pytest.mark.parametrize("path,sheets", [("/", ("app.css", "player-styles.css")),
+                                         ("/m", ("mobile.css", "np-medium.css")),
+                                         ("/multiroom", ("multiroom.css",))])
+def test_served_shells_hash_their_stylesheets(site, path, sheets):
+    from soniqboom import main
+    text = site.get(path, headers={"User-Agent": "Mozilla/5.0 (Macintosh)"}).text
+    for name in sheets:
+        h = shell_html.asset_hash(main.FRONTEND_DIR, f"css/{name}")
+        assert f'/assets/css/{name}?v={h}"' in text, name
+    # no stylesheet link left with a hand-set or no version
+    assert not re.search(r'["\']/assets/css/[^"\'?]+\.css(\?v=\d{1,4})?["\']', text)

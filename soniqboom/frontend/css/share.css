@@ -45,6 +45,9 @@ html.sb-share-embed body { min-height: 0; background: transparent; }
 
 .sh { max-width: 560px; margin: 0 auto; padding: 24px 16px 32px; }
 html.sb-share-embed .sh { max-width: none; padding: 0; }
+/* (the list under the plate sits on the page's own dark ground, not on the
+   host page's: its print is light) */
+html.sb-share-embed .sh:has(.sh-list) { background: #101113; border-radius: 8px; padding-bottom: 4px; }
 .sh-loading { text-align: center; color: var(--sh-print-2); padding: 40px 0; margin: 0; }
 
 /* The plate */
@@ -196,6 +199,8 @@ html.sb-share-embed .sh-row { padding: 6px 4px; }
 
 .sh-foot { margin-top: 14px; color: var(--sh-print-2); font-size: 12px; text-align: center; }
 .sh-foot p { margin: 4px 0; }
+.sh-foot .sh-home { color: inherit; text-decoration: underline; text-underline-offset: 2px; }
+.sh-foot .sh-home:hover, .sh-foot .sh-home:focus-visible { color: var(--sh-print); }
 .sh-desc { color: var(--sh-print); font-size: 14px; white-space: pre-wrap; overflow-wrap: anywhere; }
 html.sb-share-embed .sh-foot { display: none; }
 .sh-brand { position: absolute; right: 12px; bottom: 10px; font: 700 10px/1 var(--sh-face); letter-spacing: 0.18em;
@@ -208,15 +213,34 @@ body.sb-share-error { display: flex; align-items: center; justify-content: cente
 .sh-error { text-align: center; color: var(--sh-print); font: 15px/1.4 var(--sh-face); padding: 16px; }
 .sh-error-code { font-size: 40px; font-weight: 700; color: var(--sh-red); margin: 0 0 6px; }
 
+/* A narrow embed: the brand moves under the keys (they need the row) */
+@media (max-width: 440px) {
+  html.sb-share-embed .sh-deck { padding-bottom: 24px; }
+  html.sb-share-embed .sh-dl { margin-right: 0; padding: 0 8px; }
+  html.sb-share-embed .sh-keys { gap: 6px; }
+  html.sb-share-embed .sh-key { flex-shrink: 0; }
+  html.sb-share-embed .sh-brand { bottom: 6px; padding: 2px 0; }
+}
 @media (max-width: 380px) {
   html.sb-share-page .sh-medium { --pm-k: 0.9; }
   html.sb-share-page .sh { padding: 16px 12px 24px; }
   html.sb-share-embed .sh-medium { --pm-k: 0.36; }
   .sh-key { min-width: 40px; }
 }
+/* A very narrow embed: Download shows its arrow only (its name stays in
+   aria-label); from 300 px down the medium goes, so the keys keep one row
+   (the list's height counts on it) */
+@media (max-width: 360px) {
+  html.sb-share-embed .sh-dl { padding: 0; font-size: 0; letter-spacing: 0; }
+  html.sb-share-embed .sh-dl::before { content: "\2193"; font-size: 17px; }
+}
 @media (max-width: 300px) {
   html.sb-share-page .sh-medium { --pm-k: 0.8; }
-  html.sb-share-embed .sh-top { flex-direction: column; align-items: center; }
+  html.sb-share-embed .sh-medium { display: none; }
+}
+@media (max-width: 260px) {
+  html.sb-share-embed .sh-keys { gap: 4px; }
+  html.sb-share-embed .sh-play { min-width: 44px; }
 }
 @media (prefers-reduced-motion: reduce) {
   * { scroll-behavior: auto !important; }

@@ -492,11 +492,12 @@ async def stored(track) -> tuple[Subject | None, dict | None]:
 
 
 async def image(track, size: str = "full") -> bytes | None:
-    """``track``'s stored box cover (``sm`` / ``lg`` / ``full``), or None."""
+    """``track``'s stored box cover (``sm`` / ``lg`` / ``full``; ``xs``, the
+    list-row tier, is the ``sm`` one), or None."""
     sub, rec = await stored(track)
     if not (sub and rec and rec.get("ok")):
         return None
-    name = size if size in ("sm", "lg") else "full"
+    name = "sm" if size == "xs" else size if size in ("sm", "lg") else "full"
     try:
         return await asyncio.to_thread(Path(f"{_base(sub.key)}.{name}.jpg").read_bytes) or None
     except OSError:

@@ -669,3 +669,23 @@ def test_api_key_for_an_sso_account_needs_a_fresh_provider_sign_in(env, monkeypa
     monkeypatch.setattr(sso, "_PROOF_SEC", -1.0)
     r = c.post("/api/me/api-keys", json={"name": "app2", "current_password": ""})
     assert r.status_code == 403
+
+
+def test_without_an_enabled_admin_a_sign_on_never_creates_or_promotes_one(env):
+    """(Security review N3.)  Accounts but no enabled administrator: the
+    first administrator comes from the setup code or the CLI only — an OIDC
+    sign-in in the admin group neither promotes a linked account nor creates
+    one (the proxy header already returned early)."""
+    env.store._users[env.admin.id].enabled = False
+    assert not env.store.has_any_admin()
+    env.set_oidc(admin_group="sb-admins", auto_create=True)
+    env.idp.users["alice"]["groups"] = ["sb-admins"]
+    # no account yet: not created
+    c, r = env.flow()
+    assert _err(r) == "not_set_up" and env.store.get_by_username("alice") is None
+    # a linked readonly account: signs in, stays readonly
+    env.store.create("alice", PW, "readonly")
+    c, r = env.flow()
+    assert _me(c) == "alice"
+    assert env.store.get_by_username("alice").role == "readonly"
+    assert not env.store.has_any_admin()

@@ -267,8 +267,11 @@ def test_http_recovery_refuses_anonymous_api_and_reports_it(tmp_path, monkeypatc
 
 
 def test_http_fresh_install_is_unchanged(tmp_path, monkeypatch, client):
+    """A fresh install is no recovery — and, like every install without an
+    administrator, refuses anonymous /api calls (tests/test_pre_admin_lock.py)."""
     monkeypatch.setattr(users_mod, "_instance", UserStore(tmp_path))
-    assert client.get("/api/library/dirs").status_code == 200
+    r = client.get("/api/library/dirs")
+    assert r.status_code == 401 and "isn't set up yet" in r.text
     st = client.get("/api/auth/status").json()
     assert st["recovery_required"] is False and st["has_any_user"] is False
     assert st["recovery_message"] is None

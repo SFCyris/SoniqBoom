@@ -395,8 +395,11 @@ export function createVirtualList(opts) {
       else if (align === 'nearest') {
         // Already fully visible: just make sure it is rendered (the scroll
         // position may have moved since the last frame, e.g. by a focus()).
-        if (v >= cur && v + rowH <= cur + view) { render(false); return; }
-        wantV = v < cur ? v : v + rowH - view;
+        // (``bottomInset``: what floats over the foot of the viewport — the
+        // selection bar — counts as not visible.)
+        const clear = Math.max(rowH, view - (opts.bottomInset ? opts.bottomInset() : 0));
+        if (v >= cur && v + rowH <= cur + clear) { render(false); return; }
+        wantV = v < cur ? v : v + rowH - clear;
       } else wantV = v;
       wantV = Math.max(0, wantV);
       scroller.scrollTop = Math.max(0, vlToS(g, wantV) - insetOf() + offsetOf());

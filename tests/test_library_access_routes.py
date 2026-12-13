@@ -221,6 +221,9 @@ ROUTES: dict[str, tuple] = {
                                  params={"q": SECRET_WORD[:-1] + "x"},
                                  hidden_value=lambda L: SECRET_WORD[:-1] + "x",
                                  missing_value="qqqqqqqqx", strip=("rs",)),
+    # (the artist "Quokka Secret": Other's only — its albums:
+    # test_search_names_leaves_out_an_album_the_account_cannot_see)
+    "GET /api/search/names": absent("GET", "/api/search/names", params={"q": "quokka"}),
     "GET /api/search/filter": absent("GET", "/api/search/filter",
                                      params={"artist": SECRET_ARTIST}),
     "GET /api/search/similar/{track_id}": same("GET", f"/api/search/similar/{T}"),
@@ -325,6 +328,7 @@ ROUTES: dict[str, tuple] = {
     "POST /api/auth/reload": (NONE, None),
     "POST /api/auth/login": (NONE, None),
     "POST /api/auth/register": (NONE, None),
+    "POST /api/auth/setup": (NONE, None),                 # (only while no admin exists)
     "GET /api/auth/me": covered("test_the_admin_endpoints"),
     "POST /api/auth/logout": (NONE, None),
     "POST /api/auth/change-password": (NONE, None),
@@ -417,6 +421,7 @@ ROUTES: dict[str, tuple] = {
     "PATCH /api/channels/{cid}": (NONE, None),
     "POST /api/channels/{cid}/new-url": (NONE, None),
     "POST /api/channels/{cid}/revoke": (NONE, None),
+    "POST /api/channels/{cid}/stop": (NONE, None),     # admin only; ends a stream, reads no tracks
     "DELETE /api/channels/{cid}": (NONE, None),
     "GET,HEAD /channels/{token}/stream.{ext}": covered(
         "test_channels_play_only_what_the_owner_sees"),
@@ -478,7 +483,7 @@ POST /api/admin/songdb/reset|GET /api/admin/game-titles/status
 POST /api/admin/game-titles/download/{source}|POST /api/admin/game-titles/download/{source}/stop
 DELETE /api/admin/game-titles/download/{source}|DELETE /api/admin/game-titles/files/{source}
 POST /api/admin/songdb/auto-apply|POST /api/admin/verify-indexes|GET /api/admin/dirs
-POST /api/admin/dirs/undo|POST /api/admin/dirs|DELETE /api/admin/dirs|PATCH /api/admin/dirs/alias
+GET /api/admin/dirs/browse|POST /api/admin/dirs/undo|POST /api/admin/dirs|DELETE /api/admin/dirs|PATCH /api/admin/dirs/alias
 POST /api/admin/reindex|POST /api/admin/scan|GET /api/admin/scan/status
 POST /api/admin/scan/pause|POST /api/admin/scan/resume|POST /api/admin/scan/stop
 GET /api/admin/freshness/status|POST /api/admin/freshness/check_now
@@ -707,6 +712,18 @@ def test_admin_only_routes_refuse_other_accounts(lib):
 
 
 # ── The probes ──────────────────────────────────────────────────────────────
+
+def test_search_names_leaves_out_an_album_the_account_cannot_see(lib):
+    """The search's Albums rows: "Hidden Harbour" (Other's) for the admin, not
+    for ``res`` — who still finds the albums it can see."""
+    got = {who: lib.as_(who).get("/api/search/names", params={"q": q}).json()
+           for who, q in (("adm", "hidden harb"), ("res", "hidden harb"))}
+    assert [a["album"] for a in got["adm"]["albums"]] == [SECRET_ALBUM]
+    assert got["res"] == {"artists": [], "albums": []}
+    mine = lib.as_("res").get("/api/search/names", params={"q": "album"}).json()["albums"]
+    assert mine and {a["album"] for a in mine} <= {"Album 0", "Album 1"}
+    assert not any(SECRET_ALBUM in str(a) or SECRET_ARTIST in str(a) for a in mine)
+
 
 def _markers(L, extra=()) -> list[str]:
     return [*L.ids["other"], *L.ids["cat"], SECRET_WORD.title(), SECRET_ARTIST, SECRET_ALBUM,

@@ -27,11 +27,15 @@ test('the visualizer stylesheet is linked once, after the other looks', () => {
   }
 });
 
-test('the analyser is a mode of the V cycle and draws per look', () => {
+test('the analyser is a mode of the V cycle and draws per look', async () => {
   const src = read('js/visualizer.js');
-  const modes = src.match(/const MODES = \[([\s\S]*?)\];/)[1].match(/'([a-z]+)'/g).map((s) => s.slice(1, -1));
-  assert.deepEqual(modes, ['oscilloscope', 'crt', 'spectrogram', 'analyser',
-                           'hyperspace', 'synthwave', 'globe', 'cosmic', 'lavalamp', 'raccoon']);
+  // (the lists live in viz/vis_modes.js — the ⋯ › Visualizer menu reads them too)
+  const VM = await import('../../soniqboom/frontend/js/viz/vis_modes.js');
+  assert.deepEqual([...VM.VIS_MODES], ['oscilloscope', 'crt', 'spectrogram', 'analyser',
+                                       'hyperspace', 'synthwave', 'globe', 'cosmic', 'lavalamp', 'raccoon']);
+  assert.deepEqual([...VM.RETRO_VIS_MODES], ['oscilloscope', 'analyser', 'crt']);
+  assert.match(src, /const MODES = VIS_MODES;/);
+  assert.match(src, /const RETRO_MODES = RETRO_VIS_MODES;/);
   assert.match(src, /case 'analyser':\s+_drawAnalyser\(analyser\);\s+break;/);
   assert.match(src, /if \(_look === 'retro'\) _drawPhosphorScope\(analyser\);\s+else\s+_drawOscilloscope\(analyser\);/);
   assert.match(src, /import \{ getUiStyle, onUiStyleChange \} from '\.\/ui_style\.js';/);
@@ -109,8 +113,8 @@ test('a 1 kHz tone lights the 1 kHz band most; silence reads 0', () => {
 test('reduced motion takes a still frame; viz off hides', () => {
   const src = read('js/visualizer.js');
   const start = src.match(/\nfunction start\(\) \{[\s\S]*?\n\}\n/)[0];
-  // viz off → hidden, before anything else
-  assert.match(start, /if \(!vizGroupEnabled\('nowPlaying'\)\) \{\s+canvas\.style\.opacity = '0';/);
+  // viz off (Settings, or ⋯ › Visualizer › Off — sb_vis_off) → hidden, before anything else
+  assert.match(start, /if \(!vizGroupEnabled\('nowPlaying'\) \|\| _off\) \{\s+canvas\.style\.opacity = '0';/);
   // reduced motion → _freeze(), never the hidden state
   assert.match(start, /if \(_userPrefersStillVisualizer\(\)\) \{[\s\S]*?_freeze\(\);\s+return;\s+\}/);
   assert.doesNotMatch(start, /\|\| _userPrefersStillVisualizer\(\)/);

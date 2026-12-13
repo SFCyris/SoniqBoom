@@ -32,7 +32,9 @@ make channels — ``channels.CHANNEL_ROLES``): list (own; ``all=1`` every
 account's, admins), create from a playlist the account may read, change the
 name / format, ``new-url`` (the old URL ends at once), ``revoke`` (the URL
 ends; the channel stays), delete.  An administrator may revoke or delete any
-account's channel.
+account's channel, and ``stop`` one that plays: its listeners are cut and
+its processes end; the channel and its URL stay (the next listener starts it
+again).
 """
 from __future__ import annotations
 
@@ -44,7 +46,7 @@ from fastapi import APIRouter, Cookie, Depends, HTTPException, Query, Request
 from fastapi.responses import Response
 from pydantic import BaseModel, Field
 
-from soniqboom.api.users import require_user
+from soniqboom.api.users import require_admin, require_user
 from soniqboom.core import channels as _ch
 from soniqboom.core import channel_stream as _cs
 from soniqboom.core.station_hub import _SENTINEL
@@ -299,6 +301,9 @@ async def _seat_for(rec: dict, key: tuple) -> "_Seat":
         log.warning("Channel %s could not start", rec["id"], exc_info=True)
         raise HTTPException(503, "This channel could not start.", headers={"Retry-After": "30"})
     run = getattr(hub, "channel_run", None)
+    if hub._closed:
+        # (an admin's Stop ended this stream while this request joined it)
+        raise HTTPException(503, "This channel was just stopped.", headers={"Retry-After": "5"})
     if run is None or hub.subscriber_count >= _ch.MAX_LISTENERS:
         hub.release_unused()
         raise HTTPException(503, "This channel has as many listeners as it can take.",
@@ -513,3 +518,19 @@ async def delete_channel(cid: str, user: User = Depends(require_user)):
     if not gone:
         raise HTTPException(404, "Channel not found.")
     return {"deleted": cid}
+
+
+@router.post("/{cid}/stop")
+async def stop_channel(cid: str, request: Request, user: User = Depends(require_admin)):
+    """Admins: end the channel's stream now (``channel_stream.halt``) — its
+    listeners are cut, its processes end; the channel, its URL and its
+    shuffle stay, and the next listener starts it again.  Works while the
+    service is off too (as revoke and delete)."""
+    if _ch.get_channel_store().get(cid) is None:
+        raise HTTPException(404, "Channel not found.")
+    ended = await _cs.halt(cid)
+    rec = _ch.get_channel_store().get(cid)
+    if rec is None:
+        raise HTTPException(404, "Channel not found.")
+    log.info("Channel %s stopped by %s", cid, user.username)
+    return {**mgmt_record(rec, _base(request), with_owner=True), "stopped": ended}

@@ -35,7 +35,7 @@ const FACTORY = new Function('env', `
                   action: (m, label) => env.toasts.push(['action', m, label]) };
   const console = { warn() {}, error() {}, log() {} };
   function emit(name, data) { env.events.push([name, data]); }
-  let trackId = null, _track = null, _playSeq = 0, _pendingSeekSec = null;
+  let trackId = null, _track = null, _playSeq = 0, _playSeqVoid = 0, _pendingSeekSec = null;
   let _stationMode = false, _extAudio = false, _metaDuration = 0, _seekOffset = 0;
   let _sidPartial = false, _sidTargetSec = 0, _isTranscoded = false;
   const _RENDERED = new Set(['SID', 'PSID', 'MOD', 'TFMX', 'XM']);
@@ -48,7 +48,7 @@ const FACTORY = new Function('env', `
   function _hideConvertBadge() { env.badge.shown = false; }
   function _hideBufferingBadge() {}
   function _stopTranscodePolling() { env.polls.stopped++; }
-  function _resetSidPartial() { _sidPartial = false; _provisional = false; }
+  function _resetSidPartial() { _sidPartial = false; _provisional = false; _pendingSeekPct = null; }
   let _failToastFor = null, _failToastSeq = -1;       // queue-core state the report shares
   function _nextHint() { return ''; }
   // (render-status may carry a measured loudness: player.js _takeLoudness —
@@ -58,6 +58,10 @@ const FACTORY = new Function('env', `
   return {
     // Put the player in the state playTrack leaves it in for track t.
     start(t) { _track = t; trackId = t.id; _metaDuration = t.duration || 0; _pendingSeekSec = null; return ++_playSeq; },
+    // …and the start under way, as playTrack marks it (the bar's "starting" key).
+    startPending(t) { const s = this.start(t); _startingSeq = s; _syncStarting(); return s; },
+    get starting() { return _isStarting(); },
+    get pendingSeekPct() { return _pendingSeekPct; },
     set pendingSeek(v) { _pendingSeekSec = v; },
     set station(v) { _stationMode = v; },
     get seq() { return _playSeq; },
@@ -68,7 +72,12 @@ const FACTORY = new Function('env', `
     _subQs, _renderStatusUrl, _prewarmUrl, _startRenderRecovery, _cancelPendingStart,
     _watchRenderLength, _switchToCachedRender, _duration, _knownLength, _reportPlayFailure, _fmtLabel,
     _restartRetryAfter, _probeRestarting, _waitServerRestart, _restartWaitFor, noteServerRestart,
+    _keepSeekForRender, _noteStartFailed, _endStarting,
     _codecRetryBegin, _codecRetryEnd, _codecRetryState,
+    // (absent before the queue-clear fix: undefined, so the other tests still run)
+    _abandonStart: typeof _abandonStart === 'function' ? _abandonStart : undefined,
+    // (absent before the restart-stop fix)
+    _holdRestartWait: typeof _holdRestartWait === 'function' ? _holdRestartWait : undefined,
     get prewarmId() { return PREWARM_PAGE_ID; },
     // A start reported as failed (nothing plays) / a track gone from the library.
     get startFailed() { return typeof _startFailedNow === 'function' ? _startFailedNow() : null; },

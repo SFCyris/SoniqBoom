@@ -25,7 +25,11 @@ const STUBS = {
   '../../offline.js': 'export const offlineKind = () => ""; export const offlineBadge = () => null;',
   '../../health.js': `export const healthBadge = () => null; export const canReport = () => false;
     export const mark = () => {}; export const isUnplayable = () => false;`,
-  '../../share_link.js': `export const canShare = () => globalThis.__tsShare === true;
+  // (__tsShare: true / false / null — not known yet; __tsRole: the account's, default 'edit')
+  '../../share_link.js': `export const sharingOn = () => globalThis.__tsShare === true;
+    export const sharingKnown = () => globalThis.__tsShare === true || globalThis.__tsShare === false;
+    export const serviceEntry = (on) => { const role = globalThis.__tsRole || 'edit';
+      if (role !== 'admin' && role !== 'edit') return null; return on ? 'use' : (role === 'admin' ? 'explain' : null); };
     export const shareItems = (t) => (Number.isInteger(t.subsong) ? { id: t.id, subsong: t.subsong } : t.id);
     export const quickShare = (items, title) => { globalThis.__tsShared = { items, title }; };`,
 };
@@ -111,4 +115,33 @@ test('Share… is offered only while sharing is on for this account, with the ro
   share.onSelect();
   assert.deepEqual(globalThis.__tsShared, { items: [{ id: 'x', subsong: 2 }], title: 'X' });
   globalThis.__tsShare = false;
+});
+
+test('sharing off: an admin\'s Share… says where it is turned on; nobody else gets one', { skip }, () => {
+  const sheets = [];
+  const ctx = { player: null, showSheet: (o) => sheets.push(o) };
+  globalThis.__tsShare = false;
+  for (const role of ['edit', 'readonly', 'listener']) {
+    globalThis.__tsRole = role;
+    assert.ok(!trackActions({ id: 'x', title: 'X' }, ctx).some((a) => a.label.includes('Share')), role);
+  }
+  globalThis.__tsRole = 'admin';
+  const entry = trackActions({ id: 'x', title: 'X' }, ctx).find((a) => a.label.includes('Share'));
+  assert.ok(entry, 'admin, sharing off: the entry');
+  globalThis.__tsShared = null;
+  entry.onSelect();
+  assert.equal(globalThis.__tsShared, null, 'no link is made');
+  assert.equal(sheets.length, 1);
+  assert.equal(sheets[0].title, 'Public share links are off');
+  assert.match(sheets[0].text, /Turn on Public share links on the desktop under Settings › Services/);
+  assert.deepEqual(sheets[0].actions, []);
+  // not known yet (the phone's config not read): no entry rather than a wrong note
+  globalThis.__tsShare = null;
+  assert.ok(!trackActions({ id: 'x', title: 'X' }, ctx).some((a) => a.label.includes('Share')));
+  // on: the admin's entry makes a link
+  globalThis.__tsShare = true;
+  trackActions({ id: 'y', title: 'Y' }, ctx).find((a) => a.label.includes('Share')).onSelect();
+  assert.deepEqual(globalThis.__tsShared, { items: ['y'], title: 'Y' });
+  globalThis.__tsShare = false;
+  globalThis.__tsRole = undefined;
 });

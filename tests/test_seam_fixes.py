@@ -63,8 +63,16 @@ class FakeWS:
 
 
 @pytest.fixture
-def page(monkeypatch):
+def page(monkeypatch, tmp_path):
+    """An open page: a socket signed in as an admin (the socket gates refuse
+    one without a session, and one while no user store is loaded)."""
+    from soniqboom.core import users as core_users
+    (tmp_path / "users").mkdir()
+    store = core_users.UserStore(tmp_path / "users")
+    monkeypatch.setattr(core_users, "_instance", store)
+    admin = store.create("pageadmin", "Longenough-1", role="admin")
     ws = FakeWS()
+    ws.cookies = {"sb_session": store.issue_session(admin.id)[0]}
     monkeypatch.setattr(library, "_ws_clients", {ws})
     monkeypatch.setattr(library, "_ws_user_id", {})
     return ws
@@ -298,7 +306,8 @@ def test_the_snapshot_marks_a_silent_scan_and_its_end_is_sent(scans, page, monke
     scanner._scan_began(None, ["/m"])
     monkeypatch.setattr(scanner, "_scan_count", 1)
     scanner._progress.running = True
-    with TestClient(app).websocket_connect("/api/library/ws") as ws:
+    with TestClient(app).websocket_connect(
+            "/api/library/ws", headers={"cookie": f"sb_session={page.cookies['sb_session']}"}) as ws:
         snap = ws.receive_json()
     assert snap["snapshot"] is True and snap["running"] is True and snap["silent"] is True
     # it ends, changing nothing: the page that was told it runs gets the end
@@ -821,8 +830,11 @@ def test_browse_responses_say_the_generation_they_were_served_at(tmp_path, monke
     from fastapi.testclient import TestClient
     from soniqboom import main
     from soniqboom.core import users as core_users
-    monkeypatch.setattr(core_users, "_instance", core_users.UserStore(tmp_path))  # no account: open
+    store = core_users.UserStore(tmp_path)
+    monkeypatch.setattr(core_users, "_instance", store)
+    admin = store.create("adm", "Longenough-1", role="admin")
     c = TestClient(main.app)
+    c.cookies.set("sb_session", store.issue_session(admin.id)[0])
     r = c.get("/api/library/counts")
     assert r.status_code == 200
     assert r.headers.get("x-sb-lib-gen") == library.library_generation()

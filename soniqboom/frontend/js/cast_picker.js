@@ -756,14 +756,14 @@
     const pillText = pill && pill.querySelector('.cast-active-pill-text');
     if (on) {
       _btn.classList.add('is-casting');
-      _btn.title = `Casting to ${_activeTargetName || 'device'} — click to manage`;
+      _btn.title = `Casting to ${_activeTargetName || 'device'} (Beta) — click to manage`;
       // UX-3 P1: persistent pill outside the picker so the user sees
       // active-cast state at a 1 m glance with the picker closed.
       if (pill) pill.classList.remove('hidden');
       if (pillText) pillText.textContent = _activeTargetName || 'device';
     } else {
       _btn.classList.remove('is-casting');
-      _btn.title = 'Cast to device';
+      _btn.title = 'Cast to device (Beta)';
       if (pill) pill.classList.add('hidden');
       if (pillText) pillText.textContent = '—';
     }
@@ -890,7 +890,32 @@
       });
     }
 
-    // Initial sync so a page reload picks up an in-flight cast session.
+    // Initial sync so a page reload picks up an in-flight cast session —
+    // not while this server run has Cast off (ui-config ``cast``: the request
+    // would only answer 404).  The desktop page shares its boot ui-config
+    // (app.js ``window.__sbConfigP``); a page without one asks as before.
+    _initialSessionCheck();
+  }
+
+  // The desktop page's ui-config (window.__sbConfigP, app.js) says whether this
+  // run serves Cast: when it doesn't, there is no session to ask about.  Not
+  // known (no answer within 8 s, a failed request, another page): ask.
+  async function _initialSessionCheck() {
+    if (window.__sbConfigP) {
+      let cfg = null;
+      try {
+        cfg = await Promise.race([window.__sbConfigP,
+          new Promise((_, rej) => setTimeout(() => rej(new Error('timeout')), 8000))]);
+      } catch {
+        // Not known yet.  While the sign-in card is up the config comes only
+        // after a sign-in: wait for it (a request now would only answer 401).
+        if (typeof document !== 'undefined' && document.body
+            && document.body.classList.contains('auth-blocked')) {
+          try { cfg = await window.__sbConfigP; } catch { /* not known: ask */ }
+        }
+      }
+      if (cfg && cfg.cast === false) return;
+    }
     _checkActiveSession();
   }
 
@@ -901,6 +926,17 @@
     _wire();
   }
 
-  // Public surface for tests / dev console
-  window.SoniqBoomCastPicker = { open, close, refresh };
+  // The sleep timer's timed stop (js/player/sleep_timer.js): pause the device
+  // being cast to (Beta — it plays one track and has no end-of-track signal,
+  // so a timed stop is all the timer offers while casting).
+  async function pause() {
+    if (!_activeTargetId) return false;
+    try {
+      await _apiPost('/api/cast/control', { target_id: _activeTargetId, action: 'pause' });
+      return true;
+    } catch (_) { return false; }
+  }
+
+  // Public surface for tests / dev console (and the sleep timer: pause, casting)
+  window.SoniqBoomCastPicker = { open, close, refresh, pause, get casting() { return !!_activeTargetId; } };
 })();

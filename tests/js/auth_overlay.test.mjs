@@ -106,3 +106,79 @@ test('signing in (or reconnecting with a valid sign-in) hides the Retry button f
   assert.match(fn, /querySelector\('#auth-retry-network'\)/);
   assert.match(fn, /retry\.hidden = true;/);
 });
+
+// ── First-run setup hint (``[auth-setup:begin]``) ───────────────────────────
+const setup = new Function(`${region('auth-setup')}\nreturn { _setupHint, _shellQuote };`)();
+
+test('no example password anywhere on the card: the commands ask for it', () => {
+  assert.doesNotMatch(SRC, /changeme|change-this-password|-passwd/);
+  for (const kind of ['docker', 'docker-prebuilt', 'docker-source', 'git', 'zip', 'app', null]) {
+    for (const browser_setup of [true, false]) {
+      const h = setup._setupHint({ install_kind: kind, browser_setup });
+      for (const t of [h.cli, h.alt?.cmd, h.where?.cmd]) {
+        if (t) assert.doesNotMatch(t, /passwd|password/i);
+      }
+    }
+  }
+});
+
+test('each install kind gets its own command to create the admin', () => {
+  const d = setup._setupHint({ install_kind: 'docker-prebuilt', browser_setup: true });
+  assert.equal(d.cli, 'docker compose exec soniqboom soniqboom-setadm --setup-admin');
+  assert.equal(d.alt.cmd, 'docker exec -it soniqboom soniqboom-setadm --setup-admin');
+  assert.equal(d.where.cmd, 'docker logs soniqboom 2>&1 | grep "First-run setup code" | tail -n 1');
+  for (const kind of ['git', 'zip']) {
+    const h = setup._setupHint({ install_kind: kind, browser_setup: true });
+    assert.equal(h.cli, 'bash setup-admin.sh');
+    assert.equal(h.alt, null);
+    assert.match(h.cliLead, /SoniqBoom folder/);
+  }
+  // The macOS app has no command-line tool: the setup code is the way.
+  const app = setup._setupHint({ install_kind: 'app', browser_setup: true, data_dir: '/d' });
+  assert.equal(app.cli, null);
+  assert.ok(app.where);
+  // Unknown kind: the plain tool.
+  assert.equal(setup._setupHint({ browser_setup: false }).cli, 'soniqboom-setadm --setup-admin');
+});
+
+test('where the code is: the log path from the server, shell-quoted; no path, no command', () => {
+  const h = setup._setupHint({ install_kind: 'zip', browser_setup: true,
+                               data_dir: "/Users/me/Library/Application Support/SoniqBoom/" });
+  assert.equal(h.where.cmd, 'grep "First-run setup code" '
+    + "'/Users/me/Library/Application Support/SoniqBoom/log/soniqboom.log' | tail -n 1");
+  assert.equal(setup._shellQuote("/a/it's here"), "'/a/it'\\''s here'");
+  assert.equal(setup._shellQuote('/srv/soniqboom'), '/srv/soniqboom');
+  const remote = setup._setupHint({ install_kind: 'git', browser_setup: true, data_dir: null });
+  assert.equal(remote.where.cmd, '');
+  assert.match(remote.where.lead, /log\/soniqboom\.log/);
+});
+
+test('recovery and a closed browser setup: no setup-code line, the recovery text', () => {
+  const r = setup._setupHint({ install_kind: 'app', browser_setup: true, recovery_required: true });
+  assert.equal(r.where, null);
+  assert.match(r.cliLead, /users\.json/);
+  assert.ok(r.cli);                                   // (something to run, even on the app)
+  const closed = setup._setupHint({ install_kind: 'docker', browser_setup: false });
+  assert.equal(closed.where, null);
+  assert.match(closed.cliLead, /No admin exists yet/);
+});
+
+test('setup mode posts to /api/auth/setup with the code, and its 401s are its own', () => {
+  assert.match(SRC, /setup \? '\/api\/auth\/setup' : '\/api\/auth\/register'/);
+  assert.match(SRC, /if \(setup\) body\.code = codeEl\.value\.trim\(\);/);
+  assert.match(SRC, /\(login\|register\|setup\|status\|me\|reload\|logout\|change-password\)/);
+});
+
+test('accounts but no enabled administrator: the card says so (a recovery setup)', () => {
+  const l2 = setup._setupHint({ install_kind: 'git', browser_setup: true, has_any_user: true,
+                                data_dir: '/d' });
+  assert.match(l2.where.lead, /^No account is an enabled administrator\. /);
+  const fresh = setup._setupHint({ install_kind: 'git', browser_setup: true, has_any_user: false,
+                                   data_dir: '/d' });
+  assert.doesNotMatch(fresh.where.lead, /enabled administrator/);
+  const closed = setup._setupHint({ install_kind: 'git', browser_setup: false, has_any_user: true });
+  assert.match(closed.cliLead, /^No account is an enabled administrator\./);
+  // the setup link and the intro name that state too (_applyMode)
+  assert.match(SRC, /'Create an administrator with the setup code'/);
+  assert.match(SRC, /'No account is an enabled administrator\. Create one'/);
+});

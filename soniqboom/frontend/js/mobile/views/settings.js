@@ -11,6 +11,7 @@ import { Player } from '../../player.js';
 import { Auth } from '../../auth.js';
 import { Offline } from '../../offline.js';
 import { multiroomOn, paintMultiroomEntries, MULTIROOM_URL } from '../../multiroom_entry.js';
+import { KEEP_SCREEN_KEY, keepScreenChoice } from '../nav.js';
 
 // One availability listener for whichever settings view is mounted now (a
 // view mounted again replaces it, never adds another).
@@ -70,6 +71,14 @@ export function mountSettings(root, ctx) {
             <select id="set-stream-quality" class="m-settings-select"
                     aria-labelledby="set-quality-name" aria-describedby="set-quality-hint">
               <option value="">Original</option><option value="320">High · 320 kbps</option><option value="192">Normal · 192 kbps</option><option value="128">Low · 128 kbps</option><option value="96">Data saver · 96 kbps</option>
+            </select>
+          </label>
+          <label class="m-settings-row" for="set-keep-screen">
+            <span class="label"><span id="set-keep-screen-name">Keep the screen on</span>
+              <small id="set-keep-screen-hint">While music plays. Otherwise the screen turns off on its own timer, and the music plays on. This browser only.</small></span>
+            <select id="set-keep-screen" class="m-settings-select"
+                    aria-labelledby="set-keep-screen-name" aria-describedby="set-keep-screen-hint">
+              <option value="np">While Now Playing shows</option><option value="always">Always</option><option value="never">Never</option>
             </select>
           </label>
           <label class="m-settings-row" for="set-leveling">
@@ -141,7 +150,7 @@ export function mountSettings(root, ctx) {
   shufReplay.checked = Player.shuffleReplaysPlayed;
   shufReplay.addEventListener('change', () => Player.setShuffleReplaysPlayed(shufReplay.checked));
   // Stereo width of retro tunes and endless play (browser-local, as on the
-  // desktop's Settings / Preferences).
+  // desktop's Settings).
   const widthSel = root.querySelector('#set-stereo-width');
   const own = Player.stereoWidthOwn;
   if (own !== null && ![...widthSel.options].some((o) => o.value === String(own))) {
@@ -161,6 +170,15 @@ export function mountSettings(root, ctx) {
     Player.setStreamQuality(quality.value);
     ctx.toast(quality.value ? `Streaming at up to ${quality.value} kbps from the next track.`
                             : 'Streaming the original files from the next track.');
+  });
+  // Keep the screen on while music plays: while Now Playing shows (default),
+  // always, never — app.js hands it to the player (Player.setWakePolicy).
+  const keepScreen = root.querySelector('#set-keep-screen');
+  const readKeep = () => { try { return keepScreenChoice(localStorage.getItem(KEEP_SCREEN_KEY)); } catch (_) { return 'np'; } };
+  keepScreen.value = readKeep();
+  keepScreen.addEventListener('change', () => {
+    try { localStorage.setItem(KEEP_SCREEN_KEY, keepScreenChoice(keepScreen.value)); } catch (_) { /* storage off */ }
+    try { Player.refreshWake?.(); } catch (_) { /* older player */ }
   });
   // Volume leveling — the same browser-local mode as the desktop equalizer's.
   const leveling = root.querySelector('#set-leveling');
@@ -283,6 +301,7 @@ export function mountSettings(root, ctx) {
   }
 
   root.addEventListener('viewactive', () => {
+    keepScreen.value = readKeep();
     Offline.refresh().finally(paintOffline);
     shufReplay.checked = Player.shuffleReplaysPlayed;
     qsync.checked = Player.queueSync;

@@ -350,6 +350,12 @@ async function _playSingle(track) {
 async function _loadPlaylists() {
   const ul = $('mr-pl-list');
   ul.innerHTML = '<li class="mr-empty">Loading…</li>';
+  // (a smart playlist's count: read anew once it is a minute old — not on
+  // every Back from a playlist)
+  if (Date.now() - _smartCountsAt > SMART_COUNTS_KEEP_MS) {
+    _smartCounts.clear();
+    _smartCountsAt = Date.now();
+  }
   try {
     const r = await fetch('/api/playlists');
     if (!r.ok) throw new Error('playlists fetch');
@@ -380,12 +386,90 @@ function _renderPlaylists(rows) {
     li.innerHTML = `
       <div class="mr-lib-title-wrap">
         <span class="mr-lib-title">${_esc(p.name || '(Untitled)')}</span>
-        <span class="mr-lib-sub">${p.track_count || 0} track(s)</span>
+        <span class="mr-lib-sub"${p.smart ? ` data-smart-id="${_esc(String(p.id))}"` : ''}>${_esc(playlistSubText(p))}</span>
       </div>
       <span class="mr-lib-dur">▶</span>`;
     li.onclick = () => _openPlaylist(p);
     ul.appendChild(li);
   }
+  // The smart ones' counts, each as its read resolves it
+  for (const p of rows) {
+    if (!p.smart) continue;
+    resolveSmartCounts([p]).then(() => {
+      for (const el of ul.querySelectorAll('[data-smart-id]')) {
+        if (el.dataset.smartId === String(p.id)) el.textContent = playlistSubText(p);
+      }
+    });
+  }
+}
+
+// A smart playlist's tracks come from its saved search: the list's
+// ``track_count`` (its stored entries) says nothing about them.  Its count is
+// the one its read resolves (GET /api/playlists/<id> — the tracks multi-room
+// plays from it, at most SMART_TRACKS_MAX), kept for a minute.
+const _smartCounts  = new Map();         // playlist id → resolved track count
+const _smartPending = new Map();         // playlist id → its read in flight
+let _smartCountsAt  = 0;                 // when _smartCounts was last cleared
+const SMART_COUNTS_KEEP_MS = 60_000;
+const SMART_READS_AT_ONCE  = 3;
+const SMART_READ_TIMEOUT_MS = 20_000;
+const SMART_TRACKS_MAX = 500;            // (api/playlist.py read_playlist: run_search limit)
+
+/** The line under a playlist's name in the Playlists tab. */
+export function playlistSubText(p, counts = _smartCounts) {
+  if (p && p.smart) {
+    const n = counts.get(p.id);
+    if (n == null) return 'Smart playlist';
+    return `${n >= SMART_TRACKS_MAX ? `${SMART_TRACKS_MAX}+` : n} track(s) · smart`;
+  }
+  return `${(p && p.track_count) || 0} track(s)`;
+}
+
+/** Read the counts of the smart playlists among ``rows`` not known yet
+ *  (``SMART_READS_AT_ONCE`` reads at a time across calls; a playlist being
+ *  read is not read twice); resolves when they are in ``counts``.  A failed
+ *  read leaves its playlist without one. */
+export async function resolveSmartCounts(rows, counts = _smartCounts,
+                                         fetchFn = (u) => fetch(u), pending = _smartPending) {
+  const readOne = async (p) => {
+    let timer;
+    try {
+      const r = await Promise.race([
+        fetchFn(`/api/playlists/${encodeURIComponent(p.id)}`),
+        new Promise((_, rej) => { timer = setTimeout(() => rej(new Error('timeout')), SMART_READ_TIMEOUT_MS); }),
+      ]);
+      if (!r.ok) return;
+      const full = await r.json();
+      if (Array.isArray(full.tracks)) counts.set(p.id, full.tracks.length);
+    } catch { /* no count: the row keeps "Smart playlist" */
+    } finally { clearTimeout(timer); }
+  };
+  const waits = [];
+  for (const p of rows || []) {
+    if (!p || !p.smart || counts.has(p.id)) continue;
+    if (!pending.has(p.id)) {
+      pending.set(p.id, _smartLimit(() => readOne(p)).finally(() => pending.delete(p.id)));
+    }
+    waits.push(pending.get(p.id));
+  }
+  await Promise.all(waits);
+}
+
+let _smartActive = 0;
+const _smartWaiting = [];
+function _smartLimit(fn) {
+  return new Promise((resolve) => {
+    const run = () => {
+      _smartActive++;
+      Promise.resolve().then(fn).finally(() => {
+        _smartActive--;
+        const next = _smartWaiting.shift();
+        if (next) next();
+        resolve();
+      });
+    };
+    if (_smartActive < SMART_READS_AT_ONCE) run(); else _smartWaiting.push(run);
+  });
 }
 
 async function _openPlaylist(summary) {
@@ -394,6 +478,7 @@ async function _openPlaylist(summary) {
     if (!r.ok) throw new Error('playlist fetch');
     const full = await r.json();
     _detailTracks  = Array.isArray(full.tracks) ? full.tracks : [];
+    if (full.smart || summary.smart) _smartCounts.set(summary.id, _detailTracks.length);
     _detailBackTab = 'playlists';
     _showDetail(full.name || summary.name, `${_detailTracks.length} track(s)`);
   } catch (e) {

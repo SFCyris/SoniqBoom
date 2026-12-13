@@ -1,0 +1,717 @@
+/* SPDX-FileCopyrightText: 2026 S.F. Cyris
+   SPDX-License-Identifier: AGPL-3.0-or-later */
+
+/* ══════════════════════════════════════════════════════════════════════════════
+   Settings (#admin-panel, index.html's admin-panel-tpl; js/admin.js): its
+   search in both looks, and the whole dialog in the Retro hi-fi look.
+   Loaded after app.css and frame-styles.css: the rules here override theirs.
+
+   Retro hi-fi: a brushed plate (no frosted glass), printed DIN capitals
+   (text-transform: the words stay as written for search and screen readers),
+   keys for buttons and pages, and lamps — the lamp legend of the player bar,
+   Stations and the queue:
+     amber = selected / engaged (the page shown, a switch or box that is on,
+             unsaved changes waiting, an update offered),
+     green = running / reachable (a service that is on and running, a scan
+             running),
+     red   = alerts only (restart pending — with its printed legend —, an
+             engine that needs attention, a failed save) and the legend of a
+             key that deletes;
+     unlit = everything else.
+   Dark theme: lit lamps glow.  Light theme: a lit lamp is a deep colour in a
+   1 px rgba(0,0,0,.45) ring with no glow; an unlit one a recess
+   (rgba(0,0,0,.15), inset shadow).  The VFD (cyan on dark glass) shows only
+   read-only readouts (the library and disk figures, the version).
+   Every text ≥ 4.5:1 on its surface, every lamp ring and key edge ≥ 3:1.
+   ══════════════════════════════════════════════════════════════════════════════ */
+
+/* ── Search (both looks) ───────────────────────────────────────────────────── */
+.settings-search {
+  position: relative;
+  margin: 4px 2px 6px;
+}
+.settings-search input {
+  width: 100%;
+  box-sizing: border-box;
+  height: 30px;
+  padding: 4px 28px 4px 10px;
+  border: 1px solid var(--glass-border);
+  border-radius: 6px;
+  background: rgba(255,255,255,0.06);
+  color: var(--text0);
+  font: inherit;
+  font-size: 12.5px;
+}
+.settings-search input::-webkit-search-cancel-button { display: none; }
+:root[data-theme="light"] .settings-search input { background: #fff; border-color: rgba(0,0,0,0.45); }
+.settings-search-key {
+  position: absolute;
+  right: 7px;
+  top: 50%;
+  translate: 0 -50%;
+  min-width: 16px;
+  height: 18px;
+  box-sizing: border-box;
+  padding: 0 4px;
+  border: 1px solid var(--border-bright, rgba(255,255,255,0.18));
+  border-radius: 4px;
+  font: 600 11px/16px ui-monospace, "SF Mono", Menlo, monospace;
+  text-align: center;
+  color: var(--text2);
+  pointer-events: none;
+}
+:root[data-theme="light"] .settings-search-key { border-color: rgba(0,0,0,0.45); }
+.settings-search input:focus + .settings-search-key,
+.settings-search input:not(:placeholder-shown) + .settings-search-key { display: none; }
+/* The results: in place of the page while the search has words. */
+.settings-search-panel[hidden] { display: none; }
+.admin-panel-body.is-searching > .admin-tab-pane { display: none !important; }
+.settings-search-count { margin: 0 0 8px; font-size: 12px; color: var(--text2); }
+.settings-search-results { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }
+.settings-search-hit {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding: 7px 10px 7px 12px;
+  border-left: 3px solid transparent;
+  border-radius: 6px;
+  cursor: pointer;
+}
+.settings-search-hit:hover { background: rgba(255,255,255,0.05); }
+.settings-search-hit[aria-selected="true"] {
+  background: rgba(240, 114, 42, 0.14);
+  border-left-color: var(--accent);
+}
+:root[data-theme="light"] .settings-search-hit:hover { background: rgba(0,0,0,0.04); }
+:root[data-theme="light"] .settings-search-hit[aria-selected="true"] {
+  background: rgba(168, 72, 12, 0.10);
+  border-left-color: #a8480c;
+}
+.settings-search-label { font-size: 13px; color: var(--text0); }
+.settings-search-label mark {
+  background: none;
+  color: inherit;
+  font-weight: 700;
+  text-decoration: underline;
+  text-decoration-thickness: 2px;
+  text-underline-offset: 2px;
+}
+.settings-search-where { font-size: 11.5px; color: var(--text2); }
+/* A result's row, just landed on: outlined for 2 s (admin.js _goAnchor). */
+#admin-panel .settings-found {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+  border-radius: 4px;
+}
+:root[data-theme="light"] #admin-panel .settings-found { outline-color: #a8480c; }
+/* WebKit counts a drop-down's long option text past its box as overflow: a
+   narrow window would scroll sideways (Online collections' "Tunes" at 320 px). */
+#admin-panel select:not([multiple]):not([size]) { overflow: hidden; }
+/* A heading or section a link landed on (focused for it: admin.js _landingFocus)
+   shows its focus, by mouse or by key — the reader sees where they are. */
+#admin-panel .settings-landing:focus {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+  border-radius: 3px;
+}
+:root[data-theme="light"] #admin-panel .settings-landing:focus { outline-color: #a8480c; }
+/* (Modern: a badge is a dot; its printed legend is Retro's) */
+.settings-rail-legend { display: none; }
+/* A narrow dialog: the search over the page picker. */
+@container settings (max-width: 759px) {
+  .settings-search { margin: 0 0 8px; max-width: 360px; }
+}
+
+/* ── Links into Settings (settings_open.js) ────────────────────────────────
+   Words that name a Settings page ("Settings › Music folders"), drawn as a
+   link; a button that opens Settings there.  (Keyboard focus: the page's
+   own ring, app.css :focus-visible.) */
+.settings-link {
+  background: none;
+  border: 0;
+  padding: 0;
+  margin: 0;
+  font: inherit;
+  color: var(--accent, #4ea8de);
+  text-decoration: underline;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 2px;
+  cursor: pointer;
+  display: inline;
+  text-align: inherit;
+}
+.settings-link:hover { text-decoration-thickness: 2px; }
+/* (light theme: the accent's deep tone, as Settings' links — app.css; the
+   accent itself is under 3:1 on a light surface) */
+:root[data-theme="light"] .settings-link { color: #a8480c; }
+/* (in a toast: white on its colour, like the toast's other links — in
+   either theme: a toast keeps its own dark colour) */
+.sb-toast .settings-link,
+:root[data-theme="light"] .sb-toast .settings-link {
+  color: #fff;
+  font: 600 12px system-ui, sans-serif;
+  white-space: nowrap;
+  flex: 0 0 auto;
+}
+
+/* (Retro: a toast's link is one of its keys — app.css — with a key's padding) */
+:root[data-ui-style="retro"] .sb-toast-host .sb-toast .settings-link { padding: 4px 10px; min-height: 28px; text-decoration: none; }
+
+/* ══════════════════════════════════════════════════════════════════════════════
+   Retro hi-fi
+   ══════════════════════════════════════════════════════════════════════════════ */
+:root[data-ui-style="retro"] #admin-panel {
+  --sx-print: #cfd3d9;
+  --sx-print-2: #a9afb8;
+  --sx-plate:
+    repeating-linear-gradient(90deg, rgba(255,255,255,0.012) 0 1px, transparent 1px 3px),
+    linear-gradient(180deg, #24262a 0%, #1c1e21 55%, #18191c 100%);
+  --sx-rail: linear-gradient(180deg, #1d1f22, #17181b);
+  --sx-edge: #050506;
+  --sx-rule: rgba(0,0,0,0.55);
+  --sx-rule-hi: rgba(255,255,255,0.05);
+  --sx-well: #0f1012;
+  /* (a field's and a key's edge: ≥ 3:1 on the plate, like the toasts' keys) */
+  --sx-well-edge: #74787f;
+  --fr-key-edge: #74787f;
+  --sx-well-text: #e8eaed;
+  --sx-key-pressed: linear-gradient(180deg, #151618, #202226);
+  --sx-danger-legend: #ff7a6b;      /* a key that deletes */
+  --sx-link: #ff9a5c;
+  --sx-lamp-off: #141517;
+  --sx-lamp-off-shadow: inset 0 1px 1px rgba(0,0,0,0.75), 0 1px 0 rgba(255,255,255,0.07);
+  --sx-lamp-amber: #ffb12b;
+  --sx-lamp-green: #3be16c;
+  --sx-lamp-red: #ff3d33;
+  --sx-glow-amber: 0 0 5px 1px rgba(255,177,43,0.7);
+  --sx-glow-green: 0 0 5px 1px rgba(59,225,108,0.6);
+  --sx-glow-red: 0 0 5px 1px rgba(255,61,51,0.65);
+  --sx-vfd: #6ff7e9;
+  --sx-vfd-dim: #46c9bd;
+  --sx-vfd-glass: radial-gradient(120% 160% at 50% 0%, #0b2628 0%, #061517 60%, #030c0d 100%);
+  --sx-focus: #f4f1e8;              /* keyboard focus: off-white, none of the lamps' colours */
+  background: var(--sx-plate);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  border: 1px solid var(--sx-edge);
+  border-radius: 4px;
+  box-shadow: 0 28px 72px rgba(0,0,0,0.8), inset 0 1px 0 rgba(255,255,255,0.09), inset 0 -1px 0 rgba(0,0,0,0.6);
+  color: var(--sx-print);
+}
+:root[data-theme="light"][data-ui-style="retro"] #admin-panel {
+  --sx-print: #23262b;
+  --sx-print-2: #3b4048;
+  --sx-plate:
+    repeating-linear-gradient(90deg, rgba(255,255,255,0.18) 0 1px, transparent 1px 3px),
+    linear-gradient(180deg, #e7e9ec 0%, #dcdfe2 55%, #d6d9dd 100%);
+  --sx-rail: linear-gradient(180deg, #d9dce0, #cfd2d6);
+  --sx-edge: #8c9096;
+  --sx-rule: rgba(0,0,0,0.18);
+  --sx-rule-hi: rgba(255,255,255,0.65);
+  --sx-well: #fbfbfc;
+  --sx-well-edge: #6e7279;
+  --fr-key-edge: #6e7279;
+  --sx-well-text: #1a1d22;
+  --sx-key-pressed: linear-gradient(180deg, #b9bcc1, #cfd2d6);
+  --sx-danger-legend: #a3200f;
+  --sx-link: #8a3a08;
+  --sx-lamp-off: rgba(0,0,0,0.15);
+  --sx-lamp-off-shadow: inset 0 1px 2px rgba(0,0,0,0.35);
+  --sx-lamp-amber: #d27a00;
+  --sx-lamp-green: #12a04a;
+  --sx-lamp-red: #c8321f;
+  --sx-glow-amber: 0 0 0 1px rgba(0,0,0,0.45);
+  --sx-glow-green: 0 0 0 1px rgba(0,0,0,0.45);
+  --sx-glow-red: 0 0 0 1px rgba(0,0,0,0.45);
+  --sx-focus: #17191c;              /* keyboard focus: dark on the light plate */
+  border-color: var(--sx-edge);
+  box-shadow: 0 22px 60px rgba(0,0,0,0.35), inset 0 1px 0 rgba(255,255,255,0.9), inset 0 -1px 0 rgba(0,0,0,0.18);
+}
+/* (the theme's text tokens become the plate's print inside it) */
+:root[data-ui-style="retro"] #admin-panel {
+  --text0: var(--sx-print);
+  --text1: var(--sx-print);
+  --text2: var(--sx-print-2);
+  --accent-text: var(--sx-link);
+}
+
+/* ── The header and the rail ──────────────────────────────────────────────── */
+:root[data-ui-style="retro"] #admin-panel .admin-panel-header {
+  border-bottom: 1px solid var(--sx-rule);
+  box-shadow: 0 1px 0 var(--sx-rule-hi);
+}
+:root[data-ui-style="retro"] #admin-panel :is(.admin-panel-header h2, .settings-page-title) {
+  font-family: var(--fr-face);
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--sx-print);
+}
+:root[data-ui-style="retro"] #admin-panel .settings-rail {
+  background: var(--sx-rail);
+  border-right: 1px solid var(--sx-rule);
+  box-shadow: 1px 0 0 var(--sx-rule-hi);
+}
+:root[data-ui-style="retro"] #admin-panel .settings-rail-label {
+  font-family: var(--fr-face);
+  font-weight: 700;
+  letter-spacing: 0.16em;
+  color: var(--sx-print-2);
+}
+/* A page: a key with its lamp — lit amber on the page shown, the key pressed */
+:root[data-ui-style="retro"] #admin-panel .settings-rail .admin-tab {
+  gap: 8px;
+  padding-left: 10px;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  font-family: var(--fr-face);
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  font-size: 12px;
+  color: var(--sx-print);
+}
+/* (a page's printed legends — CHECK, SCAN, UNSAVED … — go on a second line
+   when they don't fit beside its name: the name is never cut short) */
+:root[data-ui-style="retro"] #admin-panel .settings-rail .admin-tab {
+  height: auto;
+  min-height: 32px;
+  flex-wrap: wrap;
+  row-gap: 0;
+  padding-top: 3px;
+  padding-bottom: 3px;
+}
+:root[data-ui-style="retro"] #admin-panel .settings-rail .settings-rail-text { flex: 1 0 auto; min-width: max-content; }
+:root[data-ui-style="retro"] #admin-panel .settings-rail .settings-rail-badges { margin-left: auto; }
+@media (max-height: 720px) {
+  :root[data-ui-style="retro"] #admin-panel .settings-rail .admin-tab { min-height: 28px; padding-top: 2px; padding-bottom: 2px; }
+}
+:root[data-ui-style="retro"] #admin-panel .settings-rail .admin-tab::before {
+  content: "";
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--sx-lamp-off);
+  box-shadow: var(--sx-lamp-off-shadow);
+}
+:root[data-ui-style="retro"] #admin-panel .settings-rail .admin-tab:hover {
+  background: var(--fr-key-bg-hover);
+  border-color: var(--fr-key-edge);
+  color: var(--sx-print);
+}
+:root[data-ui-style="retro"] #admin-panel .settings-rail .admin-tab.active {
+  background: var(--sx-key-pressed);
+  border-color: var(--fr-key-edge);
+  box-shadow: inset 0 2px 3px rgba(0,0,0,0.5);
+  color: var(--sx-print);
+}
+:root[data-ui-style="retro"] #admin-panel .settings-rail .admin-tab.active::before {
+  background: var(--sx-lamp-amber);
+  box-shadow: var(--sx-glow-amber);
+}
+/* A page's badge: a lamp and its printed legend ("RESTART") */
+:root[data-ui-style="retro"] #admin-panel .settings-rail-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  width: auto;
+  height: auto;
+  border-radius: 0;
+  background: none;
+}
+:root[data-ui-style="retro"] #admin-panel .settings-rail-badge::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--sx-lamp-amber);
+  box-shadow: var(--sx-glow-amber);
+}
+:root[data-ui-style="retro"] #admin-panel .settings-rail-badge:is([data-kind="restart"], [data-kind="attention"])::before {
+  background: var(--sx-lamp-red);
+  box-shadow: var(--sx-glow-red);
+}
+:root[data-ui-style="retro"] #admin-panel .settings-rail-badge[data-kind="scan"]::before {
+  background: var(--sx-lamp-green);
+  box-shadow: var(--sx-glow-green);
+}
+:root[data-ui-style="retro"] #admin-panel .settings-rail-legend {
+  display: inline;
+  font-family: var(--fr-face);
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--sx-print-2);
+}
+:root[data-ui-style="retro"] #admin-panel .settings-rail-badge:is([data-kind="restart"], [data-kind="attention"]) .settings-rail-legend {
+  color: var(--sx-danger-legend);
+}
+
+/* The search: a recessed field; the results, keys with a lamp */
+:root[data-ui-style="retro"] #admin-panel .settings-search input {
+  background: var(--sx-well);
+  border-color: var(--sx-well-edge);
+  border-radius: 3px;
+  box-shadow: inset 0 1px 3px rgba(0,0,0,0.45);
+  color: var(--sx-well-text);
+}
+:root[data-ui-style="retro"] #admin-panel .settings-search input::placeholder {
+  font-family: var(--fr-face);
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  font-size: 11px;
+}
+:root[data-ui-style="retro"] #admin-panel .settings-search-key {
+  background: var(--fr-key-bg);
+  border-color: var(--fr-key-edge);
+  box-shadow: var(--fr-key-shadow);
+  color: var(--fr-key-text);
+}
+:root[data-ui-style="retro"] #admin-panel .settings-search-count {
+  font-family: var(--fr-face);
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  font-size: 11px;
+}
+:root[data-ui-style="retro"] #admin-panel .settings-search-hit {
+  position: relative;
+  padding-left: 24px;
+  border: 1px solid transparent;
+  border-radius: 4px;
+}
+:root[data-ui-style="retro"] #admin-panel .settings-search-hit::before {
+  content: "";
+  position: absolute;
+  left: 9px;
+  top: 13px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--sx-lamp-off);
+  box-shadow: var(--sx-lamp-off-shadow);
+}
+:root[data-ui-style="retro"] #admin-panel .settings-search-hit:hover { background: var(--fr-key-bg-hover); border-color: var(--fr-key-edge); }
+:root[data-ui-style="retro"] #admin-panel .settings-search-hit[aria-selected="true"] {
+  background: var(--sx-key-pressed);
+  border-color: var(--fr-key-edge);
+  box-shadow: inset 0 2px 3px rgba(0,0,0,0.5);
+}
+:root[data-ui-style="retro"] #admin-panel .settings-search-hit[aria-selected="true"]::before {
+  background: var(--sx-lamp-amber);
+  box-shadow: var(--sx-glow-amber);
+}
+:root[data-ui-style="retro"] #admin-panel .settings-search-label {
+  font-family: var(--fr-face);
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  font-size: 12.5px;
+}
+:root[data-ui-style="retro"] #admin-panel .settings-found { outline-color: var(--sx-lamp-amber); }
+/* Keyboard focus (and a link's landing): a ring in --sx-focus, 2 px off the
+   control, so the plate shows between them — not the app's blue, and none of
+   the lamps' colours (amber on / selected, green running, red alert).  The
+   app's ring is !important (app.css :focus-visible): so is this one. */
+:root[data-ui-style="retro"] #admin-panel :focus-visible,
+:root[data-ui-style="retro"] #admin-panel .settings-landing:focus {
+  outline: 2px solid var(--sx-focus) !important;
+  outline-offset: 2px !important;
+}
+
+/* ── The page: printed heads, engraved rules ─────────────────────────────── */
+:root[data-ui-style="retro"] #admin-panel .settings-scope {
+  font-family: var(--fr-face);
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  font-size: 10px;
+  border-radius: 2px;
+  border-color: var(--sx-print-2);
+  color: var(--sx-print-2);
+}
+:root[data-ui-style="retro"] #admin-panel :is(.admin-section h3, .md-group-title, .settings-fold > summary, .md-card-title, .sso-sub) {
+  font-family: var(--fr-face);
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--sx-print-2);
+}
+:root[data-ui-style="retro"] #admin-panel :is(.md-card-title, .settings-fold > summary) { color: var(--sx-print); }
+:root[data-ui-style="retro"] #admin-panel .admin-section + .admin-section {
+  border-top: 1px solid var(--sx-rule);
+  box-shadow: inset 0 1px 0 var(--sx-rule-hi);
+}
+:root[data-ui-style="retro"] #admin-panel :is(.admin-section.md-card, .service-row, .admin-ftp-pool-card, .ext-source, .admin-dir-row, .users-row, .renderer-item) {
+  background: rgba(0,0,0,0.12);
+  border: 1px solid var(--sx-rule);
+  border-radius: 3px;
+  box-shadow: inset 0 1px 0 var(--sx-rule-hi);
+}
+:root[data-theme="light"][data-ui-style="retro"] #admin-panel :is(.admin-section.md-card, .service-row, .admin-ftp-pool-card, .ext-source, .admin-dir-row, .users-row, .renderer-item) {
+  background: rgba(255,255,255,0.35);
+  border-color: rgba(0,0,0,0.22);
+}
+/* A row's legend: printed capitals (its muted aside stays as written) */
+:root[data-ui-style="retro"] #admin-panel :is(.admin-setting > label, .service-name, .users-field-label, .net-field > label) {
+  font-family: var(--fr-face);
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  font-size: 12px;
+  color: var(--sx-print);
+}
+:root[data-ui-style="retro"] #admin-panel .admin-setting-note { text-transform: none; letter-spacing: 0; font-family: inherit; font-weight: 400; }
+:root[data-ui-style="retro"] #admin-panel :is(a:not(.btn-secondary), .setting-more, .link-btn, .admin-inline-link, .settings-link, .service-link) { color: var(--sx-link); }
+
+/* ── Keys: every button on the plate ───────────────────────────────────────
+   (not the rail's pages, the inline More / links, the close key's glyph
+   alone or a switch's hidden input) */
+:root[data-ui-style="retro"] #admin-panel :is(button, a.btn-secondary):not(.admin-tab):not(.setting-more):not(.link-btn):not(.admin-inline-link):not(.settings-link):not(.source-tab) {
+  font-family: var(--fr-face);
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--fr-key-text);
+  background: var(--fr-key-bg);
+  border: 1px solid var(--fr-key-edge);
+  border-radius: 4px;
+  box-shadow: var(--fr-key-shadow);
+}
+:root[data-ui-style="retro"] #admin-panel :is(button, a.btn-secondary):not(.admin-tab):not(.setting-more):not(.link-btn):not(.admin-inline-link):not(.settings-link):not(.source-tab):hover:not(:disabled) {
+  background: var(--fr-key-bg-hover);
+  color: var(--fr-key-text);
+}
+:root[data-ui-style="retro"] #admin-panel :is(button, a.btn-secondary):not(.admin-tab):not(.setting-more):not(.link-btn):not(.admin-inline-link):not(.settings-link):not(.source-tab):active:not(:disabled) {
+  background: var(--sx-key-pressed);
+  box-shadow: inset 0 2px 3px rgba(0,0,0,0.5);
+  transform: translateY(1px);
+}
+/* (a key that deletes: its legend red) */
+:root[data-ui-style="retro"] #admin-panel :is(.btn-danger, .btn-danger-action, .btn-delete, .sf-delete, #btn-cache-clear-all) {
+  color: var(--sx-danger-legend) !important;
+}
+/* Local path / Network share: a two-position key pair, the chosen one's lamp lit */
+:root[data-ui-style="retro"] #admin-panel .source-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-family: var(--fr-face);
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  font-size: 11.5px;
+  color: var(--fr-key-text);
+  background: var(--fr-key-bg);
+  border: 1px solid var(--fr-key-edge);
+  box-shadow: var(--fr-key-shadow);
+}
+:root[data-ui-style="retro"] #admin-panel .source-tab::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--sx-lamp-off);
+  box-shadow: var(--sx-lamp-off-shadow);
+}
+:root[data-ui-style="retro"] #admin-panel .source-tab.active {
+  background: var(--sx-key-pressed);
+  box-shadow: inset 0 2px 3px rgba(0,0,0,0.5);
+  color: var(--fr-key-text);
+}
+:root[data-ui-style="retro"] #admin-panel .source-tab.active::before { background: var(--sx-lamp-amber); box-shadow: var(--sx-glow-amber); }
+
+/* ── Fields: recessed wells (editable: no VFD) ──────────────────────────────── */
+:root[data-ui-style="retro"] #admin-panel :is(input[type="text"], input[type="number"], input[type="password"], input[type="url"], input[type="search"], input:not([type]), select, textarea):not(#settings-search) {
+  background: var(--sx-well);
+  border: 1px solid var(--sx-well-edge);
+  border-radius: 3px;
+  box-shadow: inset 0 1px 3px rgba(0,0,0,0.45);
+  color: var(--sx-well-text);
+}
+:root[data-ui-style="retro"] #admin-panel select option,
+:root[data-ui-style="retro"] #admin-panel select optgroup { background: var(--sx-well); color: var(--sx-well-text); }
+
+/* A box (on / off): a small key with a lamp — lit amber when on */
+:root[data-ui-style="retro"] #admin-panel :is(.admin-setting, .users-enabled, .users-lib-item) input[type="checkbox"] {
+  width: 18px;
+  height: 18px;
+  border: 1px solid var(--fr-key-edge);
+  border-radius: 3px;
+  background: var(--fr-key-bg);
+  box-shadow: var(--fr-key-shadow);
+}
+:root[data-ui-style="retro"] #admin-panel :is(.admin-setting, .users-enabled, .users-lib-item) input[type="checkbox"]::after {
+  content: "";
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 6px;
+  height: 6px;
+  margin: -3px 0 0 -3px;
+  border: 0;
+  border-radius: 50%;
+  transform: none;
+  background: var(--sx-lamp-off);
+  box-shadow: var(--sx-lamp-off-shadow);
+}
+:root[data-ui-style="retro"] #admin-panel :is(.admin-setting, .users-enabled, .users-lib-item) input[type="checkbox"]:checked {
+  background: var(--sx-key-pressed);
+  border-color: var(--fr-key-edge);
+  box-shadow: inset 0 2px 3px rgba(0,0,0,0.45);
+}
+:root[data-ui-style="retro"] #admin-panel :is(.admin-setting, .users-enabled, .users-lib-item) input[type="checkbox"]:checked::after {
+  background: var(--sx-lamp-amber);
+  box-shadow: var(--sx-glow-amber);
+}
+:root[data-ui-style="retro"] #admin-panel :is(.admin-setting, .users-enabled, .users-lib-item) input[type="checkbox"]:hover { border-color: var(--fr-key-edge); }
+/* (light theme: a box that is on is a key pushed into a dark recess, its lamp
+   lit inside — on and off differ by far more than the lamp alone, ≥ 3:1) */
+:root[data-theme="light"][data-ui-style="retro"] #admin-panel :is(.admin-setting, .users-enabled, .users-lib-item) input[type="checkbox"]:checked {
+  background: linear-gradient(180deg, #2a2c30, #3b3e43);
+  border-color: #2a2c30;
+}
+
+/* A service's switch: a slide switch; its knob a key whose lamp is lit amber when on */
+:root[data-ui-style="retro"] #admin-panel .service-toggle .slider {
+  background: var(--sx-well);
+  border: 1px solid var(--sx-well-edge);
+  border-radius: 4px;
+  box-shadow: inset 0 1px 3px rgba(0,0,0,0.55);
+}
+:root[data-ui-style="retro"] #admin-panel .service-toggle input:checked + .slider { background: var(--sx-well); }
+:root[data-ui-style="retro"] #admin-panel .service-toggle .slider::after {
+  top: 2px;
+  left: 2px;
+  width: 18px;
+  height: 18px;
+  box-sizing: border-box;
+  border: 1px solid var(--fr-key-edge);
+  border-radius: 3px;
+  background:
+    radial-gradient(circle at 50% 50%, var(--sx-lamp-off) 0 3px, transparent 3.5px),
+    var(--fr-key-bg);
+  box-shadow: var(--fr-key-shadow);
+}
+:root[data-ui-style="retro"] #admin-panel .service-toggle input:checked + .slider::after {
+  background:
+    radial-gradient(circle at 50% 50%, var(--sx-lamp-amber) 0 3px, rgba(0,0,0,0.45) 3.5px 4px, transparent 4.5px),
+    var(--fr-key-bg);
+}
+:root[data-ui-style="retro"] #admin-panel .service-toggle input:focus-visible + .slider { outline: 2px solid var(--sx-focus); outline-offset: 2px; }
+
+/* A service's state: a lamp and its legend — green while it is on and
+   running, unlit while it is off; "restart pending" a red lamp, printed */
+:root[data-ui-style="retro"] #admin-panel :is(.service-status, .service-pending) {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  font-family: var(--fr-face);
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--sx-print-2);
+}
+:root[data-ui-style="retro"] #admin-panel :is(.service-status, .service-pending)::before {
+  content: "";
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--sx-lamp-off);
+  box-shadow: var(--sx-lamp-off-shadow);
+}
+:root[data-ui-style="retro"] #admin-panel .service-row:not(.is-pending) .service-status.is-on::before {
+  background: var(--sx-lamp-green);
+  box-shadow: var(--sx-glow-green);
+}
+:root[data-ui-style="retro"] #admin-panel .service-row:not(.is-pending) .service-status.is-on { color: var(--sx-print); }
+:root[data-ui-style="retro"] #admin-panel .service-pending { margin-left: 14px; color: var(--sx-danger-legend); }
+:root[data-ui-style="retro"] #admin-panel .service-pending::before { background: var(--sx-lamp-red); box-shadow: var(--sx-glow-red); }
+/* The restart banner: an alert — a red lamp, the legend printed */
+:root[data-ui-style="retro"] #admin-panel .services-restart-banner.is-active {
+  background: rgba(0,0,0,0.18);
+  border: 1px solid var(--sx-rule);
+  border-radius: 3px;
+  color: var(--sx-print);
+}
+:root[data-theme="light"][data-ui-style="retro"] #admin-panel .services-restart-banner.is-active { background: rgba(255,255,255,0.4); }
+:root[data-ui-style="retro"] #admin-panel .services-restart-banner::before {
+  content: "";
+  order: -2;
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--sx-lamp-red);
+  box-shadow: var(--sx-glow-red);
+}
+:root[data-ui-style="retro"] #admin-panel .services-restart-banner::after {
+  content: "Restart pending";
+  content: "Restart pending" / "";
+  order: -1;
+  flex: none;
+  font-family: var(--fr-face);
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--sx-danger-legend);
+}
+/* Unsaved changes: engaged — an amber lamp */
+:root[data-ui-style="retro"] #admin-panel .form-unsaved-bar {
+  background: rgba(0,0,0,0.18);
+  border: 1px solid var(--sx-rule);
+  border-radius: 3px;
+}
+:root[data-theme="light"][data-ui-style="retro"] #admin-panel .form-unsaved-bar { background: rgba(255,255,255,0.4); }
+:root[data-ui-style="retro"] #admin-panel .form-unsaved-text {
+  font-family: var(--fr-face);
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  font-size: 11px;
+}
+:root[data-ui-style="retro"] #admin-panel .form-unsaved-text::before { background: var(--sx-lamp-amber); box-shadow: var(--sx-glow-amber); }
+/* A save that failed: an alert */
+:root[data-ui-style="retro"] #admin-panel .admin-setting-saved.is-err { color: var(--sx-danger-legend); }
+
+/* ── Read-only readouts: the VFD ───────────────────────────────────────────── */
+:root[data-ui-style="retro"] #admin-panel .stat-card {
+  background: var(--sx-vfd-glass);
+  border: 2px solid #050607;
+  border-radius: 4px;
+  box-shadow: inset 0 2px 8px rgba(0,0,0,0.8), 0 1px 0 var(--sx-rule-hi);
+}
+:root[data-ui-style="retro"] #admin-panel .stat-card .stat-value {
+  font-family: var(--fr-face);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.04em;
+  color: var(--sx-vfd) !important;
+  text-shadow: 0 0 8px rgba(111,247,233,0.45);
+}
+:root[data-ui-style="retro"] #admin-panel .stat-card .stat-label {
+  font-family: var(--fr-face);
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--sx-vfd-dim);
+}
+:root[data-ui-style="retro"] #admin-panel :is(#about-version, #about-db-version) {
+  display: inline-block;
+  padding: 1px 8px;
+  border-radius: 3px;
+  background: var(--sx-vfd-glass);
+  border: 1px solid #050607;
+  box-shadow: inset 0 1px 4px rgba(0,0,0,0.8);
+  font-family: var(--fr-face);
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  color: var(--sx-vfd);
+  text-shadow: 0 0 6px rgba(111,247,233,0.45);
+}

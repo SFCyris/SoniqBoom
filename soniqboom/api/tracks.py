@@ -15,6 +15,7 @@ import urllib.parse
 from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from typing import Annotated
 
 import httpx
 from fastapi import APIRouter, Cookie, HTTPException, Query, Request, Response
@@ -323,7 +324,7 @@ from soniqboom.core.data import (
     delete_track, get_track, track_count,
     set_rating, get_rating, get_ratings_batch, get_all_ratings,
     record_play, get_play_stats, get_play_stats_batch, get_all_play_stats,
-    ft_search, ft_search_dicts,
+    ft_search, ft_search_dicts, and_predicates,
 )
 from soniqboom.core import access as _access
 from soniqboom.core import search_values
@@ -1014,7 +1015,7 @@ def lyrics_cache_size() -> int:
 def clear_lyrics_cache() -> int:
     """Empty the resolved-lyrics cache (and the remembered misses); return how
     many resolved entries were dropped.  The next LYRICS open re-resolves
-    online (used by Admin → System → Cache)."""
+    online (used by Settings › Storage & backup › Other caches)."""
     n = len(_lyrics_cache)
     _lyrics_cache.clear()
     _lyrics_miss.clear()
@@ -1176,6 +1177,416 @@ _ALLOWED_SORT_KEYS = {
     "title", "artist", "album_artist", "album", "format",
 }
 
+# The columns a drill-down (``GET /api/tracks`` with exact predicates) also
+# sorts by, though the store keeps no sorted index for them: Track (disc, then
+# track number; no track number last) and Location (the path).  All Tracks and
+# the search keep their indexed keys only (``_ALLOWED_SORT_KEYS``).
+_DRILL_SORT_KEYS = frozenset({"track_number", "path"})
+
+
+# [drill-sort:begin] — tests/test_list_sort_parity.py checks it against library.js [list-sort]
+def _drill_lex(v) -> str:
+    """Location's key: library.js ``_lexKey`` (store ``_lex_key``) — trimmed
+    (Python's whitespace), lower-cased, a blank value after every other one;
+    lone surrogates (a file name's undecodable bytes) read as U+FFFD, as the
+    browser gets them (``_json_safe``)."""
+    from soniqboom.core.store import _EMPTY_SORT_KEY
+    if not v:
+        return _EMPTY_SORT_KEY
+    v = v if isinstance(v, str) else str(v)
+    if not v.isascii():
+        v = _LONE_SURROGATE.sub("�", v)
+    return v.strip().lower() or _EMPTY_SORT_KEY
+
+
+def _drill_track_key(tn, dn) -> tuple:
+    """Track's key of a track numbered ``tn`` on disc ``dn``: library.js
+    ``_trackNoKey`` — (disc, track number), a missing disc as 0, no track
+    number after every number."""
+    from soniqboom.core.store import _NO_VALUE_KEY, _num_key
+    n = _num_key(tn)
+    if n == _NO_VALUE_KEY:
+        return (_NO_VALUE_KEY, _NO_VALUE_KEY)
+    d = _num_key(dn)
+    return (0 if d == _NO_VALUE_KEY else d, n)
+
+
+# What a drill's sort reads of one track (``_drill_snapshot``): Location its
+# path, Track (track number, disc number).  ``_GONE``: the store no longer
+# held the id.
+_GONE = object()
+_MISSING = object()                 # (``_same_snapshot``: an id the kept snapshot lacks)
+
+
+def _drill_field(t: dict, key: str):
+    if key == "path":
+        return t.get("path")
+    return (t.get("track_number"), t.get("disc_number"))
+
+
+# Sorting is done in runs of _SORT_RUN, merged block by block: no single C
+# call (a list.sort holds the GIL to its end — str comparisons never return to
+# the interpreter) runs over more than ~2 × _SORT_RUN items, so the event loop
+# gets the GIL back every few ms while a worker thread sorts 500k paths.
+_SORT_RUN = 8192
+
+
+def _merge_runs(a: list, b: list, block: int) -> list:
+    """Sorted, distinct ``a`` and ``b`` merged — ``block`` items of each at a time."""
+    from bisect import bisect_right
+    out: list = []
+    i = j = 0
+    na, nb = len(a), len(b)
+    while i < na and j < nb:
+        ae = min(i + block, na)
+        be = min(j + block, nb)
+        t = a[ae - 1] if a[ae - 1] < b[be - 1] else b[be - 1]
+        ia = bisect_right(a, t, i, ae)
+        jb = bisect_right(b, t, j, be)
+        part = a[i:ia]
+        part += b[j:jb]
+        part.sort()                                     # (two runs: a merge)
+        out += part
+        i, j = ia, jb
+    out += a[i:]
+    out += b[j:]
+    return out
+
+
+def _sort_in_runs(xs: list, run: int | None = None) -> list:
+    """``sorted(xs)`` for distinct items — in runs of ``run`` (``_SORT_RUN``),
+    merged pairwise."""
+    run = run or _SORT_RUN
+    if len(xs) <= run:
+        return sorted(xs)
+    runs = []
+    for i in range(0, len(xs), run):
+        r = xs[i:i + run]
+        r.sort()
+        runs.append(r)
+    while len(runs) > 1:
+        runs = [_merge_runs(runs[k], runs[k + 1], run) if k + 1 < len(runs) else runs[k]
+                for k in range(0, len(runs), 2)]
+    return runs[0]
+
+
+def _drill_order_of(ids: list, vals: list, key: str) -> list[str]:
+    """``ids`` (values ``vals``, from ``_drill_field``; ``_GONE`` left out) in
+    column ``key``'s ascending order, ties by id — descending is this list
+    reversed, exactly as the browser sorts a list (library.js ``[list-sort]``
+    ``_sortRows``).  Runs in a worker thread: reads nothing but its arguments.
+
+    (Location sorts one string per track, ``key + NUL + id`` — a key or id
+    holding a NUL sorts as pairs instead; Track groups the ids by their few
+    distinct keys.)"""
+    from soniqboom.core.store import _EMPTY_SORT_KEY as blank
+    if key == "path":
+        cat = []
+        add = cat.append
+        for tid, p in zip(ids, vals):
+            if p is _GONE:
+                continue
+            if p:
+                if p.__class__ is not str:
+                    p = str(p)
+                if not p.isascii():
+                    p = _LONE_SURROGATE.sub("�", p)
+                k = p.strip().lower() or blank
+            else:
+                k = blank
+            if "\0" in k or "\0" in tid:
+                pairs = [(_drill_lex(v), t) for t, v in zip(ids, vals) if v is not _GONE]
+                return [t for _k, t in _sort_in_runs(pairs)]
+            add(k + "\0" + tid)
+        return [x.rpartition("\0")[2] for x in _sort_in_runs(cat)]
+    groups: dict = {}
+    memo: dict = {}
+    for tid, raw in zip(ids, vals):
+        if raw is _GONE:
+            continue
+        try:
+            k = memo.get(raw)
+        except TypeError:                               # (an unhashable raw value)
+            k = _drill_track_key(*raw)
+        else:
+            if k is None:
+                k = memo[raw] = _drill_track_key(*raw)
+        g = groups.get(k)
+        if g is None:
+            groups[k] = [tid]
+        else:
+            g.append(tid)
+    out: list[str] = []
+    for k in sorted(groups):
+        out += _sort_in_runs(groups[k])
+    return out
+
+
+def drill_sort_ids(tracks: dict, ids, key: str) -> list[str]:
+    """``ids`` in column ``key``'s ascending order (``track_number`` /
+    ``path``), read from ``tracks`` — ``_drill_order_of`` at once (the
+    server's drills read their snapshot in slices: ``_drill_order``).  Ids
+    ``tracks`` doesn't hold are left out."""
+    ids = list(ids)
+    get = tracks.get
+    vals = [_drill_field(t, key) if (t := get(tid)) is not None else _GONE for tid in ids]
+    return _drill_order_of(ids, vals, key)
+# [drill-sort:end]
+
+
+# A drill's sorted ids, kept for its next pages (each page would otherwise sort
+# the whole set again): every match of its predicates, duplicates included.
+# ``_drill_orders``: (predicates, key, store) → {"ver": the store's version the
+# order was read at (None: a read a write landed during), "ids" / "vals": what
+# the sort read, "order": ids, "shown": {hide_dups: (the left-out set,
+# ``_browse_seq``, the ids the list shows)}}.  A write moves the version
+# (``_drill_version``): the next page reads the snapshot again (in slices, on the loop) and
+# sorts it in a worker thread — unless it equals the kept one (a write this
+# drill's set and sort column don't see): then the order is kept.  The left-out
+# ids (availability Hide, hidden duplicates, an account's access) move without
+# a browse write, so they are applied per page — by identity against the kept
+# set, else again.  ``_drill_pending``: the build under way for (drill,
+# version) — requests for it wait for that one.
+_DRILL_ORDER_MAX = 8
+_DRILL_SLICE = 8192                 # (ids read / filtered per turn of the event loop)
+_DRILL_TRIES = 2                    # (reads a write may interrupt, before one that serves)
+_drill_orders: OrderedDict = OrderedDict()
+_drill_pending: dict = {}
+
+
+def clear_drill_orders() -> None:
+    """Forget every kept drill order (tests: a new store can reuse an old
+    one's ``id`` and sequence numbers)."""
+    _drill_orders.clear()
+    _drill_pending.clear()
+
+
+def _drill_version(store, preds: dict) -> tuple:
+    """What a drill's sorted order depends on: its set (the browse state and
+    what else its predicates read — ``volatile_key``) and its tracks' paths /
+    track and disc numbers (browse writes).  Hide, an account's access and the
+    duplicates' primaries are applied per page (``_drill_shown``)."""
+    return (store._browse_seq, store.volatile_key(preds))
+
+
+async def _drill_snapshot(store, ids: list, key: str) -> list:
+    """What the sort of ``ids`` reads (``_drill_field``), a slice of
+    ``_DRILL_SLICE`` ids per turn of the event loop (no store dict is read
+    off the loop, none for long on it)."""
+    vals: list = []
+    for i in range(0, len(ids), _DRILL_SLICE):
+        if i:
+            await asyncio.sleep(0)
+        get = store._tracks.get
+        part = ids[i:i + _DRILL_SLICE]
+        if key == "path":                               # (_drill_field, written out: no call per id)
+            vals += [t.get("path") if (t := get(tid)) is not None else _GONE for tid in part]
+        else:
+            vals += [(t.get("track_number"), t.get("disc_number"))
+                     if (t := get(tid)) is not None else _GONE for tid in part]
+    return vals
+
+
+def _same_snapshot(ids: list, vals: list, kids: list, kvals: list) -> bool:
+    """Whether ``ids`` / ``vals`` read what ``kids`` / ``kvals`` did — the same
+    ids with the same values (compared a slice at a time; in another order
+    through a map of the kept ones)."""
+    n = len(ids)
+    if n != len(kids):
+        return False
+    S = _SORT_RUN
+    if all(ids[i:i + S] == kids[i:i + S] for i in range(0, n, S)):
+        return all(vals[i:i + S] == kvals[i:i + S] for i in range(0, n, S))
+    old: dict = {}
+    for i in range(0, n, S):
+        old.update(zip(kids[i:i + S], kvals[i:i + S]))
+    get = old.get
+    return len(old) == n and all((o := get(t, _MISSING)) is v or (o is not _MISSING and o == v)
+                                 for t, v in zip(ids, vals))
+
+
+def _drill_sort_snapshot(ids: list, vals: list, key: str, kept) -> list[str]:
+    """The order of ``ids`` / ``vals`` — the ``kept`` entry's own when it read
+    the same (worker thread: reads only its arguments)."""
+    if kept is not None and _same_snapshot(ids, vals, kept["ids"], kept["vals"]):
+        return kept["order"]
+    return _drill_order_of(ids, vals, key)
+
+
+async def _drill_build(store, preds: dict, key: str, mkey, ver, strict: bool):
+    """Read and sort the drill (``_drill_orders`` entry), or None when a
+    write landed while it was read (``strict``) — read again."""
+    ids = store.filter_track_ids(**preds)
+    vals = await _drill_snapshot(store, ids, key)
+    if strict and _drill_version(store, preds) != ver:
+        return None
+    kept = _drill_orders.get(mkey)
+    order = await asyncio.to_thread(_drill_sort_snapshot, ids, vals, key, kept)
+    entry = {"ver": ver if strict else None, "ids": ids, "vals": vals, "order": order,
+             "shown": {}}
+    if kept is not None and order is kept["order"]:
+        entry["shown"] = kept["shown"]                  # (same ids: same filtered lists)
+    cur = _drill_orders.get(mkey)
+    if (cur is not None and cur is not kept and cur["ver"] is not None
+            and cur["ver"] == _drill_version(store, preds)):
+        return entry                                    # (a newer build is kept: leave it)
+    _drill_orders[mkey] = entry
+    _drill_orders.move_to_end(mkey)
+    while len(_drill_orders) > _DRILL_ORDER_MAX:
+        _drill_orders.popitem(last=False)
+    return entry
+
+
+def _drill_done(pk, task) -> None:
+    _drill_pending.pop(pk, None)
+    if not task.cancelled():
+        task.exception()                                # (retrieved: no "never retrieved" log)
+
+
+async def _drill_order(store, preds: dict, key: str) -> dict:
+    """The ``_drill_orders`` entry of the drill ``preds`` sorted by ``key``,
+    read at the store's current version: kept, else built (shared by the
+    requests that ask meanwhile).  A write landing while it is read or sorted:
+    read again (``_DRILL_TRIES`` times); when writes keep landing, the newest
+    order read whole between two writes is served — or, when a write landed
+    during every read, the last read (some of its values from before the
+    write that landed during it)."""
+    try:
+        pkey = repr(sorted(preds.items()))
+    except TypeError:                                   # (unorderable names: never)
+        pkey = repr(preds)
+    mkey = (pkey, key, id(store))
+    whole = None                                        # (newest read between two writes)
+    for attempt in range(_DRILL_TRIES + 1):
+        ver = _drill_version(store, preds)
+        got = _drill_orders.get(mkey)
+        if got is not None and got["ver"] == ver:
+            _drill_orders.move_to_end(mkey)
+            return got
+        strict = attempt < _DRILL_TRIES
+        if not strict and whole is not None:
+            return whole
+        pk = (mkey, ver, strict)
+        task = _drill_pending.get(pk)
+        if task is None:
+            task = asyncio.ensure_future(_drill_build(store, preds, key, mkey, ver, strict))
+            _drill_pending[pk] = task
+            task.add_done_callback(lambda t, pk=pk: _drill_done(pk, t))
+        entry = await asyncio.shield(task)
+        if entry is None:
+            continue                                    # (a write during the read)
+        if not strict or entry["ver"] == _drill_version(store, preds):
+            return entry
+        whole = entry
+    return whole
+
+
+async def _drill_shown(store, entry: dict, hide_dups: bool, excl, swap) -> list:
+    """The ids of ``entry``'s order the list shows: without what it leaves out
+    now (``store._invisible``: Hide, hidden duplicates, an account's access) —
+    filtered a slice per turn of the event loop, kept by the left-out set's
+    identity and ``_browse_seq`` (Hide's and an account's sets are the
+    request's, a new one whenever they change; the hidden duplicates' set
+    changes in place, with a ``_browse_seq`` bump)."""
+    order = entry["order"]
+    shown = order
+    for _ in range(_DRILL_TRIES + 1):
+        inv = store._invisible(hide_dups, excl, swap if hide_dups else None)
+        if not inv:
+            return order
+        seq = store._browse_seq
+        got = entry["shown"].get(hide_dups)
+        if got is not None and got[0] is inv and got[1] == seq:
+            return got[2]
+        shown = []
+        for i in range(0, len(order), _DRILL_SLICE):
+            if i:
+                await asyncio.sleep(0)
+            shown += [tid for tid in order[i:i + _DRILL_SLICE] if tid not in inv]
+        if store._browse_seq == seq:                    # (``inv`` itself changes only with it)
+            entry["shown"][hide_dups] = (inv, seq, shown)   # (holds ``inv``: identity stays valid)
+            return shown
+    return shown                                        # (writes kept landing: the last filter)
+
+
+def _drill_page(store, shown: list, descending: bool, offset: int, limit: int) -> list[dict]:
+    """Rows ``offset``… of the drill's shown ids — the same set as
+    ``/api/tracks/count``'s ``visible``; descending is the exact reverse."""
+    n = len(shown)
+    off = max(0, int(offset))
+    lim = max(0, int(limit))
+    if descending:
+        stop = n - off
+        page = shown[max(0, stop - lim):stop][::-1] if stop > 0 else []
+    else:
+        page = shown[off:off + lim]
+    tracks = store._tracks
+    return [store._meta_dict(tid) for tid in page if tid in tracks]
+
+
+def exact_predicates(*, artist=None, album_artist=None, album=None, genre=None,
+                     scene_group=None, format=None, composer=None, game=None,
+                     platform=None, party=None, compo=None,
+                     year_min=None, year_max=None, track_min=None, track_max=None,
+                     disc_min=None, disc_max=None, length_min=None, length_max=None,
+                     rating_min=None, rating_max=None, plays_min=None, plays_max=None,
+                     added=None, played=None, untagged=None) -> dict:
+    """The structured filter fields of a drill-down as ``TrackStore.
+    filter_tracks`` predicates — the one mapping ``GET /api/tracks``,
+    ``/api/tracks/count``, ``/api/tracks/shuffled`` and the scene branch of
+    ``/api/search/filter`` share, so a list, its total and its shuffle resolve
+    the same set.
+
+    Every name is matched EXACTLY as the browse list that counts it:
+    ``artist`` / ``album_artist`` / ``album`` / ``genre`` / ``scene_group`` the
+    case-insensitive tag value (``genre=Rock`` is not "Rock and Roll" — the
+    search box's ``genre:`` is a word start, ``genre_match``); ``composer`` /
+    ``game`` / ``platform`` / ``party`` one entry of a scene browse view
+    (``store.FACETS``), ``compo`` (with ``party`` only) one competition of it.
+    ``format`` is the one exception, as ``GET /api/tracks?format=`` always
+    read it: a format name, else a file extension or a family (``mod``,
+    ``tracker``, ``lossless`` — ``_format_ids``).  The ranges are inclusive;
+    ``added`` / ``played`` are time specs (``core/search_values``).  None and
+    ``""`` mean "not given"."""
+    out: dict = {}
+    for name, val in (("artist", artist), ("album_artist", album_artist),
+                      ("album", album), ("genre", genre),
+                      ("scene_group", scene_group), ("format_", format),
+                      # (a scene browse view's entry — /library/composers …)
+                      ("composer_is", composer), ("game_is", game),
+                      ("platform", platform), ("party_is", party),
+                      ("compo_is", compo if party else None),
+                      ("year_min", year_min), ("year_max", year_max),
+                      ("track_min", track_min), ("track_max", track_max),
+                      ("disc_min", disc_min), ("disc_max", disc_max),
+                      ("length_min", length_min), ("length_max", length_max),
+                      ("rating_min", rating_min), ("rating_max", rating_max),
+                      ("plays_min", plays_min), ("plays_max", plays_max),
+                      ("added", added), ("played", played),
+                      ("untagged", untagged)):
+        if val is not None and val != "":
+            out[name] = val
+    return out
+
+
+async def _drill_predicates(q, uid, **fields) -> dict | None:
+    """``GET /api/tracks`` / ``/count``'s drill-down predicates: the exact
+    ``fields`` (``exact_predicates``) and the search-box text ``q``
+    (``search_predicates``; a track must match both — ``and_predicates``),
+    with the listener's ``uid`` where they read plays, once the indexes they
+    read are built.  None when none was given (the plain list)."""
+    from soniqboom.core.data import search_indexes_for, with_uid
+    preds = exact_predicates(**fields)
+    q = q if isinstance(q, str) else None
+    if not preds and not q:
+        return None
+    if q:
+        from soniqboom.api.search import search_predicates
+        preds = and_predicates(search_predicates(q), preds)
+    preds = with_uid(preds, uid if isinstance(uid, str) else None)
+    await search_indexes_for(preds)
+    return preds
+
 
 @router.get("")
 async def list_tracks(
@@ -1193,7 +1604,8 @@ async def list_tracks(
         None,
         description=(
             "Sort key: added (default, newest first), year, duration, bpm, "
-            "title, artist, album, format."
+            "title, artist, album_artist, album, format; a drill-down "
+            "(exact predicates) also track_number and path."
         ),
     ),
     order: str | None = Query(
@@ -1216,8 +1628,55 @@ async def list_tracks(
     fields: str | None = Query(
         None, description="'list': rows without the fields no list reads "
                           "(``search_sets.LIST_DROP``)."),
+    # The drill-downs' exact predicates (``exact_predicates``; plain defaults:
+    # a direct call that leaves them out gets None, not a Query marker).
+    artist: str | None = None,
+    album_artist: str | None = None,
+    album: str | None = None,
+    genre: str | None = None,
+    scene_group: str | None = None,
+    composer: str | None = None,
+    game: str | None = None,
+    platform: str | None = None,
+    party: str | None = None,
+    compo: str | None = None,
+    year_min: int | None = None,
+    year_max: int | None = None,
+    track_min: int | None = None,
+    track_max: int | None = None,
+    disc_min: int | None = None,
+    disc_max: int | None = None,
+    length_min: int | None = None,
+    length_max: int | None = None,
+    rating_min: int | None = None,
+    rating_max: int | None = None,
+    plays_min: int | None = None,
+    plays_max: int | None = None,
+    added: str | None = None,
+    played: str | None = None,
+    q: Annotated[str | None, Query(max_length=search_values.QUERY_MAX_LEN)] = None,
+    uid: str | None = _Depends(_optional_listener_uid),
 ):
     """Return all tracks (paginated), sorted by added_at desc by default.
+
+    **Exact drill-downs** (``artist``, ``album_artist``, ``album``, ``genre``,
+    ``scene_group``, ``composer``, ``game``, ``platform``, ``party`` +
+    ``compo``, the inclusive ``year_*`` / ``track_*`` / ``disc_*`` /
+    ``length_*`` / ``rating_*`` / ``plays_*`` ranges, ``added`` / ``played``
+    time specs — ``exact_predicates``; ``q``: search-box text, its operators'
+    own semantics, ``search_predicates``): the matching tracks, windowed by
+    ``offset`` / ``limit`` and sorted by ``sort`` / ``order`` over the WHOLE
+    set (the same sorted indexes as All Tracks; deeper pages resume a kept
+    walk — ``store._FilterWalk``) — or by ``track_number`` / ``path``, which
+    only a drill-down sorts by (``_drill_order`` / ``_drill_shown`` /
+    ``_drill_page``: the browser's order for those columns, the sorted ids
+    kept for the next pages).  ``GET /api/tracks/count`` with the same
+    parameters answers the list's length (``visible``).  The same exclusions
+    as the plain list apply: the account's library access, hidden
+    duplicates, the tracks the availability settings hide (``hidden``) —
+    and rows of tracks that can't play now carry ``offline`` (Mark).
+    ``format`` and ``untagged`` combine with them.  Without any of them the
+    reply is the plain list, unchanged.
 
     ``playable=1`` is for the play queue: it leaves out the tracks that can't
     play right now (Settings → Tracks on unavailable drives: Mark / Hide) and
@@ -1265,6 +1724,41 @@ async def list_tracks(
     excl = availability.hidden(store)
     hide_dups = bool(store.get_config("filter_duplicates", False))
     swap = availability.primary_swap(store, dedup=hide_dups)
+    preds = await _drill_predicates(
+        q, uid, artist=artist, album_artist=album_artist, album=album, genre=genre,
+        scene_group=scene_group, composer=composer, game=game, platform=platform,
+        party=party, compo=compo, year_min=year_min, year_max=year_max,
+        track_min=track_min, track_max=track_max, disc_min=disc_min, disc_max=disc_max,
+        length_min=length_min, length_max=length_max, rating_min=rating_min,
+        rating_max=rating_max, plays_min=plays_min, plays_max=plays_max,
+        added=added, played=played)
+    if preds is not None:
+        # An exact drill-down: the store's predicate resolver, windowed and
+        # sorted over the whole matching set (never the search-set store,
+        # whose ``genre:`` / ``artist:`` … are word-start / corrected matches).
+        preds = and_predicates(preds, exact_predicates(format=format, untagged=untagged))
+
+        # (Track / Location: sorted here — ``_drill_order``, kept per drill,
+        # sorted in a worker thread; what the list leaves out applied per page)
+        drill_sort = sort if sort in _DRILL_SORT_KEYS else None
+        if drill_sort:
+            shown = await _drill_shown(store, await _drill_order(store, preds, drill_sort),
+                                       hide_dups, excl, swap)
+
+        def fetch(off, lim):
+            if drill_sort:
+                return _drill_page(store, shown, sort_order == "desc", off, lim)
+            return store.filter_tracks(
+                **preds, limit=lim, offset=off, filter_duplicates=hide_dups,
+                sort_by=sort_by, sort_order=sort_order, exclude=excl, swap=swap)
+        if playable:
+            page = await availability.player_page_async(fetch, offset, limit, store,
+                                                        after=after)
+            return Response(content=json_bytes(search_sets.for_fields(page, fields)),
+                            media_type="application/json")
+        dicts = search_sets.for_fields(availability.mark_rows(fetch(offset, limit), store),
+                                       fields)
+        return Response(content=json_bytes(dicts), media_type="application/json")
     if playable:
         from soniqboom.core.data import _parse_tag_query, search_indexes_for
         parsed = _parse_tag_query(query)
@@ -1287,8 +1781,46 @@ async def list_tracks(
 
 
 @router.get("/count")
-async def count_tracks():
-    """Library size.
+async def count_tracks(
+    artist: str | None = None,
+    album_artist: str | None = None,
+    album: str | None = None,
+    genre: str | None = None,
+    scene_group: str | None = None,
+    composer: str | None = None,
+    game: str | None = None,
+    platform: str | None = None,
+    party: str | None = None,
+    compo: str | None = None,
+    format: str | None = None,
+    year_min: int | None = None,
+    year_max: int | None = None,
+    track_min: int | None = None,
+    track_max: int | None = None,
+    disc_min: int | None = None,
+    disc_max: int | None = None,
+    length_min: int | None = None,
+    length_max: int | None = None,
+    rating_min: int | None = None,
+    rating_max: int | None = None,
+    plays_min: int | None = None,
+    plays_max: int | None = None,
+    added: str | None = None,
+    played: str | None = None,
+    untagged: Annotated[str | None,
+                        Query(pattern="^(artist|album_artist|album|genre)$")] = None,
+    q: Annotated[str | None, Query(max_length=search_values.QUERY_MAX_LEN)] = None,
+    uid: str | None = _Depends(_optional_listener_uid),
+):
+    """Library size — or, with ``GET /api/tracks``' drill-down parameters
+    (any of its predicates, ``format`` / ``untagged`` included), the size of
+    that drill-down: ``visible`` is exactly how many rows ``GET /api/tracks``
+    with the same parameters pages through (the same exclusions — library
+    access, hidden duplicates, the availability settings' Hide), ``count``
+    how many of the account's tracks match before hidden duplicates and Hide
+    leave some out.
+
+    Without parameters — the library size:
 
     ``count`` is the raw number of indexed tracks.  ``visible`` is how many rows
     the All-Tracks LIST actually serves: with the "hide duplicates" setting on,
@@ -1302,6 +1834,31 @@ async def count_tracks():
     from soniqboom.core import availability
     from soniqboom.core.store import get_store
     store = get_store()
+    preds = await _drill_predicates(
+        q, uid, artist=artist, album_artist=album_artist, album=album, genre=genre,
+        scene_group=scene_group, composer=composer, game=game, platform=platform,
+        party=party, compo=compo, format=format, year_min=year_min, year_max=year_max,
+        track_min=track_min, track_max=track_max, disc_min=disc_min, disc_max=disc_max,
+        length_min=length_min, length_max=length_max, rating_min=rating_min,
+        rating_max=rating_max, plays_min=plays_min, plays_max=plays_max,
+        added=added, played=played,
+        untagged=untagged if isinstance(untagged, str) else None)
+    if preds is not None:
+        # (the drill-down's size: the set ``filter_tracks`` pages — ``result_ids``)
+        hide_dups = bool(store.get_config("filter_duplicates", False))
+        excl = availability.hidden(store)
+        swap = availability.primary_swap(store, dedup=hide_dups)
+        visible = len(store.result_ids(filter_duplicates=hide_dups, exclude=excl,
+                                       swap=swap, **preds))
+        cands = store._candidate_ids(**preds)
+        if cands is None:                               # (no predicate after all)
+            cands = store._tracks.keys()
+        acc = _access.current()
+        if acc is not None:
+            total = len(cands) - len(acc.hidden_ids(store).intersection(cands))
+        else:
+            total = len(cands)
+        return {"count": total, "visible": visible}
     total = await track_count()
     acc = _access.current()
     if acc is not None:
@@ -1406,23 +1963,14 @@ async def shuffled_tracks(
         from soniqboom.core.data import search_indexes_for
         preds.update(search_predicates(q))
         await search_indexes_for(preds)
-    for name, val in (("artist", artist), ("album_artist", album_artist),
-                      ("album", album), ("genre", genre),
-                      ("scene_group", scene_group), ("format_", format),
-                      # (a scene browse view's entry — /library/composers …)
-                      ("composer_is", composer), ("game_is", game),
-                      ("platform", platform), ("party_is", party),
-                      ("compo_is", compo if party else None),
-                      ("year_min", year_min), ("year_max", year_max),
-                      ("track_min", track_min), ("track_max", track_max),
-                      ("disc_min", disc_min), ("disc_max", disc_max),
-                      ("length_min", length_min), ("length_max", length_max),
-                      ("rating_min", rating_min), ("rating_max", rating_max),
-                      ("plays_min", plays_min), ("plays_max", plays_max),
-                      ("added", added), ("played", played),
-                      ("untagged", untagged)):
-        if val is not None and val != "":
-            preds[name] = val
+    preds.update(exact_predicates(
+        artist=artist, album_artist=album_artist, album=album, genre=genre,
+        scene_group=scene_group, format=format, composer=composer, game=game,
+        platform=platform, party=party, compo=compo,
+        year_min=year_min, year_max=year_max, track_min=track_min, track_max=track_max,
+        disc_min=disc_min, disc_max=disc_max, length_min=length_min, length_max=length_max,
+        rating_min=rating_min, rating_max=rating_max, plays_min=plays_min,
+        plays_max=plays_max, added=added, played=played, untagged=untagged))
     with_uid(preds, uid if isinstance(uid, str) else None)
     from soniqboom.core.data import search_indexes_for
     await search_indexes_for(preds)             # (the composer / party sets too)
@@ -1446,20 +1994,22 @@ async def shuffled_tracks(
                  tuple(sorted((k, str(v)) for k, v in preds.items())),
                  _access.token(store))      # (an account's library access: its own order)
     order = shuffle_order.peek(cache_key)
-    if order is None:
+    if order is not None:
+        total, page_ids = len(order), order[offset: offset + limit]
+    else:
         # The store is not thread-safe, so the candidate ids are resolved here on
         # the loop (index intersections; ``untagged`` and the dedup filter are
         # O(N) passes — tens of ms on a 260 K library).  The hash+sort of that
         # SNAPSHOT (~150 ms, once per seed+filter) runs in a worker thread so the
-        # loop keeps getting slices; later pages are O(limit).
+        # loop keeps getting slices; later pages are O(limit).  A first page
+        # comes back once the ids are hashed; the rest of the order is sorted
+        # behind it (``shuffle_order.page``).
         ids_snapshot = store.filter_track_ids(filter_duplicates=hide_dups, swap=swap, **preds)
         if skip:
             ids_snapshot = [t for t in ids_snapshot if t not in skip]
-        order = await asyncio.to_thread(
-            shuffle_order.cached_order, cache_key, lambda: ids_snapshot, seed)
+        total, page_ids = await asyncio.to_thread(
+            shuffle_order.page, cache_key, lambda: ids_snapshot, seed, offset, limit)
 
-    total = len(order)
-    page_ids = order[offset: offset + limit]
     if hide_dups:
         page_ids = _shown_slots(store, page_ids, swap, preds)
     tracks = [store._meta_dict(tid) for tid in page_ids

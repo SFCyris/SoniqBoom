@@ -510,16 +510,13 @@ async def play_station(room_id: str, body: PlayStationBody):
 # ── WebSocket endpoint ──────────────────────────────────────────────────────
 
 def _ws_auth_ok(ws: WebSocket) -> bool:
-    """Gate a WS on the sb_session cookie.  Pre-bootstrap installs (no
-    users at all) keep the old anonymous-open behaviour so single-user
-    setups aren't broken on upgrade."""
+    """Gate a WS on the sb_session cookie — also before the first account
+    exists (nobody is signed in then)."""
     try:
         from soniqboom.core.users import get_user_store
         store = get_user_store()
     except Exception:
-        return True
-    if not store.has_any():
-        return True
+        return False                # (no user store yet: very early boot — refused)
     cookie = ws.cookies.get("sb_session") if hasattr(ws, "cookies") else None
     if not cookie:
         return False
@@ -541,9 +538,7 @@ def _ws_session_still_valid(ws: WebSocket) -> bool:
         from soniqboom.core.users import get_user_store
         store = get_user_store()
     except Exception:
-        return True
-    if not store.has_any():
-        return True
+        return False                # (no user store yet: very early boot — refused)
     cookie = ws.cookies.get("sb_session") if hasattr(ws, "cookies") else None
     if not cookie:
         return False
@@ -553,7 +548,7 @@ def _ws_session_still_valid(ws: WebSocket) -> bool:
 
 def _resolve_ws_user(ws: WebSocket):
     """Return the account (``User``) behind the WS cookie, or None
-    (pre-bootstrap, no cookie, or a session that no longer resolves).
+    (no cookie, or a session that no longer resolves).
 
     Used to register the socket with ``api.users`` so an admin demote /
     disable / delete on the user can broadcast-close the socket
@@ -564,8 +559,6 @@ def _resolve_ws_user(ws: WebSocket):
         from soniqboom.core.users import get_user_store
         store = get_user_store()
     except Exception:
-        return None
-    if not store.has_any():
         return None
     cookie = ws.cookies.get("sb_session") if hasattr(ws, "cookies") else None
     if not cookie:

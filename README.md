@@ -15,7 +15,7 @@
 
 <p align="center">
   <a href="https://github.com/SFCyris/SoniqBoom/blob/main/LICENSE"><img src="https://img.shields.io/badge/license-AGPL--3.0--or--later-blue.svg" alt="License: AGPL-3.0-or-later"></a>
-  <a href="https://github.com/SFCyris/SoniqBoom/releases/latest"><img src="https://img.shields.io/badge/release-v2.4.0-blue.svg" alt="Latest release: v2.4.0"></a>
+  <a href="https://github.com/SFCyris/SoniqBoom/releases/latest"><img src="https://img.shields.io/badge/release-v2.5.0-blue.svg" alt="Latest release: v2.5.0"></a>
   <a href="https://github.com/SFCyris/SoniqBoom/pkgs/container/soniqboom"><img src="https://img.shields.io/badge/ghcr.io-soniqboom-2496ED?logo=docker&logoColor=white" alt="Docker image on GHCR"></a>
   <a href="https://www.python.org/downloads/"><img src="https://img.shields.io/badge/python-3.11%2B-blue.svg" alt="Python 3.11+"></a>
 </p>
@@ -24,6 +24,7 @@
   <strong><a href="https://github.com/SFCyris/SoniqBoom/releases/latest/download/soniqboom-latest.zip">⬇&nbsp; Download the latest release</a></strong>
   &nbsp;·&nbsp; <a href="https://github.com/SFCyris/SoniqBoom/releases/latest">release notes</a>
   &nbsp;·&nbsp; <a href="docs/manual/index.html">user guide</a>
+  &nbsp;·&nbsp; <a href="docs/manual/use-cases.html">use cases</a>
 </p>
 
 ---
@@ -49,7 +50,7 @@ A free music server you run at home and play from any browser on your network.
 curl -LO https://github.com/SFCyris/SoniqBoom/releases/latest/download/soniqboom-latest.zip
 unzip soniqboom-latest.zip && cd soniqboom-*/
 bash install.sh     # installs Python, ffmpeg and the retro players; asks for your admin login
-                    # (create it right away: until an account exists, sign-ins aren't checked)
+                    # (or create it later in the browser with the setup code from the log)
 bash run.sh         # starts the server
 ```
 
@@ -58,7 +59,7 @@ bash run.sh         # starts the server
 - It also offers the **online collections** (Modland, HVSC, Aminet, scene.org) and the **scene information** (HVSC song lengths, Modland checksums, UADE song database, Demozoo; about 250 MB). Press Enter for yes. Run without a terminal, a new install adds both without asking; `--no-collections --no-scene-info` leaves them out.
 - Bare Linux box? Install `curl unzip git` first.
 - Re-running `bash install.sh` is safe: it adds what's missing.
-- **Update:** gear → System → About → **Upgrade** (ZIP and git installs; services and modified clones update by hand). It checks the release's SHA-256 and rolls back by itself if the new version doesn't start.
+- **Update:** gear → About → **Upgrade** (ZIP and git installs; services and modified clones update by hand). It checks the release's SHA-256 and rolls back by itself if the new version doesn't start.
 
 ## Docker
 
@@ -71,15 +72,16 @@ docker run -d --name soniqboom \
   --stop-timeout 90 \
   ghcr.io/sfcyris/soniqboom:latest
 
-# create the admin login right away: until an account exists, sign-ins aren't checked
-docker exec soniqboom soniqboom-setadm -user me -passwd 'change-this-password'
+# create the admin login (it asks for a name and a password):
+# until an administrator exists, SoniqBoom refuses everything but its first-run page
+docker exec -it soniqboom soniqboom-setadm --setup-admin
 ```
 
-- Open **<http://localhost:8080>** and sign in as `me`.
+- Open **<http://localhost:8080>** and sign in. Or skip the last command: the first page then creates the administrator with the one-time setup code from `docker logs soniqboom 2>&1 | grep "First-run setup code"`.
 - Multi-arch image (x86-64 and ARM64). Tags: `latest`, `<major>.<minor>`, `<major>.<minor>.<patch>`.
 - Everything that must persist lives on `/data`.
 - First start switches on the online collections and downloads the scene information, SoundFonts and game-title lists. Opt out with `-e SONIQBOOM_COLLECTIONS=no`, `-e SONIQBOOM_SCENE_INFO=no`, `-e SONIQBOOM_SOUNDFONTS=no` or `-e SONIQBOOM_GAME_TITLES=no`.
-- **Update:** `docker pull`, then re-create the container with the same command. With [Watchtower](DEPLOY.md#updating-to-a-newer-version) in your compose file, gear → System → About upgrades in one click.
+- **Update:** `docker pull`, then re-create the container with the same command. With [Watchtower](DEPLOY.md#updating-to-a-newer-version) in your compose file, gear → About upgrades in one click.
 - Compose, HTTPS, backups and every option: **[DEPLOY.md](DEPLOY.md)**.
 
 ## First steps
@@ -126,7 +128,7 @@ The full guide is built in: **📖** in the header, or <http://localhost:8080/ma
 - **Listening:** 10-band EQ, ReplayGain levelling, crossfade, smart playlists, Instant Mix radio, "more like this", synced lyrics.
 - **Internet radio:** a curated scene station pack (SceneSat, Nectarine, SLAY Radio, Kohina …) plus the Radio Browser directory.
 - **Everywhere:** phone and iPad page, OpenSubsonic API (Amperfy, Symfonium, DSub …), multi-room sync, AirPlay / Chromecast / DLNA casting *(Beta)*, a DLNA Media Server *(Beta)*.
-- **Sharing:** share links with an embeddable player, and channels (a playlist as a 24/7 radio stream).
+- **Sharing:** share links with an embeddable player, and [channels](docs/manual/use-cases.html#web-radio) (a playlist as a 24/7 radio stream).
 - **Accounts:** roles, per-account library access, single sign-on (reverse proxy or OpenID Connect).
 - **Library tools:** in-browser tag editing (Docker: mount the music without `:ro`), FTP/SMB/WebDAV shares without mounting, `.sbz` backups.
 - **Two looks:** Modern and Retro hi-fi, which shows the tune on its floppy, tape or cartridge.
@@ -197,14 +199,14 @@ Run from the SoniqBoom folder.
 | Online collections on / off | `.venv/bin/soniqboom collections add` · `… collections remove aminet` |
 | Scene information on / off | `.venv/bin/soniqboom scene-info add` · `… scene-info remove demozoo` |
 | Services (Subsonic, multi-room, casting, sharing …) | `.venv/bin/soniqboom services list` · `… services enable dlna_server`, then `bash restart.sh` |
-| Back up / restore | `.venv/bin/soniqboom export backup.sbz` · `… import backup.sbz` (server stopped), or gear → **Backup** |
+| Back up / restore | `.venv/bin/soniqboom export backup.sbz` · `… import backup.sbz` (server stopped), or gear → **Storage & backup → Backup** |
 | Server log | gear → **Log**, or `log/soniqboom.log` in the data folder |
 
 ---
 
 ## Configuration
 
-Most settings are in the admin UI (gear icon). The config file is created on first run:
+Most settings are in Settings (the gear icon); the search field at the top of its page list finds any of them. The config file is created on first run:
 
 | Platform | `SoniqBoom.conf` |
 |---|---|

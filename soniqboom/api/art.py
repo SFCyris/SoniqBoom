@@ -39,7 +39,7 @@ _FOLDER_ART_NAMES = frozenset({
 
 # Default priority order when multiple folder-art files exist in the same
 # directory.  The user can override this via the ``folder_art_names`` config
-# key (admin UI → System → "Folder art filenames") — a comma-separated,
+# key (Settings › Metadata → "Folder art filenames") — a comma-separated,
 # case-insensitive ordered list where the first match wins.  This default
 # is what ships before anyone has touched the setting.
 _FOLDER_ART_PRIORITY_DEFAULT = [
@@ -162,10 +162,16 @@ def _parse_folder_art_names(csv: str | None) -> list[str]:
         out.append(name)
     return out or list(_FOLDER_ART_PRIORITY_DEFAULT)
 
+# The thumbnails made with ``resize_cover`` (longest side).  Subsonic's
+# ``getCoverArt`` buckets and DLNA read this map: ``xs`` is NOT in it — it is
+# the list-row tier, made from the cached ``sm`` with its SHORTER side 64 px
+# (``art_cache.make_xs``); ``ART_SIZES`` is every size this route serves.
 _SIZE_MAP = {
     "sm": 200,
     "lg": 550,
 }
+ART_SIZES = art_cache.ART_SIZES                 # ("xs", "sm", "lg", "full")
+_SIZE_PATTERN = "^(xs|sm|lg|full)$"
 
 
 def _extract_cover(path: Path, *, raise_on_error: bool = False) -> tuple[bytes, str] | tuple[None, None]:
@@ -1541,14 +1547,14 @@ async def cover_art_jpg(
     request: Request,
     fallback: str = Query("placeholder", pattern="^(placeholder|none|404)$"),
 ):
-    """Cover art at ``/api/art/{id}/{size}.jpg`` (``size``: ``sm``, ``lg`` or
-    ``full``) — the same answer as ``/api/art/{id}?size=…``.  The body is
+    """Cover art at ``/api/art/{id}/{size}.jpg`` (``size``: ``xs``, ``sm``,
+    ``lg`` or ``full``) — the same answer as ``/api/art/{id}?size=…``.  The body is
     whatever the cover is (JPEG, PNG …) with its own ``Content-Type``."""
     # The web app's form.  Security tools that watch a reverse proxy's access
     # log (CrowdSec ``http-crawl-non_statics``, ``http-probing``) skip requests
     # for static files by their extension; a fast scroll through a big list
     # asks for dozens of covers a second (GitHub #40).
-    if size not in ("sm", "lg", "full"):
+    if size not in ART_SIZES:
         raise HTTPException(404, "Unknown size")
     return await cover_art(track_id, request, size=size, fallback=fallback)
 
@@ -1557,13 +1563,15 @@ async def cover_art_jpg(
 async def cover_art(
     track_id: str,
     request: Request,
-    size: str = Query("sm", pattern="^(sm|lg|full)$"),
+    size: str = Query("sm", pattern=_SIZE_PATTERN),
     fallback: str = Query("placeholder", pattern="^(placeholder|none|404)$"),
 ):
     """Serve cover art with optional thumbnail sizing and ETag caching.
 
     Query params:
-        size — ``sm`` (200px, default), ``lg`` (550px), or ``full`` (original).
+        size — ``xs`` (64px on the shorter side: list rows), ``sm`` (200px,
+            default), ``lg`` (550px), or ``full`` (original).  A stored online
+            or game box cover answers ``xs`` with its ``sm`` picture.
         fallback — what to return when no real art exists:
             * ``placeholder`` (default) — a tiny grey JPEG with the
               ``X-SoniqBoom-Art: placeholder`` header.  Cheaply cacheable
@@ -1590,7 +1598,13 @@ async def cover_art(
     # available freshness indicator before we actually extract).  Falling
     # through to a track-less ETag keeps the previous behaviour intact for
     # the 404 path.
-    mtime = _art_cached_mtime(track_id, size)
+    if size == "xs":
+        # ``xs`` is made from the cached ``sm`` (else ``full``) and goes with
+        # it: its tag is theirs, so a new picture (which drops ``xs``,
+        # ``art_cache._write_art_sync``) is a new tag, and making ``xs`` is not.
+        mtime = _art_cached_mtime(track_id, "sm") or _art_cached_mtime(track_id, "full")
+    else:
+        mtime = _art_cached_mtime(track_id, size)
     track = None
     online = online_cover.NOTHING
     if mtime is None:
@@ -1666,19 +1680,41 @@ async def cover_art(
                 headers["Cache-Control"] = _LOOKUP_PENDING_CC
         return Response(status_code=304, headers=headers)
 
-    # --- Thumbnails (sm / lg) ----------------------------------------------
-    if size in _SIZE_MAP:
+    # --- Thumbnails (xs / sm / lg) -----------------------------------------
+    if size in _SIZE_MAP or size == "xs":
         # Check dedicated thumbnail cache first
         thumb = await art_cache.get_art(track_id, size)
         if thumb:
             return _etag_response(thumb, "image/jpeg", etag)
 
+        loop = asyncio.get_running_loop()
+        full_data, sources = None, None
+        if size == "xs":
+            # ``xs``: made from the cached ``sm`` (a 200 px source: 0.6 ms),
+            # else the full cover; the sources' stamps are taken BEFORE they
+            # are read, so an ``xs`` of a picture replaced meanwhile is not
+            # kept (``art_cache.store_xs_sync``).
+            sources = await loop.run_in_executor(
+                None, lambda: {s: art_cache.stamp(track_id, s) for s in art_cache.XS_SOURCES})
+            full_data = await art_cache.get_art(track_id, "sm")
         # Fallback: get full art, resize, cache, and serve
-        full_data, mime = await _resolve_full_art(track_id)
+        if not full_data:
+            full_data, mime = await _resolve_full_art(track_id)
         if full_data:
             # Resize only the bucket this request asked for (the other one is
             # made when it is asked for) and store it off the request path.
-            loop = asyncio.get_running_loop()
+            if size == "xs":
+                data = await loop.run_in_executor(None, art_cache.make_xs, full_data)
+                if not data:
+                    # (unreadable — a cover being written, a picture PIL can't
+                    # read: served as is, neither kept nor held by the browser)
+                    out = _etag_response(full_data, "image/jpeg", etag)
+                    out.headers["Cache-Control"] = _NO_ART_CC
+                    return out
+                t = loop.create_task(asyncio.to_thread(art_cache.store_xs_sync, track_id, data, sources))
+                _bg_tasks.add(t)
+                t.add_done_callback(_bg_art_write_done)
+                return _etag_response(data, "image/jpeg", etag)
             data = await loop.run_in_executor(None, resize_cover, full_data, _SIZE_MAP[size])
             t = loop.create_task(art_cache.store_art(track_id, data, size))
             _bg_tasks.add(t)

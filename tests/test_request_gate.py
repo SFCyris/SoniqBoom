@@ -220,13 +220,19 @@ def _apps():
     return ref, new
 
 
-@pytest.mark.parametrize("store_state", list(_STORES))
+@pytest.mark.parametrize("store_state", ["no users", "users"])
 def test_the_gate_answers_exactly_as_the_three_middlewares_did(store_state, monkeypatch):
     """Every path × cookie set × user-store state: the same status, body and
-    header list (order included), and the same watchdog registrations."""
-    store = _STORES[store_state]
+    header list (order included), and the same watchdog registrations.
+    One deliberate change: with no account yet the reference let every /api
+    call through (the open first run); the gate now judges it as with
+    accounts — only the public paths and a valid session pass
+    (tests/test_pre_admin_lock.py).  A user store not loaded yet is the other
+    one (``test_an_unloaded_user_store_answers_503_but_the_public_paths``)."""
+    current = {"store": _STORES[store_state]}
 
     def get_store():
+        store = current["store"]
         if store is None:
             raise RuntimeError("UserStore not initialised")
         return store
@@ -238,6 +244,9 @@ def test_the_gate_answers_exactly_as_the_three_middlewares_did(store_state, monk
     ref, new = _apps()
     results = {}
     for name, app in (("ref", ref), ("new", new)):
+        # (the reference's answer without its first-run pass: as with accounts)
+        current["store"] = (_STORES["users"] if name == "ref" and store_state == "no users"
+                            else _STORES[store_state])
         seen.clear()
         out = []
         with TestClient(app, raise_server_exceptions=False) as c:
@@ -304,11 +313,27 @@ def test_a_path_ending_in_ws_is_not_public_over_http(monkeypatch):
     assert c.get("/api/relay/x/ws", headers={"cookie": "sb_session=good"}).json() == {"spa": "api/relay/x/ws"}
 
 
+def test_an_unloaded_user_store_answers_503_but_the_public_paths(monkeypatch):
+    """The reference let every /api call through while the store raised (very
+    early boot); the gate answers 503 except on the public paths and the
+    stream (gated in its handler)."""
+    def get_store():
+        raise RuntimeError("UserStore not initialised")
+    monkeypatch.setattr(core_users, "get_user_store", get_store)
+    _ref, new = _apps()
+    with TestClient(new, raise_server_exceptions=False) as c:
+        for cookies in _COOKIES:
+            r = c.get("/api/private", headers=cookies)
+            assert r.status_code == 503 and "starting" in r.text
+            assert c.get("/api/health", headers=cookies).status_code == 200
+            assert c.get("/static/app.js", headers=cookies).status_code != 503
+
+
 def test_a_streamed_body_is_not_buffered_and_the_watchdog_ends_at_its_start(monkeypatch):
     """The body goes out chunk by chunk (the first chunk reaches the client
     before the second exists); the watchdog entry ends when the response
     starts, not when a long stream ends — as with the old ``call_next``."""
-    monkeypatch.setattr(core_users, "get_user_store", lambda: _Users(0))
+    monkeypatch.setattr(core_users, "get_user_store", lambda: _Users(2))
     inflight = {}
     monkeypatch.setattr(deadlock_watchdog, "begin_request",
                         lambda m, p, client="": inflight.setdefault(p, 1) and p)
@@ -330,7 +355,8 @@ def test_a_streamed_body_is_not_buffered_and_the_watchdog_ends_at_its_start(monk
     async def run():
         scope = {"type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1", "method": "GET",
                  "scheme": "http", "path": "/api/sse", "raw_path": b"/api/sse", "query_string": b"",
-                 "root_path": "", "headers": [(b"host", b"t")], "client": ("1.2.3.4", 5), "server": ("t", 80)}
+                 "root_path": "", "headers": [(b"host", b"t"), (b"cookie", b"sb_session=good")],
+                 "client": ("1.2.3.4", 5), "server": ("t", 80)}
 
         async def receive():
             await asyncio.sleep(3600)
@@ -364,7 +390,7 @@ def test_websockets_and_lifespan_pass_straight_through():
 
 
 def test_the_watchdog_entry_ends_when_the_handler_raises(monkeypatch):
-    monkeypatch.setattr(core_users, "get_user_store", lambda: _Users(0))
+    monkeypatch.setattr(core_users, "get_user_store", lambda: _Users(2))
     log = []
     monkeypatch.setattr(deadlock_watchdog, "begin_request", lambda m, p, client="": log.append("b") or 7)
     monkeypatch.setattr(deadlock_watchdog, "end_request", lambda tok: log.append(("e", tok)))
@@ -373,7 +399,8 @@ def test_the_watchdog_entry_ends_when_the_handler_raises(monkeypatch):
         raise RuntimeError("x")
     gate = main._RequestGateMiddleware(boom)
     with pytest.raises(RuntimeError):
-        asyncio.run(gate({"type": "http", "path": "/api/x", "method": "GET", "headers": []}, None, None))
+        asyncio.run(gate({"type": "http", "path": "/api/x", "method": "GET",
+                          "headers": [(b"cookie", b"sb_session=good")]}, None, None))
     assert log == ["b", ("e", 7)]
 
 

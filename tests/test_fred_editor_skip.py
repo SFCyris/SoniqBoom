@@ -45,11 +45,14 @@ def test_a_compiled_fred_module_still_plays():
 @pytest.mark.skipif(not EDITOR.is_dir(), reason="no Fred Editor test songs")
 def test_the_scan_counts_no_error_for_it(tmp_path):
     """The scan worker's result is the quiet "no player here" skip, not an
-    error; a truncated copy that isn't an editor song is still an error."""
+    error.  A copy that isn't an editor song is not taken for one: uade's
+    module check refuses it — no module at all, skipped quietly too
+    (tests/test_uade_nonmusic_quiet.py), with uade's verdict."""
     from soniqboom.core import scanner
     (tmp_path / "Stein.fred").write_bytes((EDITOR / "Stein.fred").read_bytes())
     _p, res, _sm, _lg = scanner._extract_one(tmp_path / "Stein.fred")
     assert isinstance(res, str) and scanner._not_playable_here(res), res
     (tmp_path / "junk.fred").write_bytes(b"\x01\x02junk" * 40)
     _p, res, _sm, _lg = scanner._extract_one(tmp_path / "junk.fred")
-    assert isinstance(res, str) and not scanner._not_playable_here(res), res
+    assert isinstance(res, str) and "Fred Editor" not in res, res
+    assert md.UADE_CHECK_REFUSAL in res, res

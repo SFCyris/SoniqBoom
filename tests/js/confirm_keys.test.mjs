@@ -55,9 +55,27 @@ test('the playlist inline confirm: shared keys, Cancel first when destructive, i
 
 test("Settings' styledConfirm: Cancel first when destructive, Enter answers the focused button", () => {
   const sc = AD.slice(AD.indexOf('function styledConfirm('), AD.indexOf('function _closeConfirmDialog('));
-  assert.match(sc, /confirmInitialFocus\(dangerColor, confirmOk, confirmCancel\)\.focus\(\)/);
+  assert.match(sc, /cancelFirst = dangerColor \}/, 'Cancel first unless asked otherwise');
+  assert.match(sc, /confirmInitialFocus\(cancelFirst, confirmOk, confirmCancel\)\.focus\(\)/);
   assert.doesNotMatch(sc, /confirmOk\.focus\(\)/);
-  assert.match(AD, /confirmDialog\.addEventListener\('keydown'[\s\S]{0,200}confirmKeyAction\(e\.key, document\.activeElement, confirmOk, confirmCancel\)/);
+  assert.match(AD, /confirmDialog\.addEventListener\('keydown'[\s\S]{0,200}confirmKeyAction\(e\.key, document\.activeElement, confirmOk, confirmCancel, confirmAlt\)/);
+});
+
+test('a choice\'s third button answers for itself only', () => {
+  const alt = { id: 'alt' };
+  for (const key of ['Enter', ' ']) {
+    assert.equal(confirmKeyAction(key, alt, ok, cancel, alt), 'alt', key);
+    assert.equal(confirmKeyAction(key, cancel, ok, cancel, alt), 'cancel', key);
+    assert.equal(confirmKeyAction(key, alt, ok, cancel), 'none', `${key}: no third button`);
+  }
+  assert.equal(confirmKeyAction('Escape', alt, ok, cancel, alt), 'cancel');
+});
+
+test("Settings' choice (unsaved changes) opens on its Cancel answer, Keep editing", () => {
+  const ch = AD.slice(AD.indexOf('function styledChoice('), AD.indexOf('function _confirmReleasePanel('));
+  assert.ok(ch.length > 100, 'styledChoice found');
+  assert.match(ch, /confirmCancel\.focus\(\)/);
+  assert.doesNotMatch(ch, /confirmOk\.focus\(\)|confirmAlt\.focus\(\)/);
 });
 
 test('the playlist deletes ask a destructive confirm (Cancel focused)', () => {

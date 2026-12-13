@@ -258,7 +258,7 @@ export function mountGalaxy(host, { onPickFormat } = {}) {
     if (forced) {
       reason.textContent = prefersReducedMotion()
         ? 'Animation off (system reduce-motion)'
-        : 'Animation off — enable it in Settings → System → Visualizations.';
+        : 'Animation off — enable it in Settings › Appearance › Visualizations.';
       reason.hidden = false;
     } else {
       reason.textContent = '';

@@ -96,7 +96,7 @@ def test_token_mode_failures_lock_only_token_mode(env, users, monkeypatch):
     assert not users.is_locked("bob")                            # main login untouched
     env.ok("ping.view", u="bob", p="bobpass12")
     msg = env.fail("ping.view", u="nobody", s="x", t="y")["message"]
-    assert "Subsonic app password" in msg and "My Account" in msg
+    assert "Subsonic app password" in msg and "Settings \u203a Account" in msg
 
 
 def test_rest_stream_authenticates_once_and_preauths_stream_track(env, users, monkeypatch):

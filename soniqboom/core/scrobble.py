@@ -204,7 +204,7 @@ def _locks() -> "tuple[asyncio.Lock, asyncio.Lock]":
 # Counter of plays dropped because the queue overflowed.  Reset at
 # process restart; persistent counts would need its own AOF, which is
 # over-engineering for what's already a "remote service was down for
-# hours" edge case.  Surface via /api/auth/me so the My Account UI can
+# hours" edge case.  Surface via /api/auth/me so Settings › Account can
 # show "N plays lost — last.fm has been down" (UX-under-load #10).
 _dropped_count = 0
 
@@ -269,7 +269,7 @@ def lastfm_keys_configured() -> bool:
     """Server-level scrobble-misconfig check: even if a user has a session
     key set, scrobble forwarding silently no-ops unless the server admin
     has provisioned SONIQBOOM_LASTFM_API_KEY + SECRET.  Surface this state
-    to /api/users/me so the My Account UI can honestly report
+    to /api/users/me so Settings › Account can honestly report
     'scrobbling configured but won't fire — server missing keys'."""
     return bool(LASTFM_API_KEY and LASTFM_API_SECRET)
 

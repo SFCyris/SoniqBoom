@@ -893,6 +893,39 @@ async def stop(cid: str) -> None:
         await hub._hard_close()
 
 
+HALT_WAIT_S = 30.0       # an admin's Stop waits at most this long for a start under way
+
+
+async def halt(cid: str) -> bool:
+    """An administrator's Stop (``POST /api/channels/{id}/stop``): the
+    channel's stream ends now — every listener is cut and its encoder,
+    decoder and renderer processes end — but the channel, its URL and its
+    shuffle stay, so the next listener starts it again.
+
+    A start under way when the Stop comes (a listener tuning in that same
+    moment) is waited for (at most ``HALT_WAIT_S``) and ended too: a
+    listener whose request overlaps the Stop is cut or refused; one that
+    comes after it starts the channel afresh.  True when a running stream
+    was ended; False when none ran (or a start under way didn't finish in
+    ``HALT_WAIT_S``: it goes on)."""
+    fut = _registry._creating.get(cid)
+    if fut is not None:
+        try:
+            await asyncio.wait_for(asyncio.shield(fut), HALT_WAIT_S)
+        except asyncio.TimeoutError:
+            log.warning("Channel %s: a start under way outlasted the Stop's wait", cid)
+        except BaseException as e:                          # noqa: BLE001
+            if isinstance(e, asyncio.CancelledError) and not fut.done():
+                raise                                       # (this request was cancelled)
+            # (the start failed: nothing runs)
+    hub = _registry._hubs.get(cid)
+    if hub is None:
+        return False
+    ended = hub.alive and not hub._closed
+    await hub._hard_close()
+    return ended
+
+
 async def _stop_many(ids) -> None:
     for cid in ids:
         await stop(cid)
@@ -931,8 +964,9 @@ def status(cid: str) -> dict:
     hub = _registry._hubs.get(cid)
     run = getattr(hub, "channel_run", None) if hub is not None else None
     if hub is None or not hub.alive or run is None:
-        return {"running": False, "listeners": 0, "now_playing": None}
-    return {"running": True, "listeners": hub.subscriber_count, "now_playing": run.now or None}
+        return {"running": False, "listeners": 0, "now_playing": None, "since": None}
+    return {"running": True, "listeners": hub.subscriber_count, "now_playing": run.now or None,
+            "since": round(run.started)}
 
 
 def playback_tasks() -> "set[asyncio.Task]":

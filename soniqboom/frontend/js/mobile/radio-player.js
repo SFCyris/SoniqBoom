@@ -249,6 +249,10 @@ function _takeOver(station) {
       navigator.mediaSession.setActionHandler('previoustrack', null);
       navigator.mediaSession.playbackState = 'playing';
     } catch { /* ignore */ }
+    // A live station: no scrubbing (the library player's "seekto" would seek
+    // the parked track) and no position or length on the lock screen.
+    try { navigator.mediaSession.setActionHandler('seekto', null); } catch { /* unsupported action */ }
+    try { navigator.mediaSession.setPositionState?.(); } catch { /* ignore */ }
   }
 }
 

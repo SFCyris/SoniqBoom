@@ -11,7 +11,7 @@
  */
 import { Library }             from './library.js';
 import { Player }              from './player.js';
-import { artPlaceholderEmoji, Toast, staticArtUrl } from './utils.js';
+import { artPlaceholderEmoji, Toast, staticArtUrl, artTier } from './utils.js';
 import { esc as _esc, fmtDur as _fmtDur } from './utils.js';
 import { offlineKind, offlineBadgeHTML } from './offline.js';
 import { healthBadgeHTML } from './health.js';
@@ -28,12 +28,18 @@ let _previewDropdown = null;
 let _previewVisible  = false;
 let _selectedPreview = -1;   // keyboard-navigated preview index
 let _renderedTracks  = null; // track array last rendered (identity check for selection preservation)
+// The box holds text typed (or an operator added) since the last search ran or
+// the box was filled for one — not yet Entered: a search put back on screen
+// (sb:search-shown) leaves it as it is (shownBoxAction).
+let _boxEdited       = false;
 
 // Preview art elements have no AbortController — once an Image src is set
 // the browser queues the GET and we can't cancel it.  Track every image we
 // kick off so the next keystroke can abort outstanding loads by clearing
 // `src` (treated as "no longer interested" by the browser).
 let _previewArtImgs = [];
+// The preview's cover box (app.css ``.sp-art``): the cover size follows it.
+const PREVIEW_ART_CSS_PX = 32;
 
 // ── Preview dropdown ────────────────────────────────────────────────────────
 function _ensureDropdown() {
@@ -154,6 +160,7 @@ function _renderStationGroup(listbox, stations) {
   all.textContent = 'Show all →';
   all.addEventListener('click', (e) => {
     e.stopPropagation();
+    _boxEdited = false;                // (searched: the station list's)
     _cancelPreviewSearch();
     _hidePreview();
     loadStations()
@@ -198,9 +205,65 @@ function _renderStationGroup(listbox, stations) {
   });
 }
 
+// The artists and albums the text names (GET /api/search/names, up to 2 of
+// each), as rows over the tracks: a click — or ↓ then Enter — opens the full
+// results and over them the artist or the album as their rows do
+// (Library.openSearchName), Back leading to the results.
+function _renderNameGroup(listbox, names) {
+  const artists = ((names && names.artists) || []).slice(0, 2);
+  const albums = ((names && names.albums) || []).slice(0, 2);
+  if (!artists.length && !albums.length) return false;
+  const hdr = document.createElement('div');
+  hdr.className = 'sp-group-hdr';
+  const lbl = document.createElement('span');
+  lbl.textContent = 'Artists and albums';
+  hdr.appendChild(lbl);
+  const grp = _optGroup(listbox, hdr, lbl);
+  const tracks = (n) => `${(Number(n) || 0).toLocaleString()} ${Number(n) === 1 ? 'track' : 'tracks'}`;
+  const add = (kind, r) => {
+    const row = document.createElement('div');
+    row.className = 'sp-row sp-name-row';
+    row.dataset.kind = kind;
+    _optionize(row);
+    const by = kind === 'album' ? (r.compilation ? 'Various artists' : (r.album_artist || r.artist || '')) : '';
+    row.innerHTML = `
+      <div class="sp-art"><span class="sp-art-ph">${kind === 'artist' ? '🎤' : '💿'}</span></div>
+      <div class="sp-info">
+        <div class="sp-title">${_esc(kind === 'artist' ? r.artist : r.album)}</div>
+        <div class="sp-sub">${kind === 'artist' ? 'Artist' : 'Album'}${by ? ' — ' + _esc(by) : ''} · ${tracks(r.count)}</div>
+      </div>
+      <div class="sp-dur">→</div>`;
+    if (kind === 'album' && r.track_id) {
+      const artBox = row.querySelector('.sp-art');
+      const img = new Image();
+      img.alt = '';
+      if ('fetchPriority' in img) img.fetchPriority = 'low';
+      img.onload = () => { if (img.src) { artBox.innerHTML = ''; artBox.appendChild(img); } };
+      _previewArtImgs.push(img);
+      img.src = `/api/art/${encodeURIComponent(r.track_id)}/${artTier(PREVIEW_ART_CSS_PX)}.jpg?fallback=none`;
+    }
+    row.addEventListener('click', () => {
+      _boxEdited = false;              // (the box's text is the search now)
+      _cancelPreviewSearch();
+      _hidePreview();
+      // The search's results first (as Enter opens them), then the row over
+      // them: its Back is those results, the box showing their text.
+      const text = input.value;
+      Library.showSearch(text, { exact: _exactFor === text })
+        .then((done) => { if (done === 'ok') Library.openSearchName(kind, r); })
+        .catch(() => Library.openSearchName(kind, r));
+    });
+    grp.appendChild(row);
+  };
+  artists.forEach((r) => add('artist', r));
+  albums.forEach((r) => add('album', r));
+  return true;
+}
+
 // ``fix``: the page answer's near-match fields (``corrected``, ``corrected_q``)
 // — the search ran near matches of misspelt words (search_help.js).
-function _showPreview(tracks, stations = [], total = null, fix = null) {
+// ``names``: the artists and albums the text names (_renderNameGroup).
+function _showPreview(tracks, stations = [], total = null, fix = null, names = null) {
   const dd = _ensureDropdown();
   // Drop refs to art images from the prior preview before we rebuild — any
   // loads still in flight no longer have a target row.
@@ -238,9 +301,10 @@ function _showPreview(tracks, stations = [], total = null, fix = null) {
   // a station search there — _lookupStations): they lead, tracks follow.
   const stationsFirst = !document.getElementById('stations-view')?.hidden;
   if (stationsFirst) _renderStationGroup(listbox, stations);
+  const named = !stationsFirst && _renderNameGroup(listbox, names);
 
   if (!tracks.length) {
-    if (!tracks.length && !stations.length) {
+    if (!tracks.length && !stations.length && !named) {
       // (what to try instead: the spelling, fewer words, a field's chips)
       dd.appendChild(buildNoMatchHelp(document, input.value, _insertOperator,
                                       'sp-nomatch', 'sp-hint-op'));
@@ -262,11 +326,11 @@ function _showPreview(tracks, stations = [], total = null, fix = null) {
   }
 
   let trackBox = listbox;
-  if (tracks.length && stations.length && stationsFirst) {
+  if (tracks.length && ((stations.length && stationsFirst) || named)) {
     const hdr = document.createElement('div');
     hdr.className = 'sp-group-hdr';
     const lbl = document.createElement('span');
-    lbl.textContent = 'Music';
+    lbl.textContent = named ? 'Tracks' : 'Music';
     hdr.appendChild(lbl);
     trackBox = _optGroup(listbox, hdr, lbl);
   }
@@ -302,7 +366,9 @@ function _showPreview(tracks, stations = [], total = null, fix = null) {
     // ``fetchpriority=low`` keeps these preview thumbnails from competing
     // with the actual /api/search request that produced the dropdown, and
     // we stash a ref so the next keystroke can cancel by clearing ``src``.
-    const _previewSrc = staticArtUrl(t.cover_art) || (t.id ? `/api/art/${t.id}/sm.jpg?fallback=none` : '');
+    // (``xs`` where the 32 px box takes at most 64 device pixels: DPR ≤ 2)
+    const tier = artTier(PREVIEW_ART_CSS_PX);
+    const _previewSrc = staticArtUrl(t.cover_art, tier) || (t.id ? `/api/art/${t.id}/${tier}.jpg?fallback=none` : '');
     if (_previewSrc) {
       const artBox = row.querySelector('.sp-art');
       const img = new Image();
@@ -342,6 +408,7 @@ function _showPreview(tracks, stations = [], total = null, fix = null) {
     : (more
         ? `${total.toLocaleString()} matches — ↵ all results · ↓ to play a row`
         : '↵ full results · ↓ to play a row');
+  if (named) hint.textContent = hint.textContent.replace('↓ to play a row', '↓ to open or play a row');
   dd.appendChild(hint);
 
   // Restore a preserved keyboard selection (same-list re-render), else anchor
@@ -472,6 +539,7 @@ function _insertOperator(op) {
   const before = v.slice(0, start);
   const sep = before && !/\s$/.test(before) ? ' ' : '';
   input.value = before + sep + op + v.slice(end);
+  _boxEdited = true;
   const caret = start + sep.length + op.length;
   input.focus();
   try { input.setSelectionRange(caret, caret); } catch { /* not a text field */ }
@@ -538,6 +606,7 @@ function _leaveSearch() {
 }
 
 async function query(text) {
+  _boxEdited = false;                // (the box's text is the search now)
   _cancelPreviewSearch();
   _hidePreview();
   if (!text.trim()) { _leaveSearch(); return; }
@@ -561,6 +630,7 @@ let _lastTracks = [];
 let _lastTotal = null;        // the exact number of matches _lastTracks are the first of
 let _lastTracksText = null;   // the text _lastTracks answer
 let _lastFix = null;          // _lastTracks' answer when it holds near matches (corrected)
+let _lastNames = null;        // the artists and albums _lastTracksText names (/api/search/names)
 let _exactFor = null;         // the text "Only exact matches" was asked for (no near matches)
 let _curStations = [];
 
@@ -588,7 +658,8 @@ function _lookupStations(text) {
     if (!rows.length && _lastTracksText !== text) return;
     _showPreview(_lastTracksText === text ? _lastTracks : [], _curStations,
                  _lastTracksText === text ? _lastTotal : null,
-                 _lastTracksText === text ? _lastFix : null);
+                 _lastTracksText === text ? _lastFix : null,
+                 _lastTracksText === text ? _lastNames : null);
   });
 }
 
@@ -620,8 +691,15 @@ async function _quickSearch(text, exact = false) {
   _lastTotal = null;
   _lastTracksText = null;
   _lastFix = null;
+  _lastNames = null;
   // (Station matches run on their own — _lookupStations, from the keystroke.)
   try {
+    // The artists and albums the text names, beside the tracks (the library's
+    // search only — not in the radio view); a failure leaves
+    // them out.
+    const namesP = _inStationsView() ? Promise.resolve(null)
+      : fetch(`/api/search/names?q=${encodeURIComponent(text)}&limit=2`, { signal: ctl.signal })
+        .then((r) => (r.ok ? r.json() : null)).catch(() => null);
     // The first rows of the very result set the full results list (the same
     // endpoint, order and rows — /api/search/page), with its exact total.
     const res = await fetch(
@@ -629,6 +707,7 @@ async function _quickSearch(text, exact = false) {
       { signal: ctl.signal },
     );
     const j = res.ok ? await res.json() : null;
+    const names = await namesP;
     const tracks = j && Array.isArray(j.tracks) ? j.tracks : [];
     // Only render if we're still the latest request (another keystroke
     // could have replaced the generation while we were awaiting json).
@@ -637,7 +716,8 @@ async function _quickSearch(text, exact = false) {
       _lastTotal = j && typeof j.total === 'number' ? j.total : null;
       _lastTracksText = text;
       _lastFix = j && j.corrected ? j : null;
-      _showPreview(_lastTracks, _curStations, _lastTotal, _lastFix);
+      _lastNames = names;
+      _showPreview(_lastTracks, _curStations, _lastTotal, _lastFix, _lastNames);
     }
   } catch (err) {
     if (err && err.name === 'AbortError') return;
@@ -650,6 +730,7 @@ async function _quickSearch(text, exact = false) {
 // ── Event handlers ──────────────────────────────────────────────────────────
 input.addEventListener('input', () => {
   const val = input.value;
+  _boxEdited = true;
   // If the clear button currently has focus and we're about to hide it,
   // move focus back to the input so it doesn't drop to body.
   if (!val && !clear.hidden && document.activeElement === clear) {
@@ -695,6 +776,7 @@ input.addEventListener('keydown', (e) => {
       // the Library with every song match); otherwise it runs the song search.
       const stationsFirst = !document.getElementById('stations-view')?.hidden;
       if (stationsFirst) {
+        _boxEdited = false;          // (searched: the station list's)
         loadStations()
           .then(S => S.showSearchResults(input.value))
           .catch(() => {});    // (told by loadStations, with Reload)
@@ -779,6 +861,7 @@ if (_isEdge) {
 
 clear.addEventListener('click', () => {
   input.value = '';
+  _boxEdited = false;
   clear.hidden = true;
   input.dispatchEvent(new Event('sb:search-set'));   // (app.js: Save as smart playlist)
   input.focus();  // clear is now hidden — keep keyboard focus on the search field
@@ -798,6 +881,36 @@ document.addEventListener('sb:search-for', (e) => {
   clear.hidden = false;
   input.dispatchEvent(new Event('sb:search-set'));   // (app.js: Save as smart playlist)
   query(text);
+});
+
+// [search-shown:begin] — tests/js/search_shown.test.mjs runs this region as is
+// What a search put back on screen (sb:search-shown, query ``q``) does to the
+// box holding ``value``: 'fill' — show ``q`` again; 'keep' — leave the box:
+// it shows ``q`` already, there is no query, or it holds text typed since
+// the last search that wasn't Entered (``edited``) — a draft Back must not
+// overwrite.
+function shownBoxAction(value, q, edited) {
+  const text = String(q || '');
+  if (!text.trim() || value === text) return 'keep';
+  if (edited && String(value || '').trim()) return 'keep';
+  return 'fill';
+}
+// [search-shown:end]
+
+// A search's results put back on screen (library.js: the Back of a view opened
+// from them): the box shows that search's text again — nothing is searched —
+// unless it holds text typed and not yet Entered (shownBoxAction).
+document.addEventListener('sb:search-shown', (e) => {
+  const text = String(e.detail?.q || '');
+  if (input.value === text) _boxEdited = false;     // (the box shows this search: no draft)
+  if (shownBoxAction(input.value, text, _boxEdited) !== 'fill') return;
+  _boxEdited = false;
+  clearTimeout(previewTimer);
+  _stationLookup.cancel();
+  _hidePreview();
+  input.value = text;
+  clear.hidden = false;
+  input.dispatchEvent(new Event('sb:search-set'));   // (app.js: Save as smart playlist)
 });
 
 // The results' "no matches" help (library.js) adds a field operator to the box.

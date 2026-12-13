@@ -12,7 +12,8 @@ back as a compact, valid file of the same format for the extractor:
 * MP3 → the ID3v2 tag (its size is in the 10-byte header) plus a little audio,
   for the MPEG frame header the extractor reads;
 * FLAC → ``fLaC`` + STREAMINFO + VORBIS_COMMENT, found by walking the metadata
-  block headers — a PICTURE block is stepped over, never read;
+  block headers — a PICTURE block is stepped over, never read
+  (``flac_picture_window``, for a cover: STREAMINFO + the first PICTURE);
 * MP4 / M4A → ``ftyp`` + an empty ``mdat`` + ``moov``, the ``moov`` found by
   walking the top-level atom headers (it can sit at either end of the file).
 
@@ -154,6 +155,68 @@ def flac_window(source, path: str) -> bytes | None:
         return None
     out = bytearray(b"fLaC")
     blocks = [(0, streaminfo)] + ([(4, comment)] if comment is not None else [])
+    for i, (btype, body) in enumerate(blocks):
+        flag = 0x80 if i == len(blocks) - 1 else 0
+        out += bytes([flag | btype]) + len(body).to_bytes(3, "big") + body
+    return bytes(out)
+
+
+def flac_picture_window(source, path: str) -> bytes | None:
+    """``fLaC`` + STREAMINFO + the first PICTURE block (flagged as the last
+    block) of a FLAC file — the picture the cover extractor takes (mutagen's
+    ``pictures[0]``).  Only block HEADERS are read past the front; the
+    picture's body is fetched on its own (just the part past the front read).
+    Without a PICTURE block the window is ``fLaC`` + STREAMINFO (no cover).
+    A leading ID3v2 tag is stepped over."""
+    front = source.read_partial(path, _FLAC_FRONT, lane="scan")
+    reads = [0]
+
+    def read(off: int, n: int) -> bytes:
+        if off + n <= len(front):
+            return front[off:off + n]
+        reads[0] += 1
+        if reads[0] > MAX_HDR_READS:
+            return b""
+        if off < len(front):                            # (the part past the front only)
+            return front[off:] + source.read_at(path, len(front), off + n - len(front),
+                                                lane="scan")
+        return source.read_at(path, off, n, lane="scan")
+
+    off = _id3_size(front) or 0
+    if read(off, 4) != b"fLaC":
+        return None
+    off += 4
+    streaminfo: bytes | None = None
+    picture: bytes | None = None
+    for _ in range(256):
+        hdr = read(off, 4)
+        if len(hdr) < 4:
+            return None
+        last = bool(hdr[0] & 0x80)
+        btype = hdr[0] & 0x7F
+        blen = int.from_bytes(hdr[1:4], "big")
+        if btype == 127:                                # invalid block type
+            return None
+        if btype in (0, 6):
+            if blen > _TAG_CAP:
+                return None
+            body = read(off + 4, blen)
+            if len(body) < blen:
+                return None
+            if btype == 0:
+                streaminfo = body
+            else:
+                picture = body
+                break
+        off += 4 + blen
+        if last:
+            break
+    else:
+        return None
+    if streaminfo is None:
+        return None
+    blocks = [(0, streaminfo)] + ([(6, picture)] if picture is not None else [])
+    out = bytearray(b"fLaC")
     for i, (btype, body) in enumerate(blocks):
         flag = 0x80 if i == len(blocks) - 1 else 0
         out += bytes([flag | btype]) + len(body).to_bytes(3, "big") + body

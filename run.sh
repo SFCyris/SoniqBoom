@@ -255,6 +255,14 @@ echo ""
 echo -e "  Config:    ${DIM}$CONF_FILE${NC}"
 echo -e "  Data:      ${DIM}$DATA_DIR${NC}"
 echo -e "  Log:       ${DIM}$LOG_FILE${NC}"
+# No administrator yet: the one-time setup code this run wrote to its log
+# (after the start boundary above), for "Create the first administrator" in
+# the browser.
+SETUP_CODE=$(awk '/^════/ {c=""} /First-run setup code: / {c=$0} END {print c}' "$LOG_FILE" 2>/dev/null \
+  | grep -o 'setup code: [A-Z2-7-]*' | sed 's/^setup code: //' || true)
+if [ -n "$SETUP_CODE" ]; then
+  echo -e "  Setup:     no administrator yet — open SoniqBoom and enter the setup code ${BOLD}${SETUP_CODE}${RESET}"
+fi
 echo -e "  ──────────────────────────────────────────────────────"
 echo -e "  Stop:      ${BOLD}bash shutdown.sh${RESET}  or  ${BOLD}kill $APP_PID${RESET}"
 echo -e "  ──────────────────────────────────────────────────────"

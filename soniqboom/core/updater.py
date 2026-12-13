@@ -61,7 +61,7 @@ update steps.  One upgrade at a time (a lock in this process and a ``flock`` on
 pages over the library WebSocket (``update_progress``).
 
 **Docker** (``trigger_watchtower``): with a Watchtower URL and API token set
-(gear → System → About), the button asks Watchtower's HTTP API
+(Settings › About), the button asks Watchtower's HTTP API
 (``POST /v1/update?image=ghcr.io/sfcyris/soniqboom&async=true``, Bearer
 token) to pull the new image and recreate the SoniqBoom container.
 SoniqBoom never gets the Docker socket.

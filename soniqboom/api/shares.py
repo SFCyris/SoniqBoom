@@ -12,15 +12,18 @@ same-origin rule like the rest of ``/api``):
                                   ``{id, subsong}``) or ``playlist_id``;
                                   ``description``, ``expires_in`` (seconds,
                                   0 = never; default 30 days),
-                                  ``allow_download``, ``show_owner``
+                                  ``allow_download``, ``show_owner``,
+                                  ``look`` (``retro`` — the default — or
+                                  ``modern``)
     PATCH  /api/shares/{id}       change description / expiry / download /
-                                  owner line (the owner or an admin)
+                                  owner line / look (the owner or an admin)
     DELETE /api/shares/{id}       revoke (the owner or an admin)
 
 ``public`` (no prefix) — the ONLY routes a visitor without an account
 reaches, all under ``/s/<token>``:
 
-    /s/<token>                 the share page (a small Retro player)
+    /s/<token>                 the share page (a small player in the link's
+                               look: Retro hi-fi or Modern)
     /s/<token>/embed           the same player made to sit in an <iframe>
     /s/<token>/data            the items' public fields (JSON)
     /s/<token>/stream/<i>      item i's audio (``?tune=<wire>``: a tune of a
@@ -62,6 +65,7 @@ import re
 import threading
 import time
 from pathlib import Path
+from typing import Literal
 from urllib.parse import quote
 
 from fastapi import APIRouter, Cookie, Depends, HTTPException, Query, Request
@@ -552,6 +556,7 @@ def mgmt_record(request: Request, rec: dict, *, with_owner: bool = False,
         "expired": _sh.expired(rec),
         "allow_download": bool(rec.get("allow_download")),
         "show_owner": bool(rec.get("show_owner")),
+        "look": _sh.clean_look(rec.get("look")),
         "visits": int(rec.get("visits") or 0), "last_visited": rec.get("last_visited"),
         # (made in the web UI, or by a Subsonic app — capped expiry)
         "via": ((rec.get("made") or {}).get("via") or "session"),
@@ -648,6 +653,7 @@ class CreateShareBody(BaseModel):
     expires_in: "int | None" = Field(default=_sh.DEFAULT_TTL_S, ge=0, le=_sh.MAX_TTL_S)
     allow_download: bool = False
     show_owner: bool = False
+    look: Literal["retro", "modern"] = _sh.DEFAULT_LOOK
 
 
 class UpdateShareBody(BaseModel):
@@ -655,6 +661,7 @@ class UpdateShareBody(BaseModel):
     expires_in: "int | None" = Field(default=None, ge=0, le=_sh.MAX_TTL_S)
     allow_download: "bool | None" = None
     show_owner: "bool | None" = None
+    look: 'Literal["retro", "modern"] | None' = None
 
 
 @router.get("/shares")
@@ -712,7 +719,7 @@ async def create_share(body: CreateShareBody, request: Request,
             _sh.get_share_store().create, user.id, items, kind=kind, name=name,
             description=body.description, expires=expires_at(body.expires_in),
             allow_download=body.allow_download, show_owner=body.show_owner,
-            made=made)
+            made=made, look=body.look)
     except _sh.ShareLimit as e:
         raise HTTPException(409, str(e))
     except _sh.ShareRefused as e:
@@ -746,6 +753,8 @@ async def update_share(share_id: str, body: UpdateShareBody, request: Request,
         fields["allow_download"] = body.allow_download
     if body.show_owner is not None:
         fields["show_owner"] = body.show_owner
+    if body.look is not None:
+        fields["look"] = body.look
     out = await asyncio.to_thread(_sh.get_share_store().update, share_id,
                                   via={"via": "session"}, **fields)
     if out is None:
@@ -1096,13 +1105,18 @@ _PAGE_CSP_SELF = ("default-src 'self'; script-src 'self'; style-src 'self' 'unsa
                   "frame-ancestors ")
 
 
-def _page_headers(embed: bool) -> dict:
+def _page_headers(embed: bool, script_src: str = "") -> dict:
     # The embed may sit in any page's frame; the share page keeps the app's
     # policy (main.py adds X-Frame-Options to everything but the embed).
+    # ``script_src``: one more source for ``script-src`` (the page's import
+    # map, by its hash).
     extra = " ".join(o for o in os.environ.get("SONIQBOOM_FRAME_ANCESTORS", "")
                      .replace(",", " ").split() if o)
     fa = "*" if embed else ("'self'" + (f" {extra}" if extra else ""))
-    return {"Content-Security-Policy": _PAGE_CSP_SELF + fa,
+    csp = _PAGE_CSP_SELF + fa
+    if script_src:
+        csp = csp.replace("script-src 'self';", f"script-src 'self' {script_src};", 1)
+    return {"Content-Security-Policy": csp,
             "Cache-Control": "no-store", "X-Robots-Tag": "noindex, nofollow"}
 
 
@@ -1120,7 +1134,15 @@ def _template() -> str:
     return _tpl_memo[1]
 
 
-def _render_page(request: Request, token: str, rec: dict, *, embed: bool) -> str:
+# Each look's stylesheets, in order (the Retro medium's drawing first).
+_LOOK_CSS = {
+    "retro": ("css/np-medium.css", "css/share.css"),
+    "modern": ("css/share-modern.css",),
+}
+
+
+def _render_page(request: Request, token: str, rec: dict, *, embed: bool,
+                 importmap: str = "") -> str:
     payload = _public_payload(rec)
     base = public_base(request)
     title = payload["title"] or "Shared music"
@@ -1155,13 +1177,21 @@ def _render_page(request: Request, token: str, rec: dict, *, embed: bool) -> str
     if first.get("duration") and len(payload["items"]) == 1:
         meta.append(f'<meta property="music:duration" content="{int(first["duration"])}">')
     tpl = _template()
+    look = _sh.clean_look(rec.get("look"))
     fills = {
         "TITLE": e(title + " — SoniqBoom"),
         "META": "\n  ".join(meta),
         "MODE": "sb-share-embed" if embed else "sb-share-page",
-        "CSS_MEDIUM": e(_asset_url("css/np-medium.css")),
-        "CSS_SHARE": e(_asset_url("css/share.css")),
+        "LOOK": look,
+        # (Retro hi-fi is dark in every scheme; Modern follows the visitor's)
+        "SCHEME": "light dark" if look == "modern" else "dark",
+        "STYLES": "\n  ".join(f'<link rel="stylesheet" href="{e(_asset_url(css))}">'
+                              for css in _LOOK_CSS[look]),
         "JS": e(_asset_url("js/share/share_page.js")),
+        # every module by its hashed URL, as in the app's pages
+        # (core/shell_html.py): the modules share_page.js imports are the
+        # server's current ones, kept by no cache under an older URL
+        "IMPORTMAP": importmap,
     }
     # (one pass: a mark inside a filled-in title is never filled in again)
     return _MARK_RE.sub(lambda m: fills.get(m.group(1), m.group(0)), tpl)
@@ -1189,8 +1219,11 @@ async def _page(token: str, request: Request, embed: bool) -> Response:
         return _error_page(exc.status_code, str(exc.detail), embed)
     if request.method == "GET":
         _sh.get_share_store().note_visit(rec)
-    body = _render_page(request, token, rec, embed=embed)
-    return Response(body, media_type="text/html; charset=utf-8", headers=_page_headers(embed))
+    from soniqboom.core import shell_html
+    importmap, script_src = shell_html.import_map(FRONTEND_DIR / "js")
+    body = _render_page(request, token, rec, embed=embed, importmap=importmap)
+    return Response(body, media_type="text/html; charset=utf-8",
+                    headers=_page_headers(embed, script_src))
 
 
 @public.api_route("/s/{token}", methods=["GET", "HEAD"])

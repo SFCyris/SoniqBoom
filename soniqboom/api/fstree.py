@@ -1388,7 +1388,8 @@ def cached_ids_under(store, scan_root_hash: str, prefix: str) -> "list[str] | No
 def invalidate_scan_root(scan_root_hash: str) -> None:
     """Drop one scan root's sorted cache and every per-folder listing / memo
     built from it (they hold its row dicts); other roots keep theirs.  An index
-    of the root being built meanwhile is not installed (``_install_index``)."""
+    of the root being built meanwhile is not installed (``_install_index``).
+    A share's index is built again ``_REWARM_DELAY_S`` later (``_rewarm``)."""
     with _INDEX_LOCK:
         _SCAN_ROOT_FULL_CACHE.pop(scan_root_hash, None)
         _note_change(scan_root_hash)
@@ -1396,6 +1397,7 @@ def invalidate_scan_root(scan_root_hash: str) -> None:
     with _MEMO_LOCK:                          # frees the dropped rows' memos
         for memo in (_DEDUP_MEMO, _DIRECT_MEMO, _BYID_MEMO):
             memo.clear()
+    _rewarm_hash(scan_root_hash)
 
 
 # ── per-scan-root sorted-by-path cache ──────────────────────────────────
@@ -1807,6 +1809,196 @@ def warmup_scan_root_caches(data_dir: Path | None = None) -> dict[str, int]:
     return counts
 
 
+# ── Shares' indexes, warmed after a start and after a share's index drops ──
+#
+# A share's folder index (``_SCAN_ROOT_FULL_CACHE``) is built from the stored
+# rows alone, so a share's first folder open after a start no longer pays that
+# build: ``warm_remote_roots`` builds every share's index in a worker thread a
+# few seconds after the server is up (``main.py``).  It reads the store only —
+# no listing, ``stat`` or download: an offline share's index is built from its
+# rows like any other.  Catalogue roots (online collections) are left out
+# (``_warm_roots``).  From then on a share whose index is dropped
+# (``invalidate_scan_root`` — a commit too big to patch in, a cut-short flush,
+# a hand-over) or whose scan completed (``schedule_rewarm``) gets it rebuilt
+# ``_REWARM_DELAY_S`` later, when no scan of it runs, no commit to it is in
+# flight and nothing raced the build (else again ``_REWARM_DELAY_S`` later).
+# ``cancel_rewarms`` (a stop, the source install's restart) stops it until the
+# next server run starts (``reopen_rewarms`` — a later run in this process, the
+# bundled app's Start): each stop ends a re-warm epoch (``_rewarm_epoch``), so
+# a warm-up or a timer of an earlier run that is still under way never arms one.
+_REWARM_DELAY_S = 30.0
+_WARM_GAP_S = 0.05                    # between two shares' builds
+_rewarm_armed = False                 # (set by the first ``warm_remote_roots``)
+_rewarm_stopped = False               # (``cancel_rewarms`` until ``reopen_rewarms``)
+_rewarm_epoch = 0                     # (one per run: ``cancel_rewarms`` ends it)
+_rewarm_timers: "dict[str, threading.Timer]" = {}
+_rewarm_lock = threading.Lock()
+
+
+def _warm_roots(store) -> "list[tuple[str, str]]":
+    """``[(root path, path hash)]`` of the registered network-share roots
+    that are not catalogues — the stored scan-root list only.  (A catalogue's
+    lean index is one sort of every row in a single call that holds the GIL:
+    ~0.65 s at 500 K rows, a stall of every request — it is built on its first
+    browse, as before.)"""
+    from soniqboom.core import catalogue
+    from soniqboom.core.data import path_hash
+    sds = getattr(store, "_scan_dirs", None)
+    if not isinstance(sds, dict):
+        return []
+    items: list = []
+    for _ in range(5):
+        try:
+            items = list(sds.items())
+            break
+        except RuntimeError:                  # (written meanwhile — again)
+            continue
+    out = []
+    for p, sd in items:
+        if (isinstance(p, str) and p and _is_remote(p)
+                and not catalogue.is_catalogue_root(p)):
+            h = (sd.get("path_hash") if isinstance(sd, dict) else None) or path_hash(p)
+            out.append((p, h))
+    return out
+
+
+def _warm_one(store, root: str, h: str) -> "int | None":
+    """Build ``root``'s index unless a scan of it runs or a commit to it is in
+    flight, or the build was not installed (a commit raced it): None.
+    Returns its row count."""
+    from soniqboom.core import scanner
+    if scanner.is_scanning(root) or h in _ROOTS_COMMITTING:
+        return None
+    _paths, dicts = _get_or_build_scan_root_sorted(store, h)
+    e = _SCAN_ROOT_FULL_CACHE.get(h)
+    if e is None or (e.get("dicts") is not dicts and (dicts or e.get("dicts"))):
+        return None                           # (not this build: a commit raced it)
+    return len(dicts)
+
+
+def warm_remote_roots(store=None) -> "dict[str, int]":
+    """Build the folder index of every network-share root (see above) and arm
+    the re-warm after a drop.  Blocking — run it in a worker thread.  Returns
+    ``{root: rows}`` of the shares warmed (already-warm ones included)."""
+    global _rewarm_armed
+    if store is None:
+        from soniqboom.core.store import get_store
+        store = get_store()
+    with _rewarm_lock:
+        if _rewarm_stopped:
+            return {}
+        _rewarm_armed = True
+        epoch = _rewarm_epoch
+    t0 = time.perf_counter()
+    counts: dict[str, int] = {}
+    skipped = 0
+    for i, (root, h) in enumerate(_warm_roots(store)):
+        if i:
+            time.sleep(_WARM_GAP_S)
+        try:
+            n = _warm_one(store, root, h)
+        except Exception:                     # noqa: BLE001 — best effort, per share
+            log.debug("Share index warm-up failed for %s", root, exc_info=True)
+            continue
+        if n is None:
+            skipped += 1
+            _arm_rewarm(h, epoch)             # (built once its scan is over / later)
+        else:
+            counts[root] = n
+    if counts or skipped:
+        log.info("Shared folders warmed: %d share(s), %d tracks indexed in %.0f ms%s",
+                 len(counts), sum(counts.values()), (time.perf_counter() - t0) * 1000,
+                 f" ({skipped} later: scanning)" if skipped else "")
+    return counts
+
+
+def schedule_rewarm(root: str) -> None:
+    """Rebuild network-share ``root``'s index ``_REWARM_DELAY_S`` from now
+    (a later call restarts the wait).  No-op before the first
+    ``warm_remote_roots`` and for a local root."""
+    if not _rewarm_armed or not _is_remote(root):
+        return
+    from soniqboom.core import catalogue
+    if catalogue.is_catalogue_root(root):
+        return
+    from soniqboom.core.data import path_hash
+    _arm_rewarm(path_hash(root))
+
+
+def _rewarm_hash(scan_root_hash: str) -> None:
+    """``schedule_rewarm`` for the root with this hash, if it is a share."""
+    if not _rewarm_armed:
+        return
+    try:
+        from soniqboom.core.store import get_store
+        if any(h == scan_root_hash for _p, h in _warm_roots(get_store())):
+            _arm_rewarm(scan_root_hash)
+    except Exception:                         # noqa: BLE001 — a re-warm is cosmetic
+        log.debug("share index re-warm not scheduled", exc_info=True)
+
+
+def _arm_rewarm(h: str, epoch: "int | None" = None) -> None:
+    """Arm ``h``'s re-warm timer — not once stopped, nor for a warm-up or
+    timer of an earlier run (``epoch``: the run's that armed it; None: now)."""
+    with _rewarm_lock:
+        cur = _rewarm_epoch
+    if epoch is None:
+        epoch = cur
+    t = threading.Timer(_REWARM_DELAY_S, _rewarm, args=(h, epoch))
+    t.daemon = True
+    t.name = "share-index-rewarm"
+    with _rewarm_lock:
+        if not _rewarm_armed or _rewarm_stopped or epoch != _rewarm_epoch:
+            return
+        old = _rewarm_timers.pop(h, None)
+        _rewarm_timers[h] = t
+        t.start()
+    if old is not None:
+        old.cancel()
+
+
+def _rewarm(h: str, epoch: int) -> None:
+    again = False
+    try:
+        from soniqboom.core.store import get_store
+        store = get_store()
+        root = next((p for p, rh in _warm_roots(store) if rh == h), None)
+        if root is not None and _warm_one(store, root, h) is None:
+            again = True                      # scanning / committing / raced: later
+    except Exception:                         # noqa: BLE001 — a re-warm is cosmetic
+        log.debug("share index re-warm failed", exc_info=True)
+    if again:
+        _arm_rewarm(h, epoch)                 # (replaces this timer's entry)
+        return
+    with _rewarm_lock:
+        if _rewarm_timers.get(h) is threading.current_thread():
+            _rewarm_timers.pop(h, None)
+
+
+def cancel_rewarms() -> None:
+    """Stop re-warming (a stop, the source install's restart): no new timer,
+    the pending ones cancelled — until ``reopen_rewarms``."""
+    global _rewarm_armed, _rewarm_stopped, _rewarm_epoch
+    with _rewarm_lock:
+        _rewarm_armed = False
+        _rewarm_stopped = True                  # (a warm-up still under way can't re-arm)
+        _rewarm_epoch += 1
+        timers = list(_rewarm_timers.values())
+        _rewarm_timers.clear()
+    for t in timers:
+        t.cancel()
+
+
+def reopen_rewarms() -> None:
+    """A server run starts (``main.startup``): its ``warm_remote_roots`` warms
+    the shares and arms the re-warm again — after an earlier run's stop in
+    this process too (the bundled app's Start).  What an earlier run still has
+    under way stays stopped (its epoch is over)."""
+    global _rewarm_stopped
+    with _rewarm_lock:
+        _rewarm_stopped = False
+
+
 def _load_browse_cache(data_dir: Path, store) -> tuple[set[str], int]:
     """Restore valid entries from ``{data_dir}/browse_cache.pickle``.
 
@@ -1910,7 +2102,7 @@ def _save_browse_cache(data_dir: Path) -> int:
         for sd in store.list_scan_dirs()
     }
     roots_payload: dict[str, dict] = {}
-    for h, entry in _SCAN_ROOT_FULL_CACHE.items():
+    for h, entry in list(_SCAN_ROOT_FULL_CACHE.items()):
         roots_payload[h] = {
             "size": entry.get("size", 0),
             "scan_root_path": hash_to_path.get(h, ""),
