@@ -350,7 +350,11 @@ def test_the_start_completes_a_restore_a_crash_cut_short(tmp_path, db, fresh_sto
     assert _sha(db.data / "library.json") == db.converted            # not swapped yet
     persistence.init_persistence(db.data)
     assert not (db.data / "backups" / db_restore.JOURNAL_NAME).exists()
-    assert json.loads((db.data / "library.json").read_text())["db_version"] == 2
+    # The V2 library is back (this version, whose database is V3 itself,
+    # then converts it again: a fresh backup first).
+    snap = json.loads((db.data / "library.json").read_text())
+    assert snap["tracks"]["t1"]["title"] == "Before" and "per_account" not in snap
+    assert snap["db_version"] == persistence.DB_VERSION == 3
     assert len(_failed_folders(db.data)) == 1
 
 

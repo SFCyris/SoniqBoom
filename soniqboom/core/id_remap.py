@@ -4,8 +4,8 @@
 
 A track id is ``uuid5`` of its path, so a file that is moved or renamed gets
 a new id (the Modland catalogue's changelog refresh, ``core/modland_catalog``).
-Its rating, every user's play count / last played and listening-history
-entries, playlist entries and stored waveform follow it here.  One pure
+Every user's rating, play count / last played and listening-history
+entries, playlist entries and the stored waveform follow it here.  One pure
 function over the plain containers, shared by the live store
 (``TrackStore.remap_track_ids``) and AOF replay / merging
 (``merger._apply_entry``, op ``remap_track_ids``) so the two can't disagree.
@@ -17,18 +17,18 @@ from __future__ import annotations
 def remap_user_data(mapping: dict, *, ratings: dict | None, play_stats: dict | None,
                     history: dict | None, playlists: dict | None,
                     waveforms: dict | None, keep_both: bool = False) -> dict:
-    """Apply ``mapping`` (old id → new id) in place.  ``play_stats`` and
-    ``history`` are per user (``{user id: {track id: stats}}`` /
-    ``{user id: [entries]}``, ``core/user_data``); each user's are moved on
-    their own.  All the old ids are moved at once, so chains (a → b while
+    """Apply ``mapping`` (old id → new id) in place.  ``ratings``,
+    ``play_stats`` and ``history`` are per user (``{user id: {track id:
+    stars}}`` / ``{user id: {track id: stats}}`` / ``{user id: [entries]}``,
+    ``core/user_data``); each user's are moved on their own.  All the old ids are moved at once, so chains (a → b while
     b → c) and swaps land right.  An old id's rating, play stats or waveform
     replaces what the new id had (another file once at that path); where the
     old id has none, the new id's is left alone — so applying a mapping again
     (a redone move) changes nothing.
 
     ``keep_both`` (the two HVSC copies of one tune, ``online_hvsc``): where
-    the new id already has a value of its own in a container — a rating, a
-    waveform, one user's play stats — both ids keep theirs (nothing is
+    the new id already has a value of its own in a container — one user's
+    rating or play stats, a waveform — both ids keep theirs (nothing is
     overwritten), and that user's history entries stay too; playlist entries
     always move.  Returns per-container counts of entries moved; playlist
     entries keep their ``subsong``."""
@@ -52,7 +52,9 @@ def remap_user_data(mapping: dict, *, ratings: dict | None, play_stats: dict | N
             container[m[o]] = v
         out[key] += len(moving)
         return kept
-    _move(ratings, "ratings")
+    for uid in list(ratings or ()):
+        if isinstance(ratings[uid], dict):
+            _move(ratings[uid], "ratings")
     for uid in list(play_stats or ()):
         user_stats = play_stats[uid]
         kept = _move(user_stats, "play_stats") if isinstance(user_stats, dict) else set()

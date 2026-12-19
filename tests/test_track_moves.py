@@ -93,7 +93,7 @@ async def _give_user_data(store, tid: str) -> None:
     """Everything a listener leaves on a track."""
     from soniqboom.core.store import PARKED_PLAYLIST_IDS
     from soniqboom.core.subsonic_state import get_state
-    store.set_rating(tid, 4)
+    store.set_rating(tid, 4, uid="")
     store.record_play(tid, uid="u1")
     store.push_history({"track_id": tid, "ts": int(time.time())}, uid="u1")
     store.create_playlist("p1", "Mix", [tid, {"id": tid, "subsong": 2}], owner_user_id="u1")
@@ -107,7 +107,7 @@ async def _give_user_data(store, tid: str) -> None:
 async def _assert_user_data_on(store, new: str, old: str) -> None:
     from soniqboom.core.store import PARKED_PLAYLIST_IDS
     from soniqboom.core.subsonic_state import get_state
-    assert store.get_rating(new) == 4 and store.get_rating(old) == 0
+    assert store.get_rating(new, uid="") == 4 and store.get_rating(old, uid="") == 0
     assert store.get_play_stats(new, uid="u1").get("count") == 1
     assert store.get_play_stats(old, uid="u1").get("count") == 0
     assert [e["track_id"] for e in store.get_history(10, uid="u1")] == [new]
@@ -153,7 +153,7 @@ async def test_a_moved_file_with_other_bytes_is_a_new_file(lib):
     await scanner._run_scan([str(root)])
     old = _by_rel(store, root)["A/x.wav"]
     t_old = store.get_track(old)
-    store.set_rating(old, 5)
+    store.set_rating(old, 5, uid="")
     (root / "A" / "x.wav").unlink()
     make_wav(root / "B" / "x.wav", freq=880)                # another recording, same size
     os.utime(root / "B" / "x.wav", (t_old["mtime"], t_old["mtime"]))
@@ -163,7 +163,7 @@ async def test_a_moved_file_with_other_bytes_is_a_new_file(lib):
     assert new["file_size"] == t_old["file_size"] and int(new["mtime"]) == int(t_old["mtime"])
     assert new["content_key"] != t_old["content_key"]
     assert "A/x.wav" not in ids                             # (its folder holds files: deleted)
-    assert store.get_rating(ids["B/x.wav"]) == 0 and store.get_rating(old) == 5
+    assert store.get_rating(ids["B/x.wav"], uid="") == 0 and store.get_rating(old, uid="") == 5
 
 
 @pytest.mark.asyncio
@@ -178,16 +178,16 @@ async def test_two_identical_files_are_not_guessed(lib):
     shutil.copy2(root / "Dup" / "x" / "one.wav", root / "Dup" / "x" / "two.wav")
     await scanner._run_scan([str(root)])
     ids = _by_rel(store, root)
-    store.set_rating(ids["Dup/x/one.wav"], 5)
-    store.set_rating(ids["Dup/x/two.wav"], 2)
+    store.set_rating(ids["Dup/x/one.wav"], 5, uid="")
+    store.set_rating(ids["Dup/x/two.wav"], 2, uid="")
     (root / "Dup").rename(root / "Dupes")
     await scanner._run_scan([str(root)])
     now = _by_rel(store, root)
-    assert store.get_rating(now["Dupes/x/one.wav"]) == 0
-    assert store.get_rating(now["Dupes/y/one.wav"]) == 0
-    assert store.get_rating(ids["Dup/x/one.wav"]) == 5
+    assert store.get_rating(now["Dupes/x/one.wav"], uid="") == 0
+    assert store.get_rating(now["Dupes/y/one.wav"], uid="") == 0
+    assert store.get_rating(ids["Dup/x/one.wav"], uid="") == 5
     assert {ids["Dup/x/one.wav"], ids["Dup/y/one.wav"]} <= store._absent_ids
-    assert store.get_rating(now["Dupes/x/two.wav"]) == 2      # (the only "two")
+    assert store.get_rating(now["Dupes/x/two.wav"], uid="") == 2      # (the only "two")
 
 
 @pytest.mark.asyncio
@@ -206,19 +206,19 @@ async def test_rows_indexed_before_content_keys_move_by_size_time_and_tags(lib):
     for tid in ids.values():                                # (as 2.2.0 stored them)
         store._tracks[tid].pop("content_key", None)
         store._tracks[tid].pop("file_md5", None)
-    store.set_rating(ids["Old/p.wav"], 3)
+    store.set_rating(ids["Old/p.wav"], 3, uid="")
     store.update_track_fields(ids["Old/e.wav"], {"title": "Mine", "user_edited": ["title"]})
-    store.set_rating(ids["Old/e.wav"], 4)
-    store.set_rating(ids["Old/q.mod"], 2)
+    store.set_rating(ids["Old/e.wav"], 4, uid="")
+    store.set_rating(ids["Old/q.mod"], 2, uid="")
     (root / "Old").rename(root / "New")
     make_mod(root / "New" / "q.mod", title=b"Q retag")      # same size, another time
     os.utime(root / "New" / "q.mod", (time.time() - 10, time.time() - 10))
     await scanner._run_scan([str(root)])
     now = _by_rel(store, root)
-    assert store.get_rating(now["New/p.wav"]) == 3
-    assert store.get_rating(now["New/e.wav"]) == 4
+    assert store.get_rating(now["New/p.wav"], uid="") == 3
+    assert store.get_rating(now["New/e.wav"], uid="") == 4
     assert store.get_track(now["New/e.wav"])["title"] == "Mine"
-    assert store.get_rating(now["New/q.mod"]) == 0 and store.get_rating(ids["Old/q.mod"]) == 2
+    assert store.get_rating(now["New/q.mod"], uid="") == 0 and store.get_rating(ids["Old/q.mod"], uid="") == 2
 
 
 @pytest.mark.asyncio
@@ -233,7 +233,7 @@ async def test_a_local_hvsc_update_that_moved_tunes_keeps_their_data(lib):
     ids = _by_rel(store, root)
     old = ids["MUSICIANS/U/Unknown/Ninja.sid"]
     assert store.get_track(old).get("sid_md5")
-    store.set_rating(old, 5)
+    store.set_rating(old, 5, uid="")
     store.record_play(old, uid="u1")
     dst = root / "MUSICIANS" / "T" / "Tel_Jeroen"
     dst.mkdir(parents=True)
@@ -243,7 +243,7 @@ async def test_a_local_hvsc_update_that_moved_tunes_keeps_their_data(lib):
     await scanner._run_scan([str(root)])
     now = _by_rel(store, root)
     new = now["MUSICIANS/T/Tel_Jeroen/Ninja.sid"]
-    assert store.get_rating(new) == 5 and store.get_play_stats(new, uid="u1")["count"] == 1
+    assert store.get_rating(new, uid="") == 5 and store.get_play_stats(new, uid="u1")["count"] == 1
     assert old not in store._tracks
 
 
@@ -287,8 +287,8 @@ async def test_a_watcher_move_event_is_one_move(watched):
     make_wav(root / "Disc" / "w.wav")
     await scanner._run_scan([str(root)])
     ids = _by_rel(store, root)
-    store.set_rating(ids["In/song.mod"], 4)
-    store.set_rating(ids["Disc/w.wav"], 2)
+    store.set_rating(ids["In/song.mod"], 4, uid="")
+    store.set_rating(ids["Disc/w.wav"], 2, uid="")
     # A file renamed (cold) and a folder renamed (warm, another input).
     (root / "In" / "song.mod").rename(root / "In" / "song (remix).mod")
     h.on_any_event(FileMovedEvent(str(root / "In" / "song.mod"),
@@ -298,8 +298,8 @@ async def test_a_watcher_move_event_is_one_move(watched):
     await settle()
     assert len(scans) == 1 and len(scans[0][str(root)]) == 4   # one scan, both sides
     now = _by_rel(store, root)
-    assert store.get_rating(now["In/song (remix).mod"]) == 4
-    assert store.get_rating(now["Disc 1/w.wav"]) == 2
+    assert store.get_rating(now["In/song (remix).mod"], uid="") == 4
+    assert store.get_rating(now["Disc 1/w.wav"], uid="") == 2
     assert "In/song.mod" not in now and "Disc/w.wav" not in now
     assert not store._absent_ids
 
@@ -318,21 +318,21 @@ async def test_a_move_scanned_in_two_passes_still_moves(lib):
     await scanner._run_scan([str(root)])
     ids = _by_rel(store, root)
     store.update_track_fields_batch([(t, {"added_at": 1_000_000}) for t in ids.values()])
-    store.set_rating(ids["A/a.mod"], 5)
-    store.set_rating(ids["B/b.mod"], 3)
+    store.set_rating(ids["A/a.mod"], 5, uid="")
+    store.set_rating(ids["B/b.mod"], 3, uid="")
     scope = lambda *rel: {str(root): frozenset(str(root / r) for r in rel)}  # noqa: E731
     (root / "A").rename(root / "A2")
     await scanner._run_scan([str(root)], scope=scope("A"))          # source only
     assert ids["A/a.mod"] in store._absent_ids
     await scanner._run_scan([str(root)], scope=scope("A2"))         # then the destination
     now = _by_rel(store, root)
-    assert store.get_rating(now["A2/a.mod"]) == 5 and ids["A/a.mod"] not in store._tracks
+    assert store.get_rating(now["A2/a.mod"], uid="") == 5 and ids["A/a.mod"] not in store._tracks
     (root / "B").rename(root / "B2")
     await scanner._run_scan([str(root)], scope=scope("B2"))         # destination first
-    assert store.get_rating(_by_rel(store, root)["B2/b.mod"]) == 0
+    assert store.get_rating(_by_rel(store, root)["B2/b.mod"], uid="") == 0
     await scanner._run_scan([str(root)], scope=scope("B"))          # then the source
     now = _by_rel(store, root)
-    assert store.get_rating(now["B2/b.mod"]) == 3 and ids["B/b.mod"] not in store._tracks
+    assert store.get_rating(now["B2/b.mod"], uid="") == 3 and ids["B/b.mod"] not in store._tracks
     assert not store._absent_ids
 
 
@@ -349,11 +349,11 @@ async def test_a_deleted_copy_never_hands_its_data_to_another_copy(lib):
     make_wav(root / "One" / "keep.wav")
     await scanner._run_scan([str(root)])
     ids = _by_rel(store, root)
-    store.set_rating(ids["One/same.mod"], 5)
-    store.set_rating(ids["Two/same.mod"], 1)
+    store.set_rating(ids["One/same.mod"], 5, uid="")
+    store.set_rating(ids["Two/same.mod"], 1, uid="")
     (root / "One" / "same.mod").unlink()
     await scanner._run_scan([str(root)])
-    assert store.get_rating(ids["Two/same.mod"]) == 1
+    assert store.get_rating(ids["Two/same.mod"], uid="") == 1
     assert ids["One/same.mod"] not in store._tracks
 
 
@@ -364,11 +364,11 @@ async def test_a_folder_refresh_hands_a_renamed_subfolder_over(lib):
     make_mod(root / "Box" / "CD2" / "u.mod", title=b"U")
     await scanner._run_scan([str(root)])
     old = _by_rel(store, root)["Box/CD1/t.mod"]
-    store.set_rating(old, 3)
+    store.set_rating(old, 3, uid="")
     (root / "Box" / "CD1").rename(root / "Box" / "Disc 1")
     res = await scanner.refresh_subtree_under_root(str(root), str(root / "Box"))
     now = _by_rel(store, root)
-    assert store.get_rating(now["Box/Disc 1/t.mod"]) == 3
+    assert store.get_rating(now["Box/Disc 1/t.mod"], uid="") == 3
     assert old not in store._tracks and res["removed"] == 1
 
 
@@ -429,13 +429,13 @@ async def test_a_share_added_under_a_new_address_takes_the_offline_ones_data(lib
         ida = _share_ids(store, a.root)
         assert sorted(ida) == ["/Amiga/a.mod", "/Amiga/b.mod", "/Rips/c.wav"]
         await _give_user_data(store, ida["/Amiga/a.mod"])
-        store.set_rating(ida["/Rips/c.wav"], 1)
+        store.set_rating(ida["/Rips/c.wav"], 1, uid="")
         a.offline()                                         # the old address is gone
         await _scan_share(b)
         idb = _share_ids(store, b.root)
         assert sorted(idb) == sorted(ida)
         await _assert_user_data_on_share(store, idb["/Amiga/a.mod"], ida["/Amiga/a.mod"])
-        assert store.get_rating(idb["/Rips/c.wav"]) == 1
+        assert store.get_rating(idb["/Rips/c.wav"], uid="") == 1
     finally:
         a.stop()
         b.stop()
@@ -443,7 +443,7 @@ async def test_a_share_added_under_a_new_address_takes_the_offline_ones_data(lib
 
 async def _assert_user_data_on_share(store, new: str, old: str, *, waveform: bool = True) -> None:
     from soniqboom.core.subsonic_state import get_state
-    assert store.get_rating(new) == 4 and store.get_rating(old) == 0
+    assert store.get_rating(new, uid="") == 4 and store.get_rating(old, uid="") == 0
     assert store.get_play_stats(new, uid="u1")["count"] == 1
     assert store.get_playlist("p1")["track_ids"][0] == new
     # (a purged row's waveform went with it — made again at the next play)
@@ -466,7 +466,7 @@ async def test_a_share_removed_then_added_under_a_new_address_takes_its_data(lib
         await _scan_share(a)
         ida = _share_ids(store, a.root)
         await _give_user_data(store, ida["/Amiga/b.mod"])
-        store.set_rating(ida["/Rips/c.wav"], 2)             # (no checksum: time + format)
+        store.set_rating(ida["/Rips/c.wav"], 2, uid="")             # (no checksum: time + format)
         a.offline()
         store.delete_scan_dir(a.root)                       # (the removal: dropped,
         await data.delete_tracks_by_scan_root(a.root)       #  then its tracks purged)
@@ -478,8 +478,8 @@ async def test_a_share_removed_then_added_under_a_new_address_takes_its_data(lib
         idb = _share_ids(store, b.root)
         await _assert_user_data_on_share(store, idb["/Amiga/b.mod"], ida["/Amiga/b.mod"],
                                          waveform=False)
-        assert store.get_rating(idb["/Amiga/a.mod"]) == 0
-        assert store.get_rating(idb["/Rips/c.wav"]) == 2
+        assert store.get_rating(idb["/Amiga/a.mod"], uid="") == 0
+        assert store.get_rating(idb["/Rips/c.wav"], uid="") == 2
         assert not store.get_config(track_moves.REMOVED_ROOTS_KEY), "the kept rows were not used up"
     finally:
         a.stop()
@@ -493,15 +493,15 @@ async def test_a_folder_renamed_on_the_share_keeps_its_data(lib, share_files):
     try:
         await _scan_share(a)
         ida = _share_ids(store, a.root)
-        store.set_rating(ida["/Amiga/a.mod"], 5)
-        store.set_rating(ida["/Rips/c.wav"], 2)
+        store.set_rating(ida["/Amiga/a.mod"], 5, uid="")
+        store.set_rating(ida["/Rips/c.wav"], 2, uid="")
         (share_files / "Amiga").rename(share_files / "Amiga 500")
         (share_files / "Rips").rename(share_files / "Rips 2")
         await _scan_share(a)
         now = _share_ids(store, a.root)
         assert sorted(now) == ["/Amiga 500/a.mod", "/Amiga 500/b.mod", "/Rips 2/c.wav"]
-        assert store.get_rating(now["/Amiga 500/a.mod"]) == 5
-        assert store.get_rating(now["/Rips 2/c.wav"]) == 2
+        assert store.get_rating(now["/Amiga 500/a.mod"], uid="") == 5
+        assert store.get_rating(now["/Rips 2/c.wav"], uid="") == 2
     finally:
         a.stop()
 
@@ -517,14 +517,14 @@ async def test_a_folder_being_removed_hands_its_data_to_its_new_path(lib, tmp_pa
     make_wav(root / "Y" / "y.wav")
     await scanner._run_scan([str(root)])
     old = _by_rel(store, root)["X/x.mod"]
-    store.set_rating(old, 4)
+    store.set_rating(old, 4, uid="")
     moved = tmp_path / "Music2"
     shutil.copytree(root, moved)
     store.set_config(removals.KEY, {str(root): {"share_id": None, "at": time.time(), "total": 2}})
     scanner.remember_removed_root(store, str(root), list(store._tracks))
     await scanner._run_scan([str(moved.resolve())])
     new = _by_rel(store, moved.resolve())["X/x.mod"]
-    assert store.get_rating(new) == 4
+    assert store.get_rating(new, uid="") == 4
     assert str(root) not in (store.get_config(track_moves.REMOVED_ROOTS_KEY) or {})
     store.delete_config(removals.KEY)
 
@@ -545,7 +545,7 @@ async def test_handing_many_files_over_keeps_the_loop_responsive(lib):
         news.append(n)
     store.upsert_tracks_batch(olds + news)
     for i in range(0, 10_000, 7):
-        store.set_rating(f"o{i}", 3)
+        store.set_rating(f"o{i}", 3, uid="")
     worst = [0.0]
     done = [False]
 
@@ -560,7 +560,7 @@ async def test_handing_many_files_over_keeps_the_loop_responsive(lib):
     done[0] = True
     await t
     assert n == 10_000 and store.get_track("n9999")["added_at"] == 1_009_999
-    assert store.get_rating("n7") == 3 and store.verify_indexes()["index_ok"]
+    assert store.get_rating("n7", uid="") == 3 and store.verify_indexes()["index_ok"]
     assert worst[0] < 0.5, f"the loop stalled {worst[0] * 1000:.0f} ms"
 
 
@@ -573,12 +573,12 @@ async def test_another_share_path_or_other_files_take_nothing(lib, share_files, 
     try:
         await _scan_share(a)
         ida = _share_ids(store, a.root)
-        store.set_rating(ida["/Amiga/a.mod"], 5)
+        store.set_rating(ida["/Amiga/a.mod"], 5, uid="")
         a.offline()
         await _scan_share(b)
         idb = _share_ids(store, b.root)
-        assert store.get_rating(idb["/Amiga/a.mod"]) == 0
-        assert store.get_rating(ida["/Amiga/a.mod"]) == 5
+        assert store.get_rating(idb["/Amiga/a.mod"], uid="") == 0
+        assert store.get_rating(ida["/Amiga/a.mod"], uid="") == 5
     finally:
         a.stop()
         b.stop()
@@ -597,14 +597,14 @@ async def test_a_folder_removed_then_added_at_a_new_path_takes_its_data(lib, tmp
     make_wav(root / "Y" / "y.wav")
     await scanner._run_scan([str(root)])
     old = _by_rel(store, root)["X/x.mod"]
-    store.set_rating(old, 4)
+    store.set_rating(old, 4, uid="")
     moved = tmp_path / "Music2"
     shutil.copytree(root, moved)                            # (times kept)
     store.delete_scan_dir(str(root))
     await data.delete_tracks_by_scan_root(str(root))
     await scanner._run_scan([str(moved.resolve())])
     new = _by_rel(store, moved.resolve())["X/x.mod"]
-    assert store.get_rating(new) == 4
+    assert store.get_rating(new, uid="") == 4
 
 
 # ── The pure helpers ────────────────────────────────────────────────────────

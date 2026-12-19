@@ -8,7 +8,8 @@
 # Multi-stage: a `builder` stage carries the full toolchain and compiles/fetches
 # the renderers that aren't in Debian's apt archive, or not in the version
 # SoniqBoom needs (psgplay, sc68, uade123, libgme, the sidplayfp chain, and
-# libopenmpt / openmpt123 in a stage of its own; zxtune123 is a prebuilt fetch)
+# libopenmpt / openmpt123, AdPlug / adplay, lhasa and FluidSynth in stages of
+# their own; zxtune123 is a prebuilt fetch)
 # AND pre-builds the vendored StSound (.ym) / HivelyTracker (.hvl) engines.
 # The final runtime stage copies only the results,
 # so it ships NO compiler — smaller, immutable, and quick to start.  Build on a
@@ -33,6 +34,7 @@
 # libopenmpt's own, its mpt library's, and the attribution of the TinyFFT code
 # compiled in (soundlib/TinyFFT.cpp, Ryuhei Mori, BSD-2-Clause).
 FROM python:3.12-slim-trixie AS openmpt
+ARG ALLOW_MISSING_RENDERERS=0
 ENV DEBIAN_FRONTEND=noninteractive
 ARG LIBOPENMPT_VERSION=0.8.10
 ARG LIBOPENMPT_SHA256=976d259288c40cd285771f77d09eff3d02514511d5677ecfcfb53be5013317e2
@@ -67,11 +69,165 @@ RUN set -eux; \
             /out/share/doc/third-party/libopenmpt/ \
       && sed -n '1,/\*\//p' soundlib/TinyFFT.cpp > /out/share/doc/third-party/libopenmpt/TinyFFT-NOTICE \
       && grep -q "BSD 2-clause" /out/share/doc/third-party/libopenmpt/TinyFFT-NOTICE ) \
-      || echo "NOTE: libopenmpt build failed — tracker modules disabled." ; \
+      || { echo "NOTE: libopenmpt build failed — tracker modules disabled." >&2; [ "$ALLOW_MISSING_RENDERERS" = 1 ] || exit 1; } ; \
     rm -rf /tmp/libopenmpt /tmp/libopenmpt.tar.gz
+
+# ═══════════════════════ Stage 1b: AdPlug / adplay / oplvoices ═══════════════════════
+# AdLib / OPL FM formats.  AdPlug (libadplug, LGPL-2.1-or-later, with its
+# Nuked OPL3 core) and its player adplay (GPL-2.0-or-later) are built from the
+# upstream release tarballs: Debian 13 ships AdPlug 2.3.3 / adplay 1.8.1, whose
+# Westwood ADL player never ends a tune that loops (AdPlug 2.4 has ScummVM's
+# ADL player); 2.4 / 1.9 are the versions install.sh gets from Homebrew on
+# macOS.  libadplug is a shared library (/usr/local/lib/libadplug-<version>.so.0)
+# linked against Debian's libbinio (1.5; AdPlug 2.4 needs 1.4 or newer — the
+# runtime installs libbinio1v5).  Compiled with Debian's hardening flags
+# (dpkg-buildflags, hardening=+all), as Debian's packages are.  adplay keeps only its file writers (disk, raw)
+# and the null output SoniqBoom uses — no sound-card drivers, so no SDL / ALSA
+# at run time.  oplvoices (soniqboom/native/oplvoices, AGPL-3.0-or-later; the
+# per-channel meters and the voice mixer of AdLib tunes) is built here against
+# the same libadplug, so Voices and the render play through the same player.
+# The builder gate requires adplay and oplvoices (without oplvoices AdLib
+# tunes would still play, with the spectrum meter and no voice mixer).
+FROM python:3.12-slim-trixie AS adplug
+ARG ALLOW_MISSING_RENDERERS=0
+ENV DEBIAN_FRONTEND=noninteractive
+ARG ADPLUG_VERSION=2.4
+ARG ADPLUG_SHA256=de18463bf7c0cb639a3228ad47e69eb7f78a5a197802d325f3a5ed7e1c56d57f
+ARG ADPLAY_VERSION=1.9
+ARG ADPLAY_SHA256=949b2618092a3aae5c278a98dfa3231130ef35a791b3afcaa0ebe45443ce82c8
+COPY soniqboom/native/oplvoices /src/native/oplvoices
+RUN set -eux; \
+    apt-get update && apt-get install -y --no-install-recommends \
+        build-essential ca-certificates curl bzip2 pkg-config libbinio-dev; \
+    rm -rf /var/lib/apt/lists/*; \
+    mkdir -p /out/bin /out/lib /out/share/doc/third-party/adplug /out/share/doc/third-party/adplay; \
+    eval "$(DEB_BUILD_MAINT_OPTIONS=hardening=+all dpkg-buildflags --export=sh)"; \
+    ( curl -sfL --max-time 300 \
+        "https://github.com/adplug/adplug/releases/download/adplug-${ADPLUG_VERSION}/adplug-${ADPLUG_VERSION}.tar.bz2" \
+        -o /tmp/adplug.tar.bz2 \
+      && echo "$ADPLUG_SHA256  /tmp/adplug.tar.bz2" | sha256sum -c - \
+      && mkdir -p /tmp/adplug && tar xjf /tmp/adplug.tar.bz2 -C /tmp/adplug --strip-components=1 \
+      && ( cd /tmp/adplug && ./configure --prefix=/usr/local --disable-static \
+           && { make -j"$(nproc)" || make -j"$(nproc)" || make -j1; } && make install ) \
+      && ldconfig \
+      && curl -sfL --max-time 300 \
+        "https://github.com/adplug/adplay-unix/releases/download/v${ADPLAY_VERSION}/adplay-${ADPLAY_VERSION}.tar.bz2" \
+        -o /tmp/adplay.tar.bz2 \
+      && echo "$ADPLAY_SHA256  /tmp/adplay.tar.bz2" | sha256sum -c - \
+      && mkdir -p /tmp/adplay && tar xjf /tmp/adplay.tar.bz2 -C /tmp/adplay --strip-components=1 \
+      && ( cd /tmp/adplay && PKG_CONFIG_PATH=/usr/local/lib/pkgconfig \
+           ./configure --prefix=/usr/local --disable-output-oss --disable-output-esound \
+             --disable-output-qsa --disable-output-sdl --disable-output-alsa --disable-output-ao \
+           && { make -j"$(nproc)" || make -j1; } ) \
+      && install -m0755 /tmp/adplay/src/adplay /out/bin/adplay \
+      && cp -a /usr/local/lib/libadplug-*.so.* /out/lib/ \
+      && strip --strip-unneeded /out/bin/adplay /out/lib/libadplug-*.so.*.* \
+      && cp /tmp/adplug/COPYING /tmp/adplug/AUTHORS /tmp/adplug/README /out/share/doc/third-party/adplug/ \
+      && cp /tmp/adplay/COPYING /tmp/adplay/AUTHORS /tmp/adplay/README /out/share/doc/third-party/adplay/ \
+      && /out/bin/adplay --version ) \
+      || { echo "NOTE: AdPlug / adplay build failed — AdLib / OPL formats disabled." >&2; [ "$ALLOW_MISSING_RENDERERS" = 1 ] || exit 1; } ; \
+    if [ -x /out/bin/adplay ]; then \
+      export PKG_CONFIG_PATH=/usr/local/lib/pkgconfig; \
+      ADPLUG_CFLAGS="$(pkg-config --cflags adplug) $CPPFLAGS $CXXFLAGS" \
+      ADPLUG_LIBS="$(pkg-config --libs adplug) $LDFLAGS" \
+        sh /src/native/oplvoices/build.sh /out/bin \
+        || { echo "NOTE: oplvoices build failed — AdLib tunes play without per-channel meters." >&2; [ "$ALLOW_MISSING_RENDERERS" = 1 ] || exit 1; } ; \
+      strip --strip-unneeded /out/bin/oplvoices 2>/dev/null || true; \
+    fi; \
+    rm -rf /tmp/adplug /tmp/adplug.tar.bz2 /tmp/adplay /tmp/adplay.tar.bz2
+
+# ═══════════════════════════════ Stage 1c: lhasa ═══════════════════════════════
+# The reference ``lha`` program (lhasa, ISC): the last resort for an LHA archive
+# packed with a method SoniqBoom's own readers don't decode (-lh2-, -lh3-,
+# PMarc, LHark).  Built from the upstream release (Debian 13 ships 0.4.0; 0.6.0
+# fixes a read overflow in the -pm2- decoder and extracts the Aminet archives
+# with empty-named entries 0.4.0 extracted only in part), with liblhasa linked
+# in statically, so only ``lha`` ships.  Debian's hardening flags.
+FROM python:3.12-slim-trixie AS lhasa
+ARG ALLOW_MISSING_RENDERERS=0
+ENV DEBIAN_FRONTEND=noninteractive
+ARG LHASA_VERSION=0.6.0
+ARG LHASA_SHA256=9840154367f73e9d9c3196f944a121ab4d398d84e921c8fe8fca8a931274aed7
+RUN set -eux; \
+    apt-get update && apt-get install -y --no-install-recommends \
+        build-essential ca-certificates curl; \
+    rm -rf /var/lib/apt/lists/*; \
+    mkdir -p /out/bin /out/share/doc/third-party/lhasa; \
+    eval "$(DEB_BUILD_MAINT_OPTIONS=hardening=+all dpkg-buildflags --export=sh)"; \
+    ( curl -sfL --max-time 300 \
+        "https://github.com/fragglet/lhasa/releases/download/v${LHASA_VERSION}/lhasa-${LHASA_VERSION}.tar.gz" \
+        -o /tmp/lhasa.tar.gz \
+      && echo "$LHASA_SHA256  /tmp/lhasa.tar.gz" | sha256sum -c - \
+      && mkdir -p /tmp/lhasa && tar xzf /tmp/lhasa.tar.gz -C /tmp/lhasa --strip-components=1 \
+      && ( cd /tmp/lhasa && ./configure --prefix=/usr/local --disable-shared \
+           && { make -j"$(nproc)" || make -j1; } ) \
+      && { /tmp/lhasa/src/lha 2>&1 | grep -q "Lhasa v${LHASA_VERSION} "; } \
+      && install -m0755 /tmp/lhasa/src/lha /out/bin/lha \
+      && strip --strip-unneeded /out/bin/lha \
+      && cp /tmp/lhasa/COPYING.md /tmp/lhasa/AUTHORS /out/share/doc/third-party/lhasa/ ) \
+      || { echo "NOTE: lhasa build failed — LHA archives the built-in readers can't decode don't open." >&2; [ "$ALLOW_MISSING_RENDERERS" = 1 ] || exit 1; } ; \
+    rm -rf /tmp/lhasa /tmp/lhasa.tar.gz
+
+# ═══════════════════════════════ Stage 1d: FluidSynth ═══════════════════════════════
+# MIDI on a SoundFont (FluidSynth, LGPL-2.1-or-later).  Built from the upstream
+# release (Debian 13 ships 2.4.4; 2.6 has the Dattorro reverb, higher-order
+# sinc interpolation and the sample fine-tune fix — what install.sh gets from
+# Homebrew on macOS — and 2.6.4 fixes SoundFont / MIDI file parser over-reads).
+# Its compile-time math library GCE-Math (gcem, Apache-2.0; a git submodule the
+# release archive leaves empty) is fetched at the revision and SHA-256 the
+# FluidSynth release pins (cmake_admin/FindGCEM.cmake).  Only the file writer
+# (libsndfile, for ``-T wav``) and OpenMP are on: no sound-card, D-Bus,
+# systemd, LADSPA, network or readline support, and not the optional
+# Signalsmith reverb / limiter (another submodule).  libfluidsynth is a shared
+# library (/usr/local/lib/libfluidsynth.so.3); Debian's hardening flags.
+FROM python:3.12-slim-trixie AS fluidsynth
+ARG ALLOW_MISSING_RENDERERS=0
+ENV DEBIAN_FRONTEND=noninteractive
+ARG FLUIDSYNTH_VERSION=2.6.4
+ARG FLUIDSYNTH_SHA256=ee31ce876b17ab2d0e65f8f53269e99994e9b0621bf870dfdd1d2da750a10f9f
+ARG GCEM_COMMIT=012ae73c6d0a2cb09ffe86475f5c6fba3926e200
+ARG GCEM_SHA256=28159274c54e9640354852e172d10d88eb159f4e7f2fea42edbcd20105ed3526
+RUN set -eux; \
+    apt-get update && apt-get install -y --no-install-recommends \
+        build-essential ca-certificates curl cmake pkg-config libsndfile1-dev; \
+    rm -rf /var/lib/apt/lists/*; \
+    mkdir -p /out/bin /out/lib /out/share/doc/third-party/fluidsynth /out/share/doc/third-party/gcem; \
+    eval "$(DEB_BUILD_MAINT_OPTIONS=hardening=+all dpkg-buildflags --export=sh)"; \
+    export CFLAGS="$CFLAGS $CPPFLAGS" CXXFLAGS="$CXXFLAGS $CPPFLAGS"; \
+    ( curl -sfL --max-time 300 \
+        "https://github.com/FluidSynth/fluidsynth/archive/refs/tags/v${FLUIDSYNTH_VERSION}.tar.gz" \
+        -o /tmp/fluidsynth.tar.gz \
+      && echo "$FLUIDSYNTH_SHA256  /tmp/fluidsynth.tar.gz" | sha256sum -c - \
+      && curl -sfL --max-time 300 "https://github.com/kthohr/gcem/archive/${GCEM_COMMIT}.zip" -o /tmp/gcem.zip \
+      && echo "$GCEM_SHA256  /tmp/gcem.zip" | sha256sum -c - \
+      && mkdir -p /tmp/fluidsynth && tar xzf /tmp/fluidsynth.tar.gz -C /tmp/fluidsynth --strip-components=1 \
+      && grep -q "GCEM_REVISION \"${GCEM_COMMIT}\"" /tmp/fluidsynth/cmake_admin/FindGCEM.cmake \
+      && python3 -I -m zipfile -e /tmp/gcem.zip /tmp/ \
+      && cmake -S /tmp/fluidsynth -B /tmp/fluidsynth/build -DCMAKE_BUILD_TYPE=Release \
+           -DCMAKE_INSTALL_PREFIX=/usr/local -DCMAKE_INSTALL_LIBDIR=lib \
+           -DGCEM_INCLUDE_DIR="/tmp/gcem-${GCEM_COMMIT}/include" \
+           -Denable-libsndfile=on -Denable-aufile=on -Denable-openmp=on \
+           -Denable-alsa=off -Denable-jack=off -Denable-pulseaudio=off -Denable-pipewire=off \
+           -Denable-sdl3=off -Denable-oss=off -Denable-portaudio=off -Denable-midishare=off \
+           -Denable-dbus=off -Denable-systemd=off -Denable-readline=off -Denable-ladspa=off \
+           -Denable-network=off -Denable-signalsmith=off \
+      && { cmake --build /tmp/fluidsynth/build -j"$(nproc)" || cmake --build /tmp/fluidsynth/build -j1; } \
+      && cmake --install /tmp/fluidsynth/build \
+      && ldconfig \
+      && install -m0755 /usr/local/bin/fluidsynth /out/bin/fluidsynth \
+      && cp -a /usr/local/lib/libfluidsynth.so.* /out/lib/ \
+      && strip --strip-unneeded /out/bin/fluidsynth /out/lib/libfluidsynth.so.*.* \
+      && cp /tmp/fluidsynth/LICENSE /tmp/fluidsynth/AUTHORS /tmp/fluidsynth/THANKS \
+            /out/share/doc/third-party/fluidsynth/ \
+      && cp "/tmp/gcem-${GCEM_COMMIT}/LICENSE" "/tmp/gcem-${GCEM_COMMIT}/NOTICE.txt" \
+            /out/share/doc/third-party/gcem/ \
+      && /out/bin/fluidsynth --version ) \
+      || { echo "NOTE: FluidSynth build failed — MIDI on a SoundFont doesn't play." >&2; [ "$ALLOW_MISSING_RENDERERS" = 1 ] || exit 1; } ; \
+    rm -rf /tmp/fluidsynth /tmp/fluidsynth.tar.gz /tmp/gcem.zip /tmp/gcem-*
 
 # ═══════════════════════════════ Stage 1: builder ═══════════════════════════════
 FROM python:3.12-slim-trixie AS builder
+ARG ALLOW_MISSING_RENDERERS=0
 ENV DEBIAN_FRONTEND=noninteractive
 RUN apt-get update && apt-get install -y --no-install-recommends \
         build-essential git ca-certificates curl cmake \
@@ -105,20 +261,21 @@ ARG SLIM=0
 COPY soniqboom/native /src/native
 RUN set -eux; \
     ( cc  -O2 -w /src/native/hvl/hvl2wav.c /src/native/hvl/replay.c -o /out/bin/hvl2wav -lm ) \
-      || echo "NOTE: hvl2wav pre-build failed — .hvl falls back to a runtime build (needs a compiler)." ; \
+      || { echo "NOTE: hvl2wav pre-build failed — .hvl falls back to a runtime build (needs a compiler)." >&2; [ "$ALLOW_MISSING_RENDERERS" = 1 ] || exit 1; } ; \
     ( c++ -O2 -w -o /out/bin/ym2wav \
           /src/native/stsound/Ym2Wav/Ym2Wav.cpp \
           /src/native/stsound/StSoundLibrary/*.cpp \
           /src/native/stsound/StSoundLibrary/LZH/*.cpp \
           -I /src/native/stsound/StSoundLibrary -I /src/native/stsound/StSoundLibrary/LZH ) \
-      || echo "NOTE: ym2wav pre-build failed — .ym falls back to a runtime build (needs a compiler)."
+      || { echo "NOTE: ym2wav pre-build failed — .ym falls back to a runtime build (needs a compiler)." >&2; [ "$ALLOW_MISSING_RENDERERS" = 1 ] || exit 1; }
 
 # libgme — console chiptunes (NSF, SPC, GBS, VGM, AY, KSS, SAP, HES, GYM).
 # Built from the upstream release: Debian 12 (and 13) ship 0.6.3; 0.6.5 has
-# crash and security fixes.  The server loads it from /usr/local/lib
+# crash and security fixes, 0.6.6 (what install.sh gets from Homebrew on
+# macOS) more crash fixes (AY, GBS, VGM, SPC) and FDS bank switching.  The server loads it from /usr/local/lib
 # (core/gme_render.py), ahead of the Debian copy ffmpeg pulls in.
-ARG LIBGME_URL=https://github.com/libgme/game-music-emu/releases/download/0.6.5/libgme-0.6.5-src.tar.gz
-ARG LIBGME_SHA256=a133f19278222136ba0d8c27b64a07987ba05fec9d2e6d293ccd8cabdd97ddbb
+ARG LIBGME_URL=https://github.com/libgme/game-music-emu/releases/download/0.6.6/libgme-0.6.6-src.tar.gz
+ARG LIBGME_SHA256=e24407e28b0f9cff49fe725c9b5f71c0d6afd85176e907a3413188dc8dc142b7
 RUN set -eux; \
     ( curl -sfL --max-time 300 "$LIBGME_URL" -o /tmp/libgme.tar.gz \
       && echo "$LIBGME_SHA256  /tmp/libgme.tar.gz" | sha256sum -c - \
@@ -132,7 +289,7 @@ RUN set -eux; \
       && mkdir -p /out/share/doc/third-party/libgme \
       && cp /tmp/libgme/license.txt /tmp/libgme/license.gpl2.txt /tmp/libgme/readme.txt \
             /out/share/doc/third-party/libgme/ ) \
-      || echo "NOTE: libgme build failed — console chiptunes use the Debian libgme." ; \
+      || { echo "NOTE: libgme build failed — console chiptunes use the Debian libgme." >&2; [ "$ALLOW_MISSING_RENDERERS" = 1 ] || exit 1; } ; \
     rm -rf /tmp/libgme /tmp/libgme.tar.gz
 
 # psgplay — Atari ST SNDH (.sndh).  Plain C, pinned commit; the post-checkout
@@ -148,7 +305,7 @@ RUN set -eux; \
       && mkdir -p /out/share/doc/third-party/psgplay \
       && ( cd /tmp/psgplay && tar cf - licence lib/toslibc/licence lib/*/LICENCE ) \
          | tar xf - -C /out/share/doc/third-party/psgplay ) \
-      || echo "NOTE: psgplay build failed — Atari ST SNDH (.sndh) disabled." ; \
+      || { echo "NOTE: psgplay build failed — Atari ST SNDH (.sndh) disabled." >&2; [ "$ALLOW_MISSING_RENDERERS" = 1 ] || exit 1; } ; \
     rm -rf /tmp/psgplay
 
 # kssrender — MSX / Sega Master System KSS and MSX MGSDRV songs
@@ -163,7 +320,7 @@ RUN set -eux; \
     LIBKSS_COMMIT="$LIBKSS_COMMIT" KSS_DRIVERS_COMMIT="$KSS_DRIVERS_COMMIT" \
     MGSDRV_H_SHA256="$MGSDRV_H_SHA256" LICENSE_DIR=/out/share/doc/third-party/libkss \
       sh /src/native/kssrender/build.sh /out/bin \
-      || echo "NOTE: kssrender build failed — KSS plays through libgme, MGSDRV songs don't play." ; \
+      || { echo "NOTE: kssrender build failed — KSS plays through libgme, MGSDRV songs don't play." >&2; [ "$ALLOW_MISSING_RENDERERS" = 1 ] || exit 1; } ; \
     strip --strip-unneeded /out/bin/kssrender 2>/dev/null || true
 
 # dsfrender — Sega Dreamcast / Naomi DSF and (since 1.4) Saturn SSF
@@ -179,7 +336,7 @@ RUN set -eux; \
         sh /src/native/dsfrender/build.sh /out/bin && break; \
     done; \
     [ -x /out/bin/dsfrender ] \
-      || echo "NOTE: dsfrender build failed — Dreamcast DSF plays through zxtune123, Saturn SSF has no Logic instruments." ; \
+      || { echo "NOTE: dsfrender build failed — Dreamcast DSF plays through zxtune123, Saturn SSF has no Logic instruments." >&2; [ "$ALLOW_MISSING_RENDERERS" = 1 ] || exit 1; } ; \
     strip --strip-unneeded /out/bin/dsfrender 2>/dev/null || true
 
 # milkyrender — early Digital Sound Interface Kit modules ("DSM\x10" .dsm;
@@ -192,7 +349,7 @@ RUN set -eux; \
         sh /src/native/milkyrender/build.sh /out/bin && break; \
     done; \
     [ -x /out/bin/milkyrender ] \
-      || echo "NOTE: milkyrender build failed — early DSIK modules (.dsm, not RIFF) don't play." ; \
+      || { echo "NOTE: milkyrender build failed — early DSIK modules (.dsm, not RIFF) don't play." >&2; [ "$ALLOW_MISSING_RENDERERS" = 1 ] || exit 1; } ; \
     strip --strip-unneeded /out/bin/milkyrender 2>/dev/null || true
 
 # mlrender — Musicline Editor tunes uade renders only as silence
@@ -206,7 +363,7 @@ RUN set -eux; \
         sh /src/native/mlrender/build.sh /out/bin && break; \
     done; \
     [ -x /out/bin/mlrender ] \
-      || echo "NOTE: mlrender build failed — Musicline Editor tunes uade renders only as silence don't play." ; \
+      || { echo "NOTE: mlrender build failed — Musicline Editor tunes uade renders only as silence don't play." >&2; [ "$ALLOW_MISSING_RENDERERS" = 1 ] || exit 1; } ; \
     strip --strip-unneeded /out/bin/mlrender 2>/dev/null || true
 
 # mdxrender — Sharp X68000 MDX songs and their PDX samples
@@ -223,7 +380,7 @@ RUN set -eux; \
     done; \
     [ -x /out/bin/mdxrender ] \
       && cp /usr/share/common-licenses/Apache-2.0 /out/share/doc/third-party/portable_mdx/Apache-2.0 \
-      || echo "NOTE: mdxrender build failed — MDX songs don't play." ; \
+      || { echo "NOTE: mdxrender build failed — MDX songs don't play." >&2; [ "$ALLOW_MISSING_RENDERERS" = 1 ] || exit 1; } ; \
     strip --strip-unneeded /out/bin/mdxrender 2>/dev/null || true
 
 # gt2reloc — GoatTracker 2 songs (soniqboom/native/goattracker): GoatTracker's
@@ -240,7 +397,7 @@ RUN set -eux; \
         sh /src/native/goattracker/build.sh /out/bin && break; \
       sleep 5; done; \
     [ -x /out/bin/gt2reloc ] \
-      || echo "NOTE: gt2reloc build failed — GoatTracker songs don't play." ; \
+      || { echo "NOTE: gt2reloc build failed — GoatTracker songs don't play." >&2; [ "$ALLOW_MISSING_RENDERERS" = 1 ] || exit 1; } ; \
     strip --strip-unneeded /out/bin/gt2reloc 2>/dev/null || true
 
 # sunvoxrender — SunVox projects (soniqboom/native/sunvoxrender): the SunVox
@@ -256,7 +413,7 @@ RUN set -eux; \
         sh /src/native/sunvoxrender/build.sh /out/bin && break; \
       sleep 5; done; \
     [ -x /out/bin/sunvoxrender ] \
-      || echo "NOTE: sunvoxrender build failed — SunVox projects don't play." ; \
+      || { echo "NOTE: sunvoxrender build failed — SunVox projects don't play." >&2; [ "$ALLOW_MISSING_RENDERERS" = 1 ] || exit 1; } ; \
     strip --strip-unneeded /out/bin/sunvoxrender 2>/dev/null || true
 
 # furnace — FamiTracker modules (soniqboom/native/furnace): Furnace's
@@ -269,7 +426,7 @@ RUN set -eux; \
         sh /src/native/furnace/build.sh /out/bin && break; \
       sleep 5; done; \
     [ -x /out/bin/furnace-headless ] \
-      || echo "NOTE: furnace build failed — FamiTracker modules don't play." ; \
+      || { echo "NOTE: furnace build failed — FamiTracker modules don't play." >&2; [ "$ALLOW_MISSING_RENDERERS" = 1 ] || exit 1; } ; \
     strip --strip-unneeded /out/bin/furnace-headless 2>/dev/null || true
 
 # xmprender — the modules only libxmp plays (Archimedes Tracker, Coconizer,
@@ -285,7 +442,7 @@ RUN set -eux; \
         sh /src/native/xmprender/build.sh /out/bin && break; \
       sleep 5; done; \
     [ -x /out/bin/xmprender ] \
-      || echo "NOTE: xmprender build failed — the libxmp-only modules don't play." ; \
+      || { echo "NOTE: xmprender build failed — the libxmp-only modules don't play." >&2; [ "$ALLOW_MISSING_RENDERERS" = 1 ] || exit 1; } ; \
     strip --strip-unneeded /out/bin/xmprender 2>/dev/null || true
 
 # sawteethrender — Sawteeth songs (soniqboom/native/sawteethrender):
@@ -294,7 +451,7 @@ RUN set -eux; \
 RUN set -eux; \
     LICENSE_DIR=/out/share/doc/third-party/sawteethrender \
       sh /src/native/sawteethrender/build.sh /out/bin \
-      || echo "NOTE: sawteethrender build failed — Sawteeth songs don't play." ; \
+      || { echo "NOTE: sawteethrender build failed — Sawteeth songs don't play." >&2; [ "$ALLOW_MISSING_RENDERERS" = 1 ] || exit 1; } ; \
     strip --strip-unneeded /out/bin/sawteethrender 2>/dev/null || true
 
 # soundmonrender — SoundMon 1.0 modules, which uade refuses
@@ -303,20 +460,8 @@ RUN set -eux; \
 RUN set -eux; \
     LICENSE_DIR=/out/share/doc/third-party/soundmonrender \
       sh /src/native/soundmonrender/build.sh /out/bin \
-      || echo "NOTE: soundmonrender build failed — SoundMon 1.0 modules don't play." ; \
+      || { echo "NOTE: soundmonrender build failed — SoundMon 1.0 modules don't play." >&2; [ "$ALLOW_MISSING_RENDERERS" = 1 ] || exit 1; } ; \
     strip --strip-unneeded /out/bin/soundmonrender 2>/dev/null || true
-
-# oplvoices — the per-channel meters and the voice mixer of AdLib / OPL tunes
-# (soniqboom/native/oplvoices, AGPL-3.0-or-later): AdPlug's player through its
-# Nuked OPL3 core, built against Debian's libadplug (LGPL-2.1-or-later — the
-# runtime library adplay installs below).  Best-effort: without it AdLib
-# tunes still play, with the spectrum meter and no voice mixer.
-RUN set -eux; \
-    { apt-get update && apt-get install -y --no-install-recommends libadplug-dev libbinio-dev \
-      && sh /src/native/oplvoices/build.sh /out/bin; } \
-      || echo "NOTE: oplvoices build failed — AdLib tunes play without per-channel meters." ; \
-    rm -rf /var/lib/apt/lists/*; \
-    strip --strip-unneeded /out/bin/oplvoices 2>/dev/null || true
 
 # midirender — MIDI-family songs on an OPL3 or OPN2 FM synth or an MT-32, and
 # the game MIDI formats (XMI, DMX MUS, HMI / HMP, GMF, KLM;
@@ -341,7 +486,7 @@ RUN set -eux; \
         sh /src/native/midirender/build.sh /out/bin && break; \
       sleep 5; done; \
     [ -x /out/bin/midirender ] \
-      || echo "NOTE: midirender build failed — XMI / MUS / HMI songs and the OPL3 / OPN2 / MT-32 MIDI synths don't play." ; \
+      || { echo "NOTE: midirender build failed — XMI / MUS / HMI songs and the OPL3 / OPN2 / MT-32 MIDI synths don't play." >&2; [ "$ALLOW_MISSING_RENDERERS" = 1 ] || exit 1; } ; \
     strip --strip-unneeded /out/bin/midirender 2>/dev/null || true
 
 # zxtune123 — PSF console-music family (PSF/PSF2/USF/GSF/2SF/SSF/DSF/NCSF),
@@ -375,10 +520,10 @@ RUN set -eux; \
         && tar tzf /tmp/zxsrc.tar.gz \
            | grep -E '/(LICEN[CS]E[^/]*|COPYING[^/]*|license\.txt|LICENSES|AUTHORS)$' > /tmp/zxlic \
         && tar xzf /tmp/zxsrc.tar.gz -C /out/share/doc/third-party/zxtune --strip-components=1 -T /tmp/zxlic ) \
-        || echo "NOTE: zxtune123 fetch failed — PSF family (.psf/.usf/.gsf/…), S98 and V2M disabled." ; \
+        || { echo "NOTE: zxtune123 fetch failed — PSF family (.psf/.usf/.gsf/…), S98 and V2M disabled." >&2; [ "$ALLOW_MISSING_RENDERERS" = 1 ] || exit 1; } ; \
       rm -rf /tmp/zx /tmp/zx.tar.gz /tmp/zxsrc.tar.gz /tmp/zxlic ; \
     else \
-      echo "NOTE: no zxtune123 prebuilt for $(uname -m) — PSF family, S98 and V2M disabled." ; \
+      { echo "NOTE: no zxtune123 prebuilt for $(uname -m) — PSF family, S98 and V2M disabled." >&2; [ "$ALLOW_MISSING_RENDERERS" = 1 ] || exit 1; } ; \
     fi
 
 # sc68 — Atari ST .sc68.  Built from the 2.2.1 release tarball (autotools) and
@@ -421,12 +566,12 @@ RUN set -eux; \
       && { make -j"$(nproc)" || make -j"$(nproc)" || make -j1; } \
       && make install DESTDIR=/out/sc68 \
       && mkdir -p /out/share/doc/third-party/sc68 && cp COPYING AUTHORS /out/share/doc/third-party/sc68/ ) \
-      || echo "NOTE: sc68 build failed — Atari ST .sc68 disabled (SNDH/YM unaffected)." ; \
+      || { echo "NOTE: sc68 build failed — Atari ST .sc68 disabled (SNDH/YM unaffected)." >&2; [ "$ALLOW_MISSING_RENDERERS" = 1 ] || exit 1; } ; \
     if [ -x /out/sc68/usr/local/bin/sc68 ]; then \
       ( sh /src/native/sc68render/build.sh /out/bin /tmp/sc68.tar.gz \
         || sh /src/native/sc68render/build.sh /out/bin /tmp/sc68.tar.gz \
         || JOBS=1 sh /src/native/sc68render/build.sh /out/bin /tmp/sc68.tar.gz ) \
-        || echo "NOTE: sc68render build failed — .sc68 Logic exports hold the full mix only." ; \
+        || { echo "NOTE: sc68render build failed — .sc68 Logic exports hold the full mix only." >&2; [ "$ALLOW_MISSING_RENDERERS" = 1 ] || exit 1; } ; \
       strip --strip-unneeded /out/bin/sc68render 2>/dev/null || true; \
     fi; \
     rm -rf /tmp/sc68.tar.gz /tmp/sc68-2.2.1
@@ -443,7 +588,9 @@ RUN set -eux; \
 # it per render — without it, --version works but playback dies) → lib; the
 # eagleplayer/score/player data → share/uade.
 ARG BENCODETOOLS_REF=v1.0.1
+ARG BENCODETOOLS_COMMIT=3b28b62e1815d817cb39d609902f99c551aaa9dc
 ARG LIBZAKALWE_REF=v1.0.0
+ARG LIBZAKALWE_COMMIT=b53b65812353e472588e1b24ead12891f174760a
 ARG UADE_URL=https://zakalwe.fi/uade/uade3/uade-3.05.tar.bz2
 ARG UADE_SHA256=1a2dd9fdf8cf47c4587dcc09df16f1bb49374a9e7f8f53cdb4816d50c87e4f4c
 RUN set -eux; \
@@ -452,10 +599,12 @@ RUN set -eux; \
       && apt-get install -y --no-install-recommends libao-dev bzip2 \
       && git clone https://gitlab.com/heikkiorsila/bencodetools.git /tmp/bt \
       && ( cd /tmp/bt && git checkout -q "$BENCODETOOLS_REF" \
+           && [ "$(git rev-parse HEAD)" = "$BENCODETOOLS_COMMIT" ] \
            && ./configure --prefix=/usr/local --without-python \
            && { make -j"$(nproc)" || make -j"$(nproc)" || make -j1; } && make install ) \
       && git clone https://gitlab.com/hors/libzakalwe.git /tmp/lz \
-      && ( cd /tmp/lz && git checkout -q "$LIBZAKALWE_REF" && ./configure \
+      && ( cd /tmp/lz && git checkout -q "$LIBZAKALWE_REF" \
+           && [ "$(git rev-parse HEAD)" = "$LIBZAKALWE_COMMIT" ] && ./configure \
            && { make install PREFIX=/usr/local CC=cc || make install PREFIX=/usr/local CC=cc \
                 || make -j1 install PREFIX=/usr/local CC=cc; } ) \
       && curl -sfL --max-time 300 "$UADE_URL" -o /tmp/uade.tar.bz2 \
@@ -474,7 +623,7 @@ RUN set -eux; \
       && tar xjf /tmp/uade.tar.bz2 -C /out/share/doc/third-party/uade --strip-components=1 -T /tmp/uadelic \
       && cp /tmp/bt/LICENSE /tmp/bt/LICENSE.bencode /tmp/bt/AUTHORS /out/share/doc/third-party/bencodetools/ \
       && cp /tmp/lz/COPYING /out/share/doc/third-party/libzakalwe/ ) \
-      || echo "NOTE: uade123 build failed — Amiga exotica (TFMX/FC/…) disabled." ; \
+      || { echo "NOTE: uade123 build failed — Amiga exotica (TFMX/FC/…) disabled." >&2; [ "$ALLOW_MISSING_RENDERERS" = 1 ] || exit 1; } ; \
     rm -rf /tmp/bt /tmp/lz /tmp/uade-3.05 /tmp/uade.tar.bz2 /tmp/uadelic /var/lib/apt/lists/*
 
 # C64 SID — the accurate reSIDfp chain, built from the upstream releases:
@@ -521,7 +670,7 @@ RUN set -eux; \
             /out/share/doc/third-party/libsidplayfp/hashlib-LICENSE \
       && sed -n '1,/^\/\/ SOFTWARE\.$/p' /tmp/sidplayfp/libs/filesystem/filesystem.hpp \
             > /out/share/doc/third-party/sidplayfp/ghc-filesystem-LICENSE ) \
-      || echo "NOTE: sidplayfp chain build failed — C64 SID (.sid) disabled." ; \
+      || { echo "NOTE: sidplayfp chain build failed — C64 SID (.sid) disabled." >&2; [ "$ALLOW_MISSING_RENDERERS" = 1 ] || exit 1; } ; \
     rm -rf /tmp/libresidfp* /tmp/libsidplayfp* /tmp/sidplayfp*
 
 # sidmix — a C64 SID tune's Mute / Solo mix from where the tune plays, at once
@@ -534,16 +683,23 @@ RUN set -eux; \
     RESIDFP_VERSION="$RESIDFP_VERSION" RESIDFP_SHA256="$RESIDFP_SHA256" \
       LIBSIDPLAYFP_VERSION="$LIBSIDPLAYFP_VERSION" LIBSIDPLAYFP_SHA256="$LIBSIDPLAYFP_SHA256" \
       sh /src/native/sidmix/build.sh /out/bin \
-      || echo "NOTE: sidmix build failed — SID Mute / Solo render from the tune's start." ; \
+      || { echo "NOTE: sidmix build failed — SID Mute / Solo render from the tune's start." >&2; [ "$ALLOW_MISSING_RENDERERS" = 1 ] || exit 1; } ; \
     strip --strip-unneeded /out/bin/sidmix 2>/dev/null || true
 
 # libopenmpt / openmpt123 from its own stage (Stage 1a above): openmpt123 → bin,
 # libopenmpt.so* → lib/<multiarch>, licence texts → share/doc/third-party.
 COPY --from=openmpt /out/ /out/
+# AdPlug / adplay / oplvoices from their own stage (Stage 1b above): adplay and
+# oplvoices → bin, libadplug-<version>.so* → lib, licence texts → share/doc/third-party.
+COPY --from=adplug /out/ /out/
+# lhasa's lha and FluidSynth from their own stages (Stages 1c, 1d above).
+COPY --from=lhasa /out/ /out/
+COPY --from=fluidsynth /out/ /out/
 
 # ── Gate: every renderer must be present before we build the runtime image ──────
-# Each step above is best-effort (|| echo NOTE) so a transient failure prints a
-# clear reason instead of a cryptic mid-build COPY error.  This gate turns "no
+# Each step above prints a clear NOTE when it fails and then fails the build
+# there (so Docker never caches the failed step as done), unless
+# ALLOW_MISSING_RENDERERS=1 lets it continue without that renderer.  This gate turns "no
 # gaps if we go live" into a hard guarantee: if ANY expected artifact is missing
 # — including the two data files that are easy to forget (uade's uadecore engine,
 # sc68's mcoder replay driver) — the build FAILS here listing them, so a silent-
@@ -551,7 +707,6 @@ COPY --from=openmpt /out/ /out/
 # segfault that outlived the compile retries: build linux/amd64 on a native amd64
 # host.  To deliberately ship without a renderer, pass
 # --build-arg ALLOW_MISSING_RENDERERS=1.
-ARG ALLOW_MISSING_RENDERERS=0
 RUN set -eu; \
     req="/out/bin/zxtune123 /out/bin/psgplay /out/bin/ym2wav /out/bin/hvl2wav \
          /out/bin/kssrender \
@@ -584,6 +739,11 @@ RUN set -eu; \
          /out/lib/libgme.so.0 /out/share/doc/third-party/libgme/license.txt \
          /out/share/doc/third-party/zxtune/LICENSE.md /out/share/doc/third-party/zxtune/3rdparty/unrar/license.txt \
          /out/share/doc/third-party/psgplay/licence/GPL-2.0 /out/share/doc/third-party/psgplay/lib/toslibc/licence/GPL-2.0 \
+         /out/bin/adplay /out/bin/oplvoices /out/share/doc/third-party/adplug/COPYING \
+         /out/share/doc/third-party/adplay/COPYING \
+         /out/bin/lha /out/share/doc/third-party/lhasa/COPYING.md \
+         /out/bin/fluidsynth /out/lib/libfluidsynth.so.3 /out/share/doc/third-party/fluidsynth/LICENSE \
+         /out/share/doc/third-party/gcem/LICENSE /out/share/doc/third-party/gcem/NOTICE.txt \
          /out/bin/openmpt123 /out/lib/$(gcc -dumpmachine)/libopenmpt.so.0 \
          /out/share/doc/third-party/libopenmpt/LICENSE \
          /out/share/doc/third-party/libopenmpt/LICENSE.BSD-3-Clause.txt \
@@ -602,6 +762,15 @@ RUN set -eu; \
       || missing="$missing (libsidplayfp-without-reSIDfp)"; \
     readelf -d /out/bin/openmpt123 2>/dev/null | grep -q 'libsndfile' \
       || missing="$missing (openmpt123-without-libsndfile:no-WAV-output)"; \
+    adplug_so="$(readelf -d /out/bin/adplay 2>/dev/null | sed -n 's/.*(NEEDED).*\[\(libadplug[^]]*\)\].*/\1/p')"; \
+    { [ -n "$adplug_so" ] && [ -e "/out/lib/$adplug_so" ]; } \
+      || missing="$missing (adplay-without-the-libadplug-built-here)"; \
+    if [ -e /out/bin/oplvoices ]; then \
+      readelf -d /out/bin/oplvoices | grep -q "\[$adplug_so\]" \
+        || missing="$missing (oplvoices-not-on-the-libadplug-adplay-uses)"; \
+    fi; \
+    readelf -d /out/lib/libfluidsynth.so.3 2>/dev/null | grep -q 'libsndfile' \
+      || missing="$missing (fluidsynth-without-libsndfile:no-WAV-output)"; \
     if [ -n "$missing" ]; then \
       echo "═══ RENDERER GAP — missing artifacts:$missing" >&2; \
       [ "$ALLOW_MISSING_RENDERERS" = "1" ] \
@@ -640,37 +809,45 @@ ENV DEBIAN_FRONTEND=noninteractive
 
 # ── Runtime renderers via apt (NO compiler / build tools in the final image) ──
 #   ffmpeg            transcoding + DSD/ALAC/etc.
-#   fluidsynth (+gm)  MIDI, with a General-MIDI SoundFont
-#   adplay            AdLib / OPL2 FM  libgme0     ffmpeg's (SoniqBoom loads the libgme built above)
+#   fluid-soundfont-gm the General-MIDI SoundFont MIDI plays on out of the box
+#                     (FluidSynth itself: the build above; Debian's 2.4.4 package
+#                     is NOT installed)
+#   libgomp1          runtime lib (OpenMP) for the source-built FluidSynth
+#   flac              ``metaflac``: a seek table for a FLAC copied from a remote
+#                     share (core/remote_cache — Chromium can't seek in one
+#                     without)
+#   libgme0           ffmpeg's (SoniqBoom loads the libgme built above)
+#   libbinio1v5       runtime lib for the source-built AdPlug / adplay (AdLib /
+#                     OPL FM; Debian's adplay package — AdPlug 2.3.3 — is NOT
+#                     installed)
 #   libasound2t64/zlib1g runtime libs for the copied-in renderers (zxtune/sc68,
 #                     sunvoxrender; furnace's zlib)
-#   lhasa             the reference ``lha`` program: an LHA archive packed with a
-#                     method the built-in readers don't decode (-lh2-, -lh3-,
-#                     PMarc, LHark)
 #   libao4            runtime lib for the source-built uade123
 #   libmpg123-0t64 libogg0 libvorbis0a libvorbisfile3 libsndfile1 libflac14
 #   libportaudio2 libpulse0
 #                     runtime libs for the source-built libopenmpt / openmpt123
 #                     (tracker modules; Debian's openmpt123 package is NOT
 #                     installed — ffmpeg still pulls in Debian's libopenmpt,
-#                     which the build above takes precedence over)
-# (C64 SID and tracker modules: the builds above)
+#                     which the build above takes precedence over; libsndfile1
+#                     is FluidSynth's WAV writer too)
+# (C64 SID, tracker modules, AdLib, MIDI on a SoundFont and lhasa's ``lha``:
+# the builds above)
 RUN apt-get update && apt-get install -y --no-install-recommends \
         ffmpeg \
-        fluidsynth fluid-soundfont-gm \
-        adplay \
-        libgme0 \
+        fluid-soundfont-gm libgomp1 flac \
+        libgme0 libbinio1v5 \
         libasound2t64 zlib1g libao4 \
         libmpg123-0t64 libogg0 libvorbis0a libvorbisfile3 \
         libsndfile1 libflac14 libportaudio2 libpulse0 \
-        lhasa \
         curl ca-certificates tini \
     && rm -rf /var/lib/apt/lists/*
 
 # Renderers built in the builder stage: psgplay/zxtune123/ym2wav/hvl2wav/uade123/
 # sidplayfp/openmpt123/kssrender/dsfrender/milkyrender/mlrender/mdxrender/gt2reloc/
-# sunvoxrender/furnace-headless/xmprender/sawteethrender/soundmonrender/midirender/sc68render onto PATH (the app finds ym2wav/hvl2wav via shutil.which —
-# no runtime compiler); libsidplayfp / libresidfp / libstilview into /usr/local/lib,
+# sunvoxrender/furnace-headless/xmprender/sawteethrender/soundmonrender/midirender/sc68render/
+# adplay/oplvoices/lha/fluidsynth onto PATH (the app finds ym2wav/hvl2wav via shutil.which —
+# no runtime compiler); libsidplayfp / libresidfp / libstilview / libadplug / libfluidsynth
+# into /usr/local/lib,
 # libopenmpt into /usr/local/lib/<multiarch>;
 # uade's libzakalwe/bencodetools .so + its eagleplayer/score data into /usr/local;
 # sc68 + its shared libs into /usr/local.  sc68's share/sc68/Replay/*.bin are the
@@ -700,7 +877,7 @@ RUN --mount=type=bind,source=scripts/openmpt_selftest.py,target=/tmp/openmpt_sel
     || { [ "$ALLOW_MISSING_RENDERERS" = "1" ] \
          && echo "    (ALLOW_MISSING_RENDERERS=1 — shipping anyway)" >&2; }
 
-# ── Gate: AdLib, KSS, DSF, DSIK, Musicline, MDX, GoatTracker, FamiTracker, libxmp, Sawteeth, SoundMon, MIDI
+# ── Gate: AdLib, KSS, DSF, DSIK, Musicline, MDX, GoatTracker, FamiTracker, libxmp, Sawteeth, SoundMon, MIDI, FluidSynth
 # A synthesized IMF through adplay, a synthesized KSS through kssrender, a
 # synthesized Dreamcast DSF through dsfrender, a synthesized DSIK v1 module
 # through milkyrender, a synthesized Musicline Editor module through
@@ -710,7 +887,8 @@ RUN --mount=type=bind,source=scripts/openmpt_selftest.py,target=/tmp/openmpt_sel
 # xmprender, a synthesized Sawteeth song through sawteethrender, a
 # synthesized SoundMon 1.0 module through soundmonrender and a
 # synthesized MIDI file and DMX MUS song through midirender (OPL3 and OPN2;
-# MT-32 must be compiled in — no ROMs, so not rendered) must each
+# MT-32 must be compiled in — no ROMs, so not rendered) and the MIDI file
+# through FluidSynth on the General-MIDI SoundFont must each
 # come out audible — a renderer that starts but can't
 # read its format fails the build.  sunvoxrender must start (a
 # SunVox example project is rendered in the builder's gate).

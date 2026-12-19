@@ -1767,16 +1767,25 @@ export const Player = (() => {
     t.connected = false;
   }
 
-  // ── Stereo VU taps (the Retro player bar's twin needle meters) ─────────────
+  // ── Stereo VU taps (Retro's twin needle meters, Modern's stereo meter) ─────
   // One analyser per channel behind a splitter on the main analyser's output —
   // what is heard, the crossfade tail (_xfRouteTail) included; an analyser
   // passes its input through and mixes down to mono, hence the splitter — read
   // as time-domain samples.  A 2-channel "speakers" gain in front of the
   // splitter up-mixes a mono source to both sides (a splitter alone leaves
   // channel 1 silent: a mono SID showed on L only).  Fan-outs like
-  // ``vuAnalyser``, connected only while the needles show: vuTaps() when they
-  // start, releaseVuTaps() when they stop.
+  // ``vuAnalyser``, connected only while a meter shows: vuTaps(owner) when it
+  // starts, releaseVuTaps(owner) when it stops — a look switch starts one meter
+  // before it stops the other, so the taps go with their last owner.  'pulse'
+  // (vu/pulse.js) reads the last 52 ms at a time (4096 samples hold them at
+  // 44.1 / 48 kHz), the needles 1024 samples.
   let _vuTaps = null;
+  const _vuTapOwners = new Set();
+  const _vuTapSize = () => {
+    let size = 1024;
+    if (_vuTapOwners.has('pulse')) while (size < ctx.sampleRate * 0.052 && size < 32768) size *= 2;
+    for (const a of _vuTaps.ch) a.fftSize = size;
+  };
   // Another element routed through this graph at the EQ's input — the phone's
   // radio (mobile/radio-player.js) — so the equalizer, the analyser and the VU
   // taps follow it.  Like ``source``, one MediaElementSource per element, for
@@ -1800,7 +1809,7 @@ export const Player = (() => {
       return true;
     } catch (_) { return false; }
   }
-  function vuTaps() {
+  function vuTaps(owner = 'needles') {
     const from = analyser || replayGain;
     if (!ctx || !from) return null;
     try {
@@ -1825,12 +1834,16 @@ export const Player = (() => {
         t.split.connect(t.ch[1], 1);
         t.connected = true;
       }
-    } catch (_) { releaseVuTaps(); return null; }
+      _vuTapOwners.add(owner);
+      _vuTapSize();
+    } catch (_) { _vuTapOwners.clear(); releaseVuTaps(); return null; }
     return _vuTaps;
   }
-  function releaseVuTaps() {
+  function releaseVuTaps(owner = 'needles') {
     const t = _vuTaps;
+    _vuTapOwners.delete(owner);
     if (!t) return;
+    if (_vuTapOwners.size) { _vuTapSize(); return; }
     try { t.from.disconnect(t.up); } catch (_) {}
     try { t.up.disconnect(); } catch (_) {}
     try { t.split.disconnect(); } catch (_) {}

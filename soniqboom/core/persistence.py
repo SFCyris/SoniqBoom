@@ -264,20 +264,23 @@ def _write_library_text(data_dir: Path, text: "str | bytes", who: str) -> bool:
 # ── Database version ─────────────────────────────────────────────────────────
 # ``library.json`` carries ``"db_version"``: the layout of what it holds.  A
 # snapshot without it is V1 (before 1.14.5: one shared play-stats map and one
-# shared listening history); V2 keeps both per user (``core/user_data``).  A
+# shared listening history); V2 keeps both per user (``core/user_data``); V3
+# keeps the track ratings per user too (before: one rating per track, shared —
+# the conversion copies it to every account, ``_upgrade_v2_to_v3``).  A
 # start that finds an older database — the snapshot, or AOF records written
 # by an older version (a per-user record without ``uid``) — first copies the
 # library's files to ``<data>/backups/db-v<old>-<stamp>/`` (``backup_before_upgrade``),
 # and only then converts (``_convert``): the snapshot is brought up step by
 # step (``_UPGRADES``), the AOF and the set-aside late-exec records replayed on
-# top (records without ``uid`` go to the legacy owner), and the result written
+# top (records without ``uid`` go to the legacy owner — a ``set_rating`` one
+# to every user the shared ratings were copied to), and the result written
 # as a fresh snapshot that also holds those records, which are then dropped —
 # so no V1 record remains.  Nothing but the backup is written before that
 # snapshot: a crash before it leaves the V1 files as they were, and the next
 # start converts again (reusing the backup).  A database newer than this code
 # is refused (``DatabaseVersionError``).
 
-DB_VERSION = 2
+DB_VERSION = 3
 
 BACKUPS_DIRNAME = "backups"
 
@@ -305,9 +308,10 @@ To go back to the state before the conversion:
      (they may hold the converted V{new} database).
   3. Run the previous SoniqBoom version (a version that writes V{old}).
 
-What changed after the conversion is not in this copy: plays and listening
-history, and — when you copy those files back too — Subsonic stars, ratings,
-play queues and bookmarks, and the favourite stations.  SoniqBoom never
+What changed after the conversion is not in this copy: plays, listening
+history and track ratings, and — when you copy those files back too —
+Subsonic stars, album and artist ratings, play queues and bookmarks, and the
+favourite stations.  SoniqBoom never
 deletes this folder; remove it yourself when you no longer need it.
 """
 
@@ -389,8 +393,78 @@ def _upgrade_v1_to_v2(state: dict, owner: str) -> None:
     _set_owner(state, owner)
 
 
-# Upgrade steps, run in order: ``{from version: step(state, owner)}``.
-_UPGRADES = {1: _upgrade_v1_to_v2}
+def _has_flat_ratings(state: dict) -> bool:
+    """Does a state hold shared (V2) ratings — ``{track id: stars}`` entries
+    beside or instead of the per-user maps?  An older version that wrote to a
+    V3 library.json (a downgrade) adds them; ``_needs_upgrade`` converts such
+    a file again."""
+    r = state.get("ratings")
+    return isinstance(r, dict) and any(type(v) is int for v in r.values())
+
+
+def _upgrade_v2_to_v3(state: dict, owner: str, recipients=None) -> None:
+    """V2 → V3: the shared track ratings (one per track, ``{track id:
+    stars}``) become every user's own — a copy for each of ``recipients``
+    (the accounts and kept-aside import buckets, ``_rating_recipients``; none
+    given: ``owner``, the legacy owner or the no-user bucket ``""``).  Per-user
+    maps already there (a V3 file an older version wrote to) are kept, and a
+    user's own rating of a track wins over the shared one."""
+    from soniqboom.core.user_data import NO_USER
+    r = state.get("ratings")
+    r = r if isinstance(r, dict) else {}
+    users = {k: dict(v) for k, v in r.items() if isinstance(v, dict)}
+    shared = {k: min(v, 5) for k, v in r.items() if type(v) is int and v > 0}
+    targets = [u for u in (recipients if recipients is not None else [owner or NO_USER])
+               if isinstance(u, str)]
+    if shared:
+        for uid in dict.fromkeys(targets):
+            users[uid] = {**shared, **users.get(uid, {})}
+    state["ratings"] = {k: v for k, v in users.items() if v}
+
+
+def _rating_recipients(state: dict, data_dir: Path | None, owner: str) -> list[str]:
+    """Who gets a copy of the shared ratings at a conversion to V3: every
+    account on disk (``users.accounts_on_disk`` — disabled and
+    self-registered ones too) and every bucket a restored backup keeps aside
+    for an account to come (``user_data.PENDING_CONFIG_KEY``); without any
+    account, ``owner`` (the no-user bucket ``""``, which moves to the first
+    account — ``user_data.claim_unowned``).
+
+    A users file that exists but can't be read just now (permissions, EIO,
+    EMFILE — ``UserStore._read_users_file`` "error"), with no readable copy
+    beside it, refuses the conversion (``DatabaseVersionError``: the start
+    stops, nothing but the backup changed) rather than give every account's
+    copy to the owner alone."""
+    from soniqboom.core.user_data import NO_USER, PENDING_CONFIG_KEY
+    ids: list[str] = []
+    if data_dir is not None:
+        from soniqboom.core.users import UserStore, accounts_on_disk
+        statuses = [UserStore._read_users_file(data_dir / n)[0]
+                    for n in ("users.json", "users.json.bak")]
+        if "ok" not in statuses and "error" in statuses:
+            raise DatabaseVersionError(
+                f"The accounts ({data_dir / 'users.json'}) could not be read — the library "
+                f"database was not converted to V{DB_VERSION} (each account gets its own "
+                f"copy of the star ratings).  Start SoniqBoom again; the library files are "
+                f"unchanged.")
+        try:
+            ids = [a["id"] for a in accounts_on_disk(data_dir)
+                   if isinstance(a, dict) and isinstance(a.get("id"), str) and a["id"]]
+        except Exception:                               # noqa: BLE001
+            log.warning("The accounts could not be read for the database upgrade — "
+                        "the shared ratings go to the legacy owner", exc_info=True)
+    if not ids:
+        ids = [owner or NO_USER]
+    cfg = state.get("config")
+    pending = cfg.get(PENDING_CONFIG_KEY) if isinstance(cfg, dict) else None
+    if isinstance(pending, dict):
+        ids += [k for k in pending if isinstance(k, str)]
+    return list(dict.fromkeys(ids))
+
+
+# Upgrade steps, run in order: ``{from version: step(state, owner, recipients)}``.
+_UPGRADES = {1: lambda state, owner, _recipients: _upgrade_v1_to_v2(state, owner),
+             2: _upgrade_v2_to_v3}
 
 
 def _newer_database_error(version: int, data_dir: Path | None) -> DatabaseVersionError:
@@ -403,28 +477,32 @@ def _newer_database_error(version: int, data_dir: Path | None) -> DatabaseVersio
         f"V{DB_VERSION}: it was written by a newer SoniqBoom.  Run that version again{where}.")
 
 
-def upgrade_state(state: dict, owner: str, data_dir: Path | None = None) -> int | None:
-    """Bring a loaded snapshot ``state`` to ``DB_VERSION`` in place (data of
-    an older layout goes to ``owner``) and return the version it had — None
-    for an empty state, which is just stamped.  No files are touched (the
-    backup is the caller's: ``init_persistence``).  A newer state raises
-    ``DatabaseVersionError`` (naming ``data_dir``'s backups folder)."""
+def upgrade_state(state: dict, owner: str, data_dir: Path | None = None, *,
+                  recipients: list[str] | None = None, upto: int = DB_VERSION) -> int | None:
+    """Bring a loaded snapshot ``state`` to ``DB_VERSION`` (or ``upto``) in
+    place (data of an older layout goes to ``owner``; the shared ratings of
+    V2 to each of ``recipients`` — default ``owner`` — ``_upgrade_v2_to_v3``)
+    and return the version it had — None for an empty state, which is just
+    stamped.  No files are touched (the backup is the caller's:
+    ``init_persistence``).  A newer state raises ``DatabaseVersionError``
+    (naming ``data_dir``'s backups folder)."""
     v = state_db_version(state)
     if v is None:
-        state["db_version"] = DB_VERSION
+        state["db_version"] = upto
         return None
     if v > DB_VERSION:
         raise _newer_database_error(v, data_dir)
     old = v
-    while v < DB_VERSION:
-        _UPGRADES[v](state, owner)
+    while v < upto:
+        _UPGRADES[v](state, owner, recipients)
         v += 1
         state["db_version"] = v
     return old
 
 
 def import_backup_state(payload: dict, *, accounts: dict[str, str], legacy_owner: str,
-                        favorites_out: dict | None = None) -> dict:
+                        favorites_out: dict | None = None,
+                        account_ids: list[str] | None = None) -> dict:
     """The library state of a ``.sbz`` backup ``payload`` (``{"version": 2,
     "db_version", "users_map": {uid: username}, "data": snapshot}``), made
     ready to load on this server (``populate_store``).  Nobody is given
@@ -434,9 +512,14 @@ def import_backup_state(payload: dict, *, accounts: dict[str, str], legacy_owner
         a start would (``upgrade_state``) — its shared data goes to
         ``legacy_owner`` (this server's legacy owner, ``users.legacy_owner_id``;
         ``""`` without accounts: the no-user bucket);
-      * a V2 backup's per-user data is mapped onto this server's accounts by
-        user name (``users_map`` → ``accounts``: lower-cased user name →
-        account id; two that land on one account are merged —
+      * the shared track ratings of a V1 or V2 backup become every user's own,
+        as a start's conversion makes them (``_upgrade_v2_to_v3``): a copy for
+        each of ``account_ids`` (every account on this server; default: the
+        ``accounts`` ones) and each bucket the import keeps aside below — no
+        account: the no-user bucket;
+      * a V2 / V3 backup's per-user data is mapped onto this server's
+        accounts by user name (``users_map`` → ``accounts``: lower-cased user
+        name → account id; two that land on one account are merged —
         ``user_data.merge_user_data``).  A user with no account of that name
         here keeps its data under ``PENDING_PREFIX`` + its id, the name noted
         in ``PENDING_CONFIG_KEY``, until such an account exists
@@ -461,13 +544,33 @@ def import_backup_state(payload: dict, *, accounts: dict[str, str], legacy_owner
     cfg = data.get("config")
     if not isinstance(cfg, dict):
         cfg = data["config"] = {}
-    if state_db_version(data) not in (None, DB_VERSION):
-        # (an older database: its owner is this server's, whoever the backup named)
+    if state_db_version(data) == 1:
+        # (a database before per-user data: its owner is this server's, whoever
+        # the backup named)
         cfg.pop(OWNER_CONFIG_KEY, None)
     favs_in = payload.get("favorites")
     favs_in = favs_in if isinstance(favs_in, dict) else {}
-    old = upgrade_state(data, legacy_owner or NO_USER)
-    if old is not None and old < DB_VERSION:
+    # (up to V2: the shared ratings of an older backup are copied below, once
+    # the accounts they go to are known)
+    old = upgrade_state(data, legacy_owner or NO_USER, upto=2)
+    shared_ratings = None
+    if old is not None and old < 3:
+        shared_ratings = {"ratings": data.get("ratings")}
+        data["ratings"] = {}
+    targets = [u for u in (account_ids if account_ids is not None else accounts.values())
+               if isinstance(u, str) and u]
+
+    def _copy_shared(extra=()) -> None:
+        if shared_ratings is not None:
+            got = data.get("ratings") or {}
+            _upgrade_v2_to_v3(shared_ratings, NO_USER,
+                              list(dict.fromkeys([*(targets or [NO_USER]), *extra])))
+            for uid, mine in shared_ratings["ratings"].items():
+                got[uid] = {**mine, **(got.get(uid) or {})}
+            data["ratings"] = got
+        data["db_version"] = DB_VERSION
+    if old is not None and old < 2:
+        _copy_shared()
         return data                     # (an older backup holds no per-user stations)
     users_map = payload.get("users_map")
     users_map = users_map if isinstance(users_map, dict) else {}
@@ -507,6 +610,20 @@ def import_backup_state(payload: dict, *, accounts: dict[str, str], legacy_owner
         merge_user_data(tmp_ps, tmp_h, src, dst)
         ps.update(tmp_ps)
         hist.update(tmp_h)
+    rt = data.get("ratings")
+    rt = rt if isinstance(rt, dict) else {}
+    # (a shared {track: stars} entry in a V3 file — an older build's write —
+    # is copied to every account like a V2 backup's ratings)
+    flat = {k: v for k, v in rt.items() if type(v) is int and v > 0}
+    if flat and shared_ratings is None:
+        shared_ratings = {"ratings": flat}
+    aside_r = {u: v for u in list(rt) if isinstance(v := rt.pop(u, None), dict)}
+    for uid, mine in aside_r.items():
+        dst = _target(uid)
+        # (two of the backup's users on one account: the first one's rating
+        # of a track both rated stays — ``user_data.merge_user_data``)
+        rt[dst] = {**mine, **(rt.get(dst) or {})}
+    data["ratings"] = {k: v for k, v in rt.items() if v}
     pls = data.get("playlists")
     if isinstance(pls, dict):
         for pid, pl in list(pls.items()):
@@ -533,6 +650,7 @@ def import_backup_state(payload: dict, *, accounts: dict[str, str], legacy_owner
         cfg[PENDING_CONFIG_KEY] = pending
     else:
         cfg.pop(PENDING_CONFIG_KEY, None)
+    _copy_shared(pending)
     owner = cfg.get(OWNER_CONFIG_KEY)
     if isinstance(owner, str) and owner:
         name = users_map.get(owner)
@@ -544,52 +662,76 @@ def import_backup_state(payload: dict, *, accounts: dict[str, str], legacy_owner
     return data
 
 
-def _has_uidless_record(data: bytes) -> bool:
-    """Does ``data`` (AOF records) hold a per-user record (``record_play`` /
-    ``push_history``) without ``uid`` — one written by a version before V2?
-    Stops at the first.  A line carrying ``"uid":`` is passed over unparsed
-    (in a title the quotes would be escaped), so a V2 journal costs a byte
-    search per line."""
+def _uidless_version(data: bytes) -> int | None:
+    """The database version the AOF records ``data`` were written for, when
+    older than this one: 1 when a per-user record (``record_play`` /
+    ``push_history``) has no ``uid`` (a version before V2 — stops there), 2
+    when only a ``set_rating`` record has none (before V3); None otherwise.
+    A line carrying ``"uid":`` is passed over unparsed (in a title the quotes
+    would be escaped), so a current journal costs a byte search per line."""
+    found = None
     for raw in data.split(b"\n"):
-        if b'"uid":' in raw or (b'"record_play"' not in raw and b'"push_history"' not in raw):
+        if b'"uid":' in raw or (b'"record_play"' not in raw and b'"push_history"' not in raw
+                                and b'"set_rating"' not in raw):
             continue
         try:
             e = loads_json(raw.strip())
         except (json.JSONDecodeError, ValueError):
             continue
-        if (isinstance(e, dict) and e.get("op") in ("record_play", "push_history")
-                and not isinstance(e.get("uid"), str)):
-            return True
-    return False
+        if not isinstance(e, dict) or isinstance(e.get("uid"), str):
+            continue
+        op = e.get("op")
+        if op in ("record_play", "push_history"):
+            return 1
+        if op == "set_rating":
+            found = 2
+    return found
+
+
+def _has_uidless_record(data: bytes) -> bool:
+    """Does ``data`` (AOF records) hold a per-user record without ``uid`` —
+    one written by a version before this database version
+    (``_uidless_version``)?"""
+    return _uidless_version(data) is not None
 
 
 def _needs_upgrade(data_dir: Path, state: dict) -> int | None:
     """The database version a start must convert from (backup first), or
     None when the files are this version's (or there are none).  Older: the
-    snapshot's ``db_version``, or 1 when the AOF (past the bytes the snapshot
-    already holds) or a set-aside ``library.aof.late-exec-*`` file it doesn't
-    hold (``_late_records``) holds a per-user record without ``uid``, or a
-    V2-stamped snapshot holds V1-shaped data (``_has_v1_shapes``).  Raises
-    ``DatabaseVersionError`` for a newer snapshot."""
+    snapshot's ``db_version``; or — the lowest that applies — the version the
+    AOF's records (past the bytes the snapshot already holds) or a set-aside
+    ``library.aof.late-exec-*`` file's it doesn't hold (``_late_records``)
+    were written for (``_uidless_version``: a per-user record without
+    ``uid``); or 1 / 2 for a snapshot stamped this version that holds
+    V1-shaped data (``_has_v1_shapes``) / shared ratings
+    (``_has_flat_ratings``).  Raises ``DatabaseVersionError`` for a newer
+    snapshot."""
     v = state_db_version(state)
     if v is not None and v > DB_VERSION:
         raise _newer_database_error(v, data_dir)
-    if v is not None and v < DB_VERSION:
-        return v
-    if v == DB_VERSION and _has_v1_shapes(state):
-        log.info("library.json holds data written by a version before database V%d",
-                 DB_VERSION)
+    if v == 1 or (v is not None and _has_v1_shapes(state)):
+        if v != 1:
+            log.info("library.json holds data written by a version before database V2")
         return 1
     aof_path = data_dir / "library.aof"
     try:
         data = aof_path.read_bytes()
     except FileNotFoundError:
         data = b""
-    if (_has_uidless_record(data[aof_merged_prefix(state, data):])
-            or any(_has_uidless_record(body)
-                   for _p, body in _late_records(data_dir, data, state.get(LATE_MARK)))):
-        log.info("AOF: records written by a version before database V%d", DB_VERSION)
-        return 1
+    found = [_uidless_version(data[aof_merged_prefix(state, data):])]
+    if found[0] != 1:
+        found += [_uidless_version(body)
+                  for _p, body in _late_records(data_dir, data, state.get(LATE_MARK))]
+    found = [x for x in found if x is not None]
+    if v is not None and v < DB_VERSION:
+        found.append(v)
+    if v == DB_VERSION and _has_flat_ratings(state):
+        log.info("library.json holds ratings written by a version before database V3")
+        found.append(2)
+    if found:
+        log.info("AOF / library.json: data written by a version before database V%d",
+                 min(found) + 1)
+        return min(found)
     return None
 
 
@@ -1148,7 +1290,8 @@ def _entry_undo(state: dict, entry: dict):
         ids = list(entry.get("ids", []))
         return [kv("tracks", ids), kv("waveforms", ids)]   # touches BOTH
     if op == "set_rating":
-        return [kv("ratings", [entry.get("id")])]
+        from soniqboom.core.merger import _rating_uids
+        return [nested("ratings", _rating_uids(state, entry), [entry.get("id")])]
     if op == "record_play":
         return [nested("play_stats", [_entry_uid(state, entry)], [entry.get("id")])]
     if op in ("upsert_playlist", "delete_playlist"):
@@ -1165,14 +1308,15 @@ def _entry_undo(state: dict, entry: dict):
         pls = state.get("playlists")
         ps = state.get("play_stats")
         hist = state.get("history")
-        return [kv("ratings", keys),
+        rt = state.get("ratings")
+        return [nested("ratings", list(rt) if isinstance(rt, dict) else [], keys),
                 nested("play_stats", list(ps) if isinstance(ps, dict) else [], keys),
                 kv("waveforms", keys),
                 kv("history", list(hist) if isinstance(hist, dict) else []),
                 kv("playlists", list(pls.keys()) if isinstance(pls, dict) else [])]
     if op == "move_user_data":
         uids = [entry.get("src"), entry.get("dst")]
-        return [kv("play_stats", uids), kv("history", uids)]
+        return [kv("play_stats", uids), kv("history", uids), kv("ratings", uids)]
     if op == "store_waveforms":
         data = entry.get("data")
         return [kv("waveforms", list(data) if isinstance(data, dict) else [])]
@@ -1185,7 +1329,8 @@ def _entry_undo(state: dict, entry: dict):
         data = entry.get("data")
         return [kv("hash_lookups", list(data) if isinstance(data, dict) else [])]
     if op == "delete_user_data":
-        return [kv("play_stats", [entry.get("uid")]), kv("history", [entry.get("uid")])]
+        uids = [entry.get("uid")]
+        return [kv("play_stats", uids), kv("history", uids), kv("ratings", uids)]
     return None
 
 
@@ -1456,11 +1601,18 @@ def populate_store(state: dict) -> None:
     t0 = time.monotonic()
     if state_db_version(state) != DB_VERSION:
         # (a state no start converted: one built in memory — the start and
-        # the imports convert theirs before; its data goes to its owner)
+        # the imports convert theirs before; its data goes to its owner, the
+        # shared ratings to every account)
         from soniqboom.core.user_data import NO_USER, OWNER_CONFIG_KEY
         cfg = state.get("config")
         owner = cfg.get(OWNER_CONFIG_KEY) if isinstance(cfg, dict) else None
-        upgrade_state(state, owner if isinstance(owner, str) else NO_USER)
+        owner = owner if isinstance(owner, str) else NO_USER
+        try:
+            from soniqboom.core.users import get_user_store
+            recipients = [u.id for u in get_user_store().list_users()] or None
+        except RuntimeError:                            # (no user store yet)
+            recipients = None
+        upgrade_state(state, owner, recipients=recipients)
 
     store.bulk_load(
         tracks=state.get("tracks", {}),
@@ -1488,10 +1640,10 @@ def populate_store(state: dict) -> None:
     forget_derived_caches(store)
     elapsed = (time.monotonic() - t0) * 1000
     log.info(
-        "Store loaded: %d tracks, %d waveforms, %d ratings — indexes built in %.0fms",
+        "Store loaded: %d tracks, %d waveforms, %d rated tracks — indexes built in %.0fms",
         store.track_count(),
         len(state.get("waveforms", {})),
-        len(state.get("ratings", {})),
+        len(store.rated_track_ids()),
         elapsed,
     )
 
@@ -2069,6 +2221,29 @@ def _drop_orphan_playlists(state: dict, data_dir: Path) -> int:
     return len(gone)
 
 
+@contextlib.contextmanager
+def _rating_copies(state: dict, recipients: list[str] | None):
+    """While a conversion replays the journal: a ``set_rating`` record
+    without ``uid`` (the shared rating of a database before V3) reaches each
+    of ``recipients`` — the users the shared ratings were copied to
+    (``merger._rating_uids``, ``user_data.RATING_COPY_KEY``); the key is gone
+    again afterwards (it is never saved).  None: nothing changes."""
+    from soniqboom.core.user_data import RATING_COPY_KEY
+    if recipients is None:
+        yield
+        return
+    cfg = state.get("config")
+    if not isinstance(cfg, dict):
+        cfg = state["config"] = {}
+    cfg[RATING_COPY_KEY] = list(recipients)
+    try:
+        yield
+    finally:
+        c = state.get("config")
+        if isinstance(c, dict):
+            c.pop(RATING_COPY_KEY, None)
+
+
 def _convert(data_dir: Path, state: dict, old: int) -> None:
     """Convert a database of version ``old`` (loaded: ``state``) at a start.
     Caller holds the library's locks; no journal writes yet.
@@ -2080,7 +2255,7 @@ def _convert(data_dir: Path, state: dict, old: int) -> None:
          latter without adding them to the AOF first;
       3. refuse when no snapshot loaded (no tracks) while ``library.json`` or
          its ``.bak`` on disk holds tracks (one could not be read just now);
-      4. write the V2 snapshot, which marks the AOF bytes (``AOF_MARK``) and
+      4. write the converted snapshot, which marks the AOF bytes (``AOF_MARK``) and
          the set-aside files (``LATE_MARK``) it holds, then write the lines
          the replay refused to the quarantine file, drop those bytes from the
          AOF and remove those files.
@@ -2104,9 +2279,12 @@ def _convert(data_dir: Path, state: dict, old: int) -> None:
                   "database isn't put back automatically; the backup is %s",
                   old, db_restore.CONVERSION_NAME, backup, exc_info=True)
     owner = _legacy_owner(state, data_dir)
-    upgrade_state(state, owner, data_dir)
+    recipients = _rating_recipients(state, data_dir, owner)
+    upgrade_state(state, owner, data_dir, recipients=recipients)
     if _has_v1_shapes(state):
         _upgrade_v1_to_v2(state, owner)                 # (a V2 file an older version wrote to)
+    if _has_flat_ratings(state):
+        _upgrade_v2_to_v3(state, owner, recipients)     # (a V3 file an older version wrote to)
     _set_owner(state, owner)
     _drop_orphan_playlists(state, data_dir)
     if not state.get("tracks"):
@@ -2128,7 +2306,9 @@ def _convert(data_dir: Path, state: dict, old: int) -> None:
     covered: list = []
     late = _late_records(data_dir, data, state.get(LATE_MARK), covered)
     quarantined: list = []
-    replay_aof(state, data_dir, data, extra=[body for _p, body in late], quarantine=quarantined)
+    with _rating_copies(state, recipients):
+        replay_aof(state, data_dir, data, extra=[body for _p, body in late],
+                   quarantine=quarantined)
     done = late + covered
     if data:
         state[AOF_MARK] = aof_mark(data)
@@ -2186,16 +2366,21 @@ def read_library_state(data_dir: Path) -> dict:
         state = load_snapshot(data_dir)
         old = _needs_upgrade(data_dir, state)
         owner = _legacy_owner(state, data_dir) if old is not None else ""
-        upgrade_state(state, owner, data_dir)
+        recipients = _rating_recipients(state, data_dir, owner) if old is not None else None
+        upgrade_state(state, owner, data_dir, recipients=recipients)
         if _has_v1_shapes(state):
             _upgrade_v1_to_v2(state, owner)
+        if _has_flat_ratings(state):
+            _upgrade_v2_to_v3(state, owner, recipients)
         _set_owner(state, owner)
         try:
             data = (data_dir / "library.aof").read_bytes()
         except FileNotFoundError:
             data = b""
         late = _late_records(data_dir, data, state.get(LATE_MARK))
-        replay_aof(state, data_dir, data, extra=[body for _p, body in late], quarantine=False)
+        with _rating_copies(state, recipients):
+            replay_aof(state, data_dir, data, extra=[body for _p, body in late],
+                       quarantine=False)
     state.pop(AOF_MARK, None)
     state.pop(LATE_MARK, None)
     return state

@@ -88,7 +88,7 @@
 #include <stdint.h>
 // The Nuked OPL3 functions libadplug exports are C functions.  AdPlug 2.4's
 // nukedopl.h declares them so (extern "C"); Debian's libadplug-dev 2.3.3
-// (the Docker image's) does not — without this block a C++ build looks
+// (install.sh's fallback when its AdPlug 2.4 build fails) does not — without this block a C++ build looks
 // for mangled names and fails to link.  First, before any other AdPlug
 // header can include it unwrapped.
 extern "C" {

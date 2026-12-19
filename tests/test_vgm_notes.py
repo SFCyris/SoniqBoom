@@ -189,8 +189,8 @@ def test_a_vgm_of_the_older_versions_has_its_fm_clocks_in_the_ym2413s_field():
                                    [(0x0C, 3579545)], [(0x0C, 4000000)]],
                          ids=["YM2612", "YM2612 + PSG (PAL)", "PSG 3.58 MHz", "PSG 4 MHz"])
 def test_libgme_plays_a_vgms_sample_where_gme_speed_says(chips):
-    """A note 30 s in lands where ``gme_speed`` puts it (libgme 0.6.5 runs a
-    VGM 0.05 % slow with a YM2612, a PSG-only one by its clock's rounding):
+    """A note 30 s in lands where ``gme_speed`` puts it (libgme 0.6.5 / 0.6.6
+    runs a VGM 0.05 % slow with a YM2612, a PSG-only one by its clock's rounding):
     within 1 ms — where ``speed`` 1 would be 11 … 20 ms out."""
     _gme()
     fm = any(o == 0x2C for o, _c in chips)
@@ -328,8 +328,8 @@ def test_a_furnace_vgms_fm_notes_are_its_own_and_its_dac_stream_is_no_note(tmp_p
     """DuckTales 2 (DefleMask) written as a VGM by Furnace: FM 1-3 at the
     pitch they sound (FM 3's bass patch an octave under its frequency, as the
     S98 reader keys an FM note: the instrument recorded at that key sounds
-    so too); its DAC samples are DAC streams, which libgme 0.6.5 doesn't
-    play — no PCM note."""
+    so too); its DAC samples are DAC streams, which libgme 0.6.5 / 0.6.6
+    doesn't play — no PCM note."""
     gv = _gme()
     path = _furnace_vgm(tmp_path, direct=False)
     data = path.read_bytes()

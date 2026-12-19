@@ -1,12 +1,13 @@
 # SPDX-FileCopyrightText: 2026 S.F. Cyris
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""Per-user listening data: play counts and listening history.
+"""Per-user listening data: play counts, listening history and track ratings.
 
-Each account has its own play stats (``{track id: {count, last_played}}``)
-and history (a list of ``{track_id, title, artist, ts}`` in play order,
-capped at ``HISTORY_MAX``), keyed by the account's id; ``NO_USER`` (``""``)
-holds what was played while no account existed.  Track ratings are not
-per user.
+Each account has its own play stats (``{track id: {count, last_played}}``),
+history (a list of ``{track_id, title, artist, ts}`` in play order, capped
+at ``HISTORY_MAX``) and track ratings (``{track id: 1..5}``, database V3),
+keyed by the account's id; ``NO_USER`` (``""``) holds what was played or
+rated while no account existed.  The average of everyone's rating of a
+track is derived (``average``), never stored.
 
 The rules here are shared by the live store (``TrackStore``) and AOF replay
 / merging (``merger._apply_entry``) so the two can't disagree.  Import-light
@@ -33,6 +34,52 @@ OWNER_CONFIG_KEY = "user_data_owner"
 # name of None: not known (an account deleted before the backup) — kept.
 PENDING_CONFIG_KEY = "pending_user_data"
 PENDING_PREFIX = "import:"
+
+# Store config key, present only while a conversion to database V3 replays the
+# journal (``persistence._convert``): the buckets the shared ratings were copied
+# to — a ``set_rating`` record without ``uid`` (written before V3, when one
+# rating per track was shared) reaches each of them (``merger._apply_entry``).
+RATING_COPY_KEY = "rating_copy_users"
+
+
+def set_rating(ratings: dict, uid: str, track_id: str, rating) -> None:
+    """Set user ``uid``'s rating of ``track_id`` in ``ratings`` (``{user id:
+    {track id: stars}}``, in place — the user's map too, as ``add_play``
+    edits a user's play stats: AOF replay's undo records the touched key,
+    ``persistence._entry_undo``); 0 (or less) removes it, and a user left
+    with no rating loses the map."""
+    mine = ratings.get(uid)
+    if not isinstance(rating, int) or isinstance(rating, bool) or rating <= 0:
+        if isinstance(mine, dict):
+            mine.pop(track_id, None)
+            if not mine:
+                ratings.pop(uid, None)
+        return
+    if not isinstance(mine, dict):
+        mine = ratings[uid] = {}
+    mine[track_id] = min(rating, 5)
+
+
+# The average of a track's ratings is shown only once this many accounts rated
+# it: with two, the average and one's own rating give away the other's.
+AVERAGE_MIN_RATERS = 3
+
+
+def average(ratings: dict, track_id: str) -> tuple[float, int] | None:
+    """``(mean, how many)`` of every user's rating of ``track_id`` in
+    ``ratings`` (``{user id: {track id: stars}}``) — the mean to one decimal —
+    or None when nobody rated it.  The buckets a restored backup keeps aside
+    for accounts to come (``PENDING_PREFIX``) don't count until their account
+    claims them."""
+    total = n = 0
+    for uid, mine in ratings.items():
+        if isinstance(uid, str) and uid.startswith(PENDING_PREFIX):
+            continue
+        r = mine.get(track_id) if isinstance(mine, dict) else None
+        if isinstance(r, int) and r > 0:
+            total += r
+            n += 1
+    return (round(total / n, 1), n) if n else None
 
 
 def add_play(stats: dict, track_id: str, ts: int) -> dict:
@@ -63,15 +110,23 @@ def add_history(history: list, entry: dict) -> None:
         del history[: -HISTORY_MAX]
 
 
-def merge_user_data(play_stats: dict, history: dict, src: str, dst: str) -> bool:
-    """Move user ``src``'s play stats and history to user ``dst`` (both maps
-    keyed by user id, changed in place): counts add up, ``last_played`` is the
-    later one, history entries merge in play order (capped).  Nested values
-    are replaced, never edited in place (AOF replay rolls a failed record back
-    from shallow copies).  True when anything moved."""
+def merge_user_data(play_stats: dict, history: dict, src: str, dst: str,
+                    ratings: dict | None = None) -> bool:
+    """Move user ``src``'s play stats, history and (with ``ratings``) track
+    ratings to user ``dst`` (the maps keyed by user id, changed in place):
+    counts add up, ``last_played`` is the later one, history entries merge in
+    play order (capped), and ``dst`` keeps its own rating of a track both
+    rated (``src``'s fills in the rest).  Nested values are replaced, never
+    edited in place (AOF replay rolls a failed record back from shallow
+    copies).  True when anything moved."""
     if src == dst:
         return False
     moved = False
+    if ratings is not None:
+        src_r = ratings.pop(src, None)
+        if isinstance(src_r, dict) and src_r:
+            ratings[dst] = {**src_r, **(ratings.get(dst) or {})}
+            moved = True
     src_stats = play_stats.pop(src, None)
     if src_stats:
         dst_stats = dict(play_stats.get(dst) or {})
@@ -96,17 +151,20 @@ def merge_user_data(play_stats: dict, history: dict, src: str, dst: str) -> bool
     return moved
 
 
-def drop_user_data(play_stats: dict, history: dict, uid: str) -> dict:
-    """Remove user ``uid``'s play stats and history (in place).  Returns how
-    many tracks / history entries went."""
+def drop_user_data(play_stats: dict, history: dict, uid: str,
+                   ratings: dict | None = None) -> dict:
+    """Remove user ``uid``'s play stats, history and (with ``ratings``) track
+    ratings (in place).  Returns how many tracks / history entries /
+    ratings went."""
     stats = play_stats.pop(uid, None) or {}
     hist = history.pop(uid, None) or []
-    return {"play_stats": len(stats), "history": len(hist)}
+    rated = (ratings.pop(uid, None) or {}) if ratings is not None else {}
+    return {"play_stats": len(stats), "history": len(hist), "ratings": len(rated)}
 
 
 def move_everything(store, src: str, dst: str) -> bool:
-    """All of user ``src``'s own data goes to ``dst``: plays and history
-    (``TrackStore.move_user_data``), playlists (``TrackStore.reassign_playlists``)
+    """All of user ``src``'s own data goes to ``dst``: plays, history and
+    track ratings (``TrackStore.move_user_data``), playlists (``TrackStore.reassign_playlists``)
     and favourite stations (``radiodir.move_favorites``).  True when
     anything moved."""
     moved = store.move_user_data(src, dst)

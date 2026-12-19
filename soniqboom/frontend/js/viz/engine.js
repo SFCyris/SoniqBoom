@@ -301,4 +301,10 @@ export function svgEl(tag, attrs = {}) {
   return el;
 }
 export const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+/** A canvas label's size: Modern's 11 px floor (css/app.css --fs-*), Retro
+ *  hi-fi's own size. */
+export function textPx(px) {
+  const look = typeof document !== 'undefined' ? document.documentElement.getAttribute('data-ui-style') : null;
+  return look === 'retro' ? px : Math.max(11, px);
+}
 export const rand = (a, b) => a + Math.random() * (b - a);

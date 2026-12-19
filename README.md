@@ -15,7 +15,7 @@
 
 <p align="center">
   <a href="https://github.com/SFCyris/SoniqBoom/blob/main/LICENSE"><img src="https://img.shields.io/badge/license-AGPL--3.0--or--later-blue.svg" alt="License: AGPL-3.0-or-later"></a>
-  <a href="https://github.com/SFCyris/SoniqBoom/releases/latest"><img src="https://img.shields.io/badge/release-v2.5.0-blue.svg" alt="Latest release: v2.5.0"></a>
+  <a href="https://github.com/SFCyris/SoniqBoom/releases/latest"><img src="https://img.shields.io/badge/release-v2.5.1-blue.svg" alt="Latest release: v2.5.1"></a>
   <a href="https://github.com/SFCyris/SoniqBoom/pkgs/container/soniqboom"><img src="https://img.shields.io/badge/ghcr.io-soniqboom-2496ED?logo=docker&logoColor=white" alt="Docker image on GHCR"></a>
   <a href="https://www.python.org/downloads/"><img src="https://img.shields.io/badge/python-3.11%2B-blue.svg" alt="Python 3.11+"></a>
 </p>
@@ -23,8 +23,8 @@
 <p align="center">
   <strong><a href="https://github.com/SFCyris/SoniqBoom/releases/latest/download/soniqboom-latest.zip">⬇&nbsp; Download the latest release</a></strong>
   &nbsp;·&nbsp; <a href="https://github.com/SFCyris/SoniqBoom/releases/latest">release notes</a>
-  &nbsp;·&nbsp; <a href="docs/manual/index.html">user guide</a>
-  &nbsp;·&nbsp; <a href="docs/manual/use-cases.html">use cases</a>
+  &nbsp;·&nbsp; <a href="https://sfcyris.github.io/SoniqBoom/manual/index.html">user guide</a>
+  &nbsp;·&nbsp; <a href="https://sfcyris.github.io/SoniqBoom/manual/use-cases.html">use cases</a>
 </p>
 
 ---
@@ -58,7 +58,7 @@ bash run.sh         # starts the server
 - `install.sh` may ask for your computer password to install packages.
 - It also offers the **online collections** (Modland, HVSC, Aminet, scene.org) and the **scene information** (HVSC song lengths, Modland checksums, UADE song database, Demozoo; about 250 MB). Press Enter for yes. Run without a terminal, a new install adds both without asking; `--no-collections --no-scene-info` leaves them out.
 - Bare Linux box? Install `curl unzip git` first.
-- Re-running `bash install.sh` is safe: it adds what's missing.
+- Re-running `bash install.sh` is safe: it adds what's missing. libopenmpt, uade, sc68, AdPlug, FluidSynth, lhasa and libgme get the Docker image's versions (Linux: built from source, else the distribution's package, where there is one, with a warning; macOS: an older Homebrew package is upgraded).
 - **Update:** gear → About → **Upgrade** (ZIP and git installs; services and modified clones update by hand). It checks the release's SHA-256 and rolls back by itself if the new version doesn't start.
 
 ## Docker
@@ -128,13 +128,13 @@ The full guide is built in: **📖** in the header, or <http://localhost:8080/ma
 - **Listening:** 10-band EQ, ReplayGain levelling, crossfade, smart playlists, Instant Mix radio, "more like this", synced lyrics.
 - **Internet radio:** a curated scene station pack (SceneSat, Nectarine, SLAY Radio, Kohina …) plus the Radio Browser directory.
 - **Everywhere:** phone and iPad page, OpenSubsonic API (Amperfy, Symfonium, DSub …), multi-room sync, AirPlay / Chromecast / DLNA casting *(Beta)*, a DLNA Media Server *(Beta)*.
-- **Sharing:** share links with an embeddable player, and [channels](docs/manual/use-cases.html#web-radio) (a playlist as a 24/7 radio stream).
+- **Sharing:** share links with an embeddable player, and [channels](https://sfcyris.github.io/SoniqBoom/manual/use-cases.html#web-radio) (a playlist as a 24/7 radio stream).
 - **Accounts:** roles, per-account library access, single sign-on (reverse proxy or OpenID Connect).
 - **Library tools:** in-browser tag editing (Docker: mount the music without `:ro`), FTP/SMB/WebDAV shares without mounting, `.sbz` backups.
 - **Two looks:** Modern and Retro hi-fi, which shows the tune on its floppy, tape or cartridge.
 
 <p align="center">
-  <img src="images/ui-modern.png" alt="The library in the Modern style, with the player bar playing a 22-channel tracker module and a level bar for each channel" width="490">
+  <img src="images/ui-modern.png" alt="The library in the Modern style, with the player bar playing a 22-channel tracker module and the Pulse level meter under the title" width="490">
   <img src="images/ui-retro.png" alt="The same view in the Retro hi-fi style, with the module on a 3½-inch floppy in the player bar's corner" width="490">
 </p>
 

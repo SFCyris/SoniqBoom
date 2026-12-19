@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "soniqboom"
-version = "2.5.0"
+version = "2.5.1"
 description = "Self-hosted music server for personal libraries — FLAC, MP3, Opus, SID, MIDI, plus 20+ tracker formats"
 requires-python = ">=3.11"
 license = "AGPL-3.0-or-later"
@@ -46,7 +46,7 @@ dependencies = [
 Homepage      = "https://github.com/SFCyris/SoniqBoom"
 Source        = "https://github.com/SFCyris/SoniqBoom"
 Issues        = "https://github.com/SFCyris/SoniqBoom/issues"
-Documentation = "https://github.com/SFCyris/SoniqBoom/blob/main/docs/manual/index.html"
+Documentation = "https://sfcyris.github.io/SoniqBoom/manual/index.html"
 Changelog     = "https://github.com/SFCyris/SoniqBoom/releases"
 
 [project.optional-dependencies]

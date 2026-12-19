@@ -444,12 +444,38 @@ def test_a_missing_libopenmpt_is_looked_for_once(monkeypatch):
     looked = []
     monkeypatch.setattr(openmpt_vu, "_LIB", None)
     monkeypatch.setattr(openmpt_vu, "_LOAD_FAILED", False)
+    monkeypatch.setattr(openmpt_vu, "_pinned_paths", lambda: [])        # (not install.sh's either)
     monkeypatch.setattr(openmpt_vu, "_candidate_paths", lambda: ["/nonexistent/libopenmpt.so"])
     monkeypatch.setattr(ctypes.util, "find_library", lambda name: looked.append(name) or None)
     assert openmpt_vu.module_duration(b"x" * 100) is None
     assert openmpt_vu.module_duration(b"x" * 100) is None
     assert openmpt_vu.is_available() is False
     assert looked == ["openmpt"]                               # (on Linux each look ran ldconfig)
+
+
+def test_install_shs_libopenmpt_is_loaded_before_a_distribution_copy(monkeypatch):
+    """On Linux the libopenmpt install.sh builds (its own prefix) loads first;
+    without it, find_library's as before."""
+    import ctypes.util
+
+    class _Lib:
+        openmpt_module_create_from_memory = object()
+
+    for present in (True, False):
+        loaded, looked = [], []
+        monkeypatch.setattr(openmpt_vu, "_LIB", None)
+        monkeypatch.setattr(openmpt_vu, "_LOAD_FAILED", False)
+        monkeypatch.setattr(openmpt_vu.sys, "platform", "linux")
+        monkeypatch.setattr(openmpt_vu.os.path, "exists",
+                            lambda p, present=present: present and p == openmpt_vu.PINNED_LINUX_LIB)
+        monkeypatch.setattr(ctypes.util, "find_library",
+                            lambda name: looked.append(name) or "libopenmpt.so.0")
+        monkeypatch.setattr(openmpt_vu.ctypes, "CDLL", lambda p: loaded.append(p) or _Lib())
+        assert openmpt_vu._load() is not None
+        if present:
+            assert loaded == [openmpt_vu.PINNED_LINUX_LIB] and looked == []
+        else:
+            assert loaded == ["libopenmpt.so.0"] and looked == ["openmpt"]
 
 
 def _foreign_ftm(p) -> bool:

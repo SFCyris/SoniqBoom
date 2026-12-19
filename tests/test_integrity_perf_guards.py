@@ -43,7 +43,7 @@ def test_every_journaled_op_has_a_cheap_undo():
     st.upsert_tracks_batch([b])
     st.update_track_fields(a["id"], {"title": "x"})
     st.update_track_fields_batch([(b["id"], {"title": "y"})])
-    st.set_rating(a["id"], 3)
+    st.set_rating(a["id"], 3, uid="")
     st.record_play(a["id"], uid="u")
     st.push_history({"track_id": a["id"], "ts": 1}, uid="u")
     st.create_playlist("p", "P", [a["id"]])

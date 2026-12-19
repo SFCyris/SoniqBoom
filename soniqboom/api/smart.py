@@ -63,9 +63,9 @@ from soniqboom.core import access as _access  # noqa: E402
 
 # Ranked-list memos for /smart/most-played + /smart/top-rated.  The full sorted
 # id list is reused across requests until a play / rating actually changes — keyed
-# on the store's _play_seq (with the user whose plays are ranked) / _rating_seq
-# (which record_play / set_rating bump; they do NOT touch _mutation_seq).  Sized
-# by the played/rated subset, not the library.
+# on the store's _play_seq / _rating_seq (which record_play / set_rating bump;
+# they do NOT touch _mutation_seq) with the user whose plays / ratings are
+# ranked.  Sized by the played/rated subset, not the library.
 _MOST_PLAYED_MEMO: dict[str, object] = {"seq": None, "ranked": []}
 _TOP_RATED_MEMO: dict[str, object] = {"seq": -1, "ranked": []}
 
@@ -117,11 +117,14 @@ async def unplayed(limit: int = Query(100, ge=1, le=500),
 
 
 @json_route(router, "/smart/top-rated")
-async def top_rated(limit: int = Query(100, ge=1, le=500), fields: str | None = None):
-    """Return tracks sorted by star rating (highest first)."""
+async def top_rated(limit: int = Query(100, ge=1, le=500),
+                    uid: str = Depends(listener_uid), fields: str | None = None):
+    """Return the signed-in user's rated tracks sorted by their own star
+    rating (highest first)."""
     store = get_store()
-    seq = (store._rating_seq, _access.token(store))     # (library access: its own ranking)
-    all_ratings = await get_all_ratings()
+    # (library access: its own ranking)
+    seq = (uid, store._rating_seq, _access.token(store))
+    all_ratings = await get_all_ratings(uid=uid)
     if not all_ratings:
         return []
     if _TOP_RATED_MEMO["seq"] != seq:
@@ -186,7 +189,7 @@ async def instant_mix(
     # the radio only reads a handful of fields, so we read the live dicts and
     # copy just the selected ~60 on the way out (never mutating the store).
     store = get_store()
-    ratings = await get_all_ratings()
+    ratings = await get_all_ratings(uid=uid)
     try:
         history = store.get_history(40, uid=uid) or []
     except Exception:

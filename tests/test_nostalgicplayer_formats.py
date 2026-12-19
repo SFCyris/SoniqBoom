@@ -479,6 +479,44 @@ def test_a_sidplayer_song_plays_to_its_end(rel, end):
     assert md.extract(src, "x").duration == 0.0          # (measured by the first play)
 
 
+def test_a_startup_click_is_not_the_song():
+    """A click before a quiet intro doesn't end the song 3 s later; nothing
+    but a click still ends."""
+    import array as _array
+    rate, ch = 8192, 2
+    click = _array.array("h", [3000, 3000, -3000, -3000] * 1024).tobytes()               # (0.25 s)
+    music = _array.array("h", [3000, 3000, -3000, -3000] * rate).tobytes()
+
+    def quiet(secs):
+        return bytes(int(secs * rate) * ch * 2)
+    st = {"heard": False, "quiet": 0}
+    song = click + quiet(5) + music
+    assert stream._silence_end(song, st, ch, rate, 3.0) is None
+    cut = stream._silence_end(quiet(5), st, ch, rate, 3.0)
+    assert cut is not None and cut <= 3.5 * rate * ch * 2                     # (its real end: 3 s)
+    st = {"heard": False, "quiet": 0}
+    cut = stream._silence_end(click + quiet(20), st, ch, rate, 3.0)
+    assert cut is not None and abs(cut / (rate * ch * 2) - 12.25) < 0.3
+
+
+@needs_np
+@needs_sid
+def test_a_quiet_intro_survives_a_forced_8580(monkeypatch):
+    """andante.mus opens quietly after the 8580's start-up click: it was cut at 3.2 s."""
+    src = NP / "sidplay-stereo/andante.mus"
+    if not src.is_file():
+        pytest.skip("andante.mus absent")
+    monkeypatch.setattr(stream.settings, "sid_model", "8580")
+    monkeypatch.setattr(stream.settings, "sid_model_force", True)
+    monkeypatch.setattr(md, "SIDPLAYER_MAX_S", 12)         # (a short render: the cap)
+    out = asyncio.run(stream._render_sidplayer(src))
+    try:
+        secs, db, _a, _ch = _wav(out)
+    finally:
+        out.unlink()
+    assert secs > 11.0 and db > -40, (secs, db)
+
+
 def test_silence_end_counts_only_after_audio():
     import array as _array
     rate, ch = 1000, 2

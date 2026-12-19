@@ -98,14 +98,14 @@ const modern = {
     g.restore();
     // labels
     g.fillStyle = T.label;
-    g.font = `500 10px ${T.font}`;
+    g.font = `500 11px ${T.font}`;
     g.textBaseline = 'middle';
     g.textAlign = 'right';
     for (const db of DB_LINES) {
       g.fillText(db > 0 ? `+${db}` : db < 0 ? `−${-db}` : '0', plot.l - 6, s.y(db));
     }
     g.textBaseline = 'top';
-    g.font = `500 9.5px ${T.font}`;
+    g.font = `500 11px ${T.font}`;
     g.globalAlpha = 0.7;
     for (const [f, txt] of LABEL_FREQS) {
       const x = s.x(f);

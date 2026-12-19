@@ -66,6 +66,7 @@ class _Goat(export_deep.Deep):
         """The voices in ``mask`` (the others muted) into ``out``: the play's
         render — its length cap and fade (``_tail_render``) — with mutes."""
         from soniqboom.api import stream as _s
+        from soniqboom.core import metadata as _md
         tmp = out.with_name(out.stem + ".sid.wav")
         cmd = self._cmd(self.player, mask, str(tmp))
         total = 44 + (self.cap + 1) * _s._SID_WAV_RATE * 4
@@ -77,7 +78,7 @@ class _Goat(export_deep.Deep):
                                             timeout=self.cap + 90,
                                             expected_seconds=float(self.cap), exact=True,
                                             require_audio=False, stop_after_s=float(self.cap),
-                                            fade_s=_s._GOAT_FADE_S)
+                                            fade_s=_md.GOAT_FADE_S)
             await asyncio.to_thread(shutil.move, str(got), str(out))
             got = None
         finally:
@@ -164,10 +165,12 @@ async def prepare(exp, track, ref, src: Path, rate: int) -> "export_deep.Deep | 
     player = _s._find_renderer(_s.settings.sidplayfp_path, "sidplayfp")
     if not gt or not player:
         return None
-    if not _md.goattracker_has_notes(await asyncio.to_thread(src.read_bytes)):
+    raw = await asyncio.to_thread(src.read_bytes)
+    if not _md.goattracker_has_notes(raw):
         return None
     # (the tune the play rendered: ``_serve_psf`` — per tune where the song has several)
     tune = max(0, int(exp.idx or 0)) if _s._psf_tuned(_s._GOAT_ROUTE, track) else 0
+    cap = await asyncio.to_thread(_md.goattracker_play_s, raw, tune)
     work = exp.work / KEY
     await asyncio.to_thread(work.mkdir, exist_ok=True)
     psid = work / "song.sid"
@@ -176,7 +179,7 @@ async def prepare(exp, track, ref, src: Path, rate: int) -> "export_deep.Deep | 
     # (``--delay=0`` in every command once the probe has said yes: the voices
     # start where the play's render — made with it — starts, and the notes too)
     delay = await asyncio.to_thread(_s.sid_delay_ok, player)
-    d = _Goat(exp, ref, psid, tune, _md._one_tune_cap(), player, delay)
+    d = _Goat(exp, ref, psid, tune, cap, player, delay)
     snap = ex._sid_settings()
     v, lib = await ex._tool_version("sidplayfp", player)
     d.engine = [("Tracks engine", ex._named("sidplayfp", v, lib) + ", reSIDfp emulation — the "
@@ -187,7 +190,8 @@ async def prepare(exp, track, ref, src: Path, rate: int) -> "export_deep.Deep | 
     d.engine += [r for r in ex._sid_rows(SimpleNamespace(sid_model=chip, channels=1), snap)
                  if r[0] != "Ending"]
     fade = snap["fade"]
-    d.engine.append(("Ending", f"stops at the server's SID length ({d.cap} s), fading out "
-                     f"over its last {_s._GOAT_FADE_S:g} s"
+    ends = (f"stops at the server's SID length ({d.cap} s)" if d.cap <= _md._one_tune_cap()
+            else f"the whole song once ({d.cap} s)")
+    d.engine.append(("Ending", f"{ends}, fading out over its last {_md.GOAT_FADE_S:g} s"
                      + (f" (sidplayfp's own {fade:g} s fade within it)" if fade > 0 else "")))
     return d

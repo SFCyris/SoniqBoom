@@ -197,7 +197,9 @@ def test_uid_only_with_plays_keys():
     assert search_predicates("plays:0", uid="u1") == {"plays_min": 0, "plays_max": 0, "uid": "u1"}
     assert search_predicates("played:<7d", uid="") == {"played": "<7d", "uid": ""}
     assert search_predicates("-plays:0", uid="u1")["uid"] == "u1"
-    assert "uid" not in search_predicates("rating:5 format:sid", uid="u1")
+    # (ratings are each user's own too)
+    assert search_predicates("rating:5 format:sid", uid="u1")["uid"] == "u1"
+    assert "uid" not in search_predicates("format:sid year:1989", uid="u1")
     assert "uid" not in search_predicates("plays:0", uid=None)
     assert needs_uid({"negate": ((("played", "<1d"),),)})
     assert not needs_uid({"negate": ((("query", "x"),),)})
@@ -279,8 +281,9 @@ def big():
     s = TrackStore()
     for i in range(3000):
         s.upsert_track(_row(i, rnd))
-    for tid in rnd.sample(sorted(s._tracks), 900):
-        s.set_rating(tid, rnd.randint(1, 5))
+    for uid, n in (("u1", 900), ("u2", 400), ("", 60)):
+        for tid in rnd.sample(sorted(s._tracks), n):
+            s.set_rating(tid, rnd.randint(1, 5), uid=uid)
     for uid, n in (("u1", 700), ("u2", 500), ("", 50)):
         for tid in rnd.sample(sorted(s._tracks), n):
             for _ in range(rnd.choice([1, 1, 2, 12])):
@@ -306,7 +309,7 @@ def _words(t) -> str:
 def _match(s: TrackStore, t: dict, cond: dict, uid) -> bool:
     """One condition, brute force (the documented meaning, not the store's code)."""
     k, v = next(iter(cond.items()))
-    rating = s._ratings.get(t["id"], 0)
+    rating = (s._ratings.get(uid) or {}).get(t["id"], 0) if uid is not None else 0
     st = (s._play_stats.get(uid) or {}).get(t["id"], {}) if uid is not None else {}
     if k == "len":
         n = _floor_len(t)
@@ -356,12 +359,6 @@ CASES = [
     ("added:<7d", [{"added": (NOW - 7 * D, INF)}], []),
     ("added:>30d", [{"added": (-INF, NOW - 30 * D)}], []),
     ("added:<1y -added:<7d", [{"added": (NOW - 365 * D, INF)}], [{"added": (NOW - 7 * D, INF)}]),
-    ("rating:>=4", [{"rating": (4, INF)}], []),
-    ("rating:0", [{"rating": (0, 0)}], []),
-    ("rating:unrated", [{"rating": (0, 0)}], []),
-    ("rating:<3", [{"rating": (-INF, 2)}], []),
-    ("rating:1-2", [{"rating": (1, 2)}], []),
-    ("-rating:0", [], [{"rating": (0, 0)}]),
     ("format:protracker", [{"fmt": {"ProTracker"}}], []),
     ("format:mod", [{"fmt": {"ProTracker"}}], []),
     ("format:xm", [{"fmt": {"FastTracker 2"}}], []),
@@ -414,6 +411,14 @@ PLAY_CASES = [
     ("played:>30d", [{"played": (-INF, NOW - 30 * D)}], []),
     ("-plays:0", [], [{"plays": (0, 0)}]),
     ("rating:>=4 plays:0", [{"rating": (4, INF)}, {"plays": (0, 0)}], []),
+    # (ratings are each user's own: run per user)
+    ("rating:>=4", [{"rating": (4, INF)}], []),
+    ("rating:0", [{"rating": (0, 0)}], []),
+    ("rating:unrated", [{"rating": (0, 0)}], []),
+    ("rating:<3", [{"rating": (-INF, 2)}], []),
+    ("rating:1-2", [{"rating": (1, 2)}], []),
+    ("-rating:0", [], [{"rating": (0, 0)}]),
+    ("rating:5", [{"rating": (5, 5)}], []),
     ("format:tracker played:<30d", [{"family": "trackers"}, {"played": (NOW - 30 * D, INF)}], []),
 ]
 
@@ -518,9 +523,10 @@ def test_walk_cache_follows_plays_and_ratings():
     assert again[0]["id"] == "t6998"
     assert s.filter_tracks(**q, uid="u2", limit=50)[0]["id"] == "t6999"   # u2 never played it
     r = dict(rating_min=0, rating_max=0)
-    assert s.filter_tracks(**r, limit=1)[0]["id"] == "t6999"
-    s.set_rating("t6999", 5)
-    assert s.filter_tracks(**r, limit=1)[0]["id"] == "t6998"
+    assert s.filter_tracks(**r, uid="", limit=1)[0]["id"] == "t6999"
+    s.set_rating("t6999", 5, uid="")
+    assert s.filter_tracks(**r, uid="", limit=1)[0]["id"] == "t6998"
+    assert s.filter_tracks(**r, uid="u2", limit=1)[0]["id"] == "t6999"   # u2 never rated it
     assert s.volatile_key(dict(q, uid="u1"))[1] == s._play_seq
     assert s.volatile_key({"query": "x"}) == (None,) * 6
 
@@ -604,6 +610,8 @@ SURFACE_CASES = [
     ("added:<7d -format:mp3", None),
     ("rating:>=4 plays:0", "u1"),
     ("rating:>=4 plays:0", "u2"),
+    ("rating:5", "u1"),
+    ("rating:5", "u2"),
     ("length:<0:30 format:chiptune", None),
     ("album:imagin -live", None),
     ("format:tracker played:<30d", "u1"),
@@ -685,6 +693,29 @@ async def test_users_never_share_search_results(lib):
                                  base_url="http://t") as c:
         r = (await c.get("/api/search/page", params={"q": "played:<1y", "limit": 10})).json()
         assert r["total"] == 0
+
+
+async def test_users_never_share_rating_results(lib):
+    """``rating:`` reads the signed-in user's own ratings: two users with
+    different ratings get different results from the same query."""
+    q = "rating:>=4"
+    want1 = _brute(lib, [{"rating": (4, INF)}], uid="u1")
+    want2 = _brute(lib, [{"rating": (4, INF)}], uid="u2")
+    assert want1 and want2 and want1 != want2
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=_app("u1")),
+                                 base_url="http://t") as c1, \
+            httpx.AsyncClient(transport=httpx.ASGITransport(app=_app("u2")),
+                              base_url="http://t") as c2:
+        a = (await c1.get("/api/search/page", params={"q": q, "limit": 5000})).json()
+        b = (await c2.get("/api/search/page", params={"q": q, "limit": 5000})).json()
+        assert {t["id"] for t in a["tracks"]} == want1
+        assert {t["id"] for t in b["tracks"]} == want2
+        b2 = (await c2.get("/api/search/page",
+                           params={"q": q, "rs": a["rs"], "limit": 5000})).json()
+        assert {t["id"] for t in b2["tracks"]} == want2 and b2["rs"] != a["rs"]
+        n1 = (await c1.get("/api/tracks/count", params={"rating_min": 4})).json()
+        n2 = (await c2.get("/api/tracks/count", params={"rating_min": 4})).json()
+        assert (n1["count"], n2["count"]) == (len(want1), len(want2))
 
 
 async def test_structured_filter_and_shuffle_params(lib):

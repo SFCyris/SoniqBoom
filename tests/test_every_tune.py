@@ -185,12 +185,12 @@ def test_goattracker_and_famitracker_tunes_are_keyed_per_tune():
     assert stream._psf_tuned(".goattracker", multi) and stream._psf_tuned(".famitracker",
                                                                           {"subsongs": 2})
     assert not stream._psf_tuned(".goattracker", one) and not stream._psf_tuned(".mdx", multi)
-    k0 = stream.chip_family_key("psf", "g", ".goattracker", 0, "gt180", track=multi)
-    k2 = stream.chip_family_key("psf", "g", ".goattracker", 2, "gt180", track=multi)
-    assert (k0, k2) == ("g__sub0__r1__vgt180", "g__sub2__r1__vgt180")
+    k0 = stream.chip_family_key("psf", "g", ".goattracker", 0, "gt180l", track=multi)
+    k2 = stream.chip_family_key("psf", "g", ".goattracker", 2, "gt180l", track=multi)
+    assert (k0, k2) == ("g__sub0__r1__vgt180l", "g__sub2__r1__vgt180l")
     # a one-tune song keeps its key (no re-render)
-    assert stream.chip_family_key("psf", "g", ".goattracker", 0, "gt180", track=one) == \
-        "g__r1__vgt180"
+    assert stream.chip_family_key("psf", "g", ".goattracker", 0, "gt180l", track=one) == \
+        "g__r1__vgt180l"
     assert cc.key_matches(k2, "g", 2) and not cc.key_matches(k2, "g", 0)
     assert not cc.key_matches(k0, "g", 2)
 

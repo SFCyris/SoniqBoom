@@ -280,31 +280,31 @@
         <button id="search-save-smart" type="button" hidden
                 title="Save this search as a smart playlist (it updates itself)"
                 aria-label="Save current search as a smart playlist"
-                style="font-size:12px;padding:0 10px">&#9889;<span class="hdr-label"> Save search</span></button>
+                style="font-size:12px;padding:0 10px"><span class="key-gl">&#9889;</span><svg class="key-ico" width="18" height="18" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M13.5 2.5 5 13.5h6.5l-1 8 8.5-11H12.5z"/></svg><span class="hdr-label"> Save search</span></button>
         <span id="scan-badge" class="scan-badge" hidden></span>
         <span id="user-chip" class="user-chip" hidden>
-          <span aria-hidden="true">&#128100;</span>
+          <span class="user-chip-ico" aria-hidden="true"><span class="key-gl">&#128100;</span><svg class="key-ico" width="18" height="18" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="12" cy="8" r="4"/><path d="M4.5 20.5a7.5 7.5 0 0 1 15 0"/></svg></span>
           <span class="user-chip-name" id="user-chip-name">—</span>
           <button type="button" id="user-chip-logout"
                   title="Sign out" aria-label="Sign out"
-                  style="background:none;border:none;color:var(--text2);cursor:pointer;font-size:13px;padding:0 0 0 4px">⎋</button>
+                  style="background:none;border:none;color:var(--text2);cursor:pointer;font-size:13px;padding:0 0 0 4px"><span class="key-gl">⎋</span><svg class="key-ico" width="18" height="18" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M9.5 4H6a1.5 1.5 0 0 0-1.5 1.5v13A1.5 1.5 0 0 0 6 20h3.5"/><path d="m15 8 4 4-4 4"/><path d="M19 12H9.5"/></svg></button>
         </span>
         <!-- Back to the phone / iPad interface (pins it): shown only on a
              touch-primary device or once desktop is pinned (the head
              script's data-sb-touch / data-sb-ui-pinned; app.css). -->
         <a id="btn-phone-ui" class="header-link" href="/?ui=mobile"
            title="Phone &amp; iPad interface"
-           aria-label="Switch to the phone and iPad interface">&#128241;</a>
-        <button id="btn-welcome" class="btn-help" title="Welcome &amp; tips" aria-label="Show the welcome guide and tips" aria-haspopup="dialog" aria-expanded="false">?</button>
+           aria-label="Switch to the phone and iPad interface"><span class="key-gl">&#128241;</span><svg class="key-ico" width="18" height="18" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="6.5" y="2.5" width="11" height="19" rx="2"/><path d="M11 18h2"/></svg></a>
+        <button id="btn-welcome" class="btn-help" title="Welcome &amp; tips" aria-label="Show the welcome guide and tips" aria-haspopup="dialog" aria-expanded="false"><span class="key-gl">?</span><svg class="key-ico" width="18" height="18" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="9"/><path d="M9.4 9.4a2.7 2.7 0 1 1 3.7 2.5c-.7.3-1.1.9-1.1 1.6v.5"/><circle class="f" cx="12" cy="17" r=".7"/></svg></button>
         <a id="btn-docs" class="header-link" href="/manual/" target="_blank" rel="noopener"
            title="User guide &amp; documentation (opens a new tab)"
-           aria-label="Open the user guide and documentation in a new tab">&#128214;</a>
-        <button id="btn-links" title="Find music — archives & demoscene" aria-label="Find music — archives and demoscene download links" aria-haspopup="dialog">&#127760;</button>
+           aria-label="Open the user guide and documentation in a new tab"><span class="key-gl">&#128214;</span><svg class="key-ico" width="18" height="18" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M3 5.5c3-1.3 6-1.1 9 .9 3-2 6-2.2 9-.9V19c-3-1.3-6-1.1-9 .9-3-2-6-2.2-9-.9z"/><path d="M12 6.4v13.5"/></svg></a>
+        <button id="btn-links" title="Find music — archives & demoscene" aria-label="Find music — archives and demoscene download links" aria-haspopup="dialog"><span class="key-gl">&#127760;</span><svg class="key-ico" width="18" height="18" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="9"/><path d="M3 12h18"/><path d="M12 3c2.6 2.5 3.8 5.5 3.8 9s-1.2 6.5-3.8 9c-2.6-2.5-3.8-5.5-3.8-9S9.4 5.5 12 3z"/></svg></button>
         <!-- Narrow window (≤900 px, app.css): the user chip, ?, 📖 and 🌐 fold
              into this menu, at ≤600 px Save search too; its items press the
              folded keys (app.js). -->
         <button id="btn-more" type="button" title="More" aria-label="More"
-                aria-haspopup="menu" aria-expanded="false" aria-controls="hdr-more-menu">&#8943;</button>
+                aria-haspopup="menu" aria-expanded="false" aria-controls="hdr-more-menu"><span class="key-gl">&#8943;</span><svg class="key-ico" width="18" height="18" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle class="f" cx="5" cy="12" r=".9"/><circle class="f" cx="12" cy="12" r=".9"/><circle class="f" cx="19" cy="12" r=".9"/></svg></button>
         <!-- The Retro hi-fi / Modern switch (app.js, js/ui_style.js — the same
              choice as Settings › Appearance › Style).  The icon shows the
              style in use: a needle meter for Retro hi-fi, a flat panel with a
@@ -313,18 +313,18 @@
           <svg class="ui-style-ico ui-style-ico-retro" width="18" height="16" viewBox="0 0 18 16" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"><rect x="1.2" y="1.7" width="15.6" height="12.6" rx="1.6"/><path d="M4 10.4a5 5 0 0 1 10 0"/><path d="M5.4 7.2l.6.6M9 5.4v.9M12.6 7.2l-.6.6"/><path d="M9 11.6l2.6-4.3" stroke-width="1.5"/><circle cx="9" cy="11.6" r=".9" fill="currentColor" stroke="none"/></svg>
           <svg class="ui-style-ico ui-style-ico-modern" width="18" height="16" viewBox="0 0 18 16" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"><rect x="1.2" y="2.2" width="15.6" height="11.6" rx="3.4"/><path d="M4 8h1.2l1.2-2.6 1.7 5.2 1.7-5.2 1.7 5.2 1.2-2.6H14"/></svg>
         </button>
-        <button id="btn-admin" title="Settings" aria-label="Settings"><span class="btn-admin-gear" aria-hidden="true">&#9881;</span></button>
+        <button id="btn-admin" title="Settings" aria-label="Settings"><span class="btn-admin-gear" aria-hidden="true"><span class="key-gl">&#9881;</span><svg class="key-ico" width="18" height="18" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M19.26 9.75 21.8 10.01v3.98l-2.54.26-.54 1.3 1.61 1.98-2.8 2.8-1.98-1.61-1.3.54-.26 2.54h-3.98l-.26-2.54-1.3-.54-1.98 1.61-2.8-2.8 1.61-1.98-.54-1.3-2.54-.26v-3.98l2.54-.26.54-1.3-1.61-1.98 2.8-2.8 1.98 1.61 1.3-.54.26-2.54h3.98l.26 2.54 1.3.54 1.98-1.61 2.8 2.8-1.61 1.98z"/><circle cx="12" cy="12" r="3"/></svg></span></button>
       </div>
       <div id="hdr-more-menu" class="hdr-more-menu" role="menu" aria-label="More" hidden>
         <div id="hdr-more-who" class="hdr-more-who" aria-hidden="true" hidden></div>
-        <button type="button" role="menuitem" class="hdr-more-item" data-press="search-save-smart" id="hdr-more-save" hidden><span class="hdr-more-ico" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M9 1.5 3.5 9H8l-1 5.5L12.5 7H8z"/></svg></span>Save search</button>
-        <button type="button" role="menuitem" class="hdr-more-item" data-press="btn-welcome"><span class="hdr-more-ico" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="6.2"/><path d="M6.3 6.2a1.8 1.8 0 1 1 2.5 1.7c-.5.2-.8.6-.8 1.1v.5"/><path d="M8 11.6v.1"/></svg></span>Welcome &amp; tips</button>
+        <button type="button" role="menuitem" class="hdr-more-item" data-press="search-save-smart" id="hdr-more-save" hidden><span class="hdr-more-ico" aria-hidden="true"><svg class="key-gl" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M9 1.5 3.5 9H8l-1 5.5L12.5 7H8z"/></svg><svg class="key-ico" width="18" height="18" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M13.5 2.5 5 13.5h6.5l-1 8 8.5-11H12.5z"/></svg></span>Save search</button>
+        <button type="button" role="menuitem" class="hdr-more-item" data-press="btn-welcome"><span class="hdr-more-ico" aria-hidden="true"><svg class="key-gl" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="6.2"/><path d="M6.3 6.2a1.8 1.8 0 1 1 2.5 1.7c-.5.2-.8.6-.8 1.1v.5"/><path d="M8 11.6v.1"/></svg><svg class="key-ico" width="18" height="18" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="9"/><path d="M9.4 9.4a2.7 2.7 0 1 1 3.7 2.5c-.7.3-1.1.9-1.1 1.6v.5"/><circle class="f" cx="12" cy="17" r=".7"/></svg></span>Welcome &amp; tips</button>
         <!-- Multi-room (multiroom.html): only while the service runs (app.js, ui-config ``multiroom``) -->
         <a role="menuitem" class="hdr-more-item" id="hdr-more-multiroom" href="/multiroom" target="_blank" rel="noopener" hidden><span class="hdr-more-ico" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><rect x="1.5" y="4" width="5" height="8.5" rx="1"/><rect x="9.5" y="4" width="5" height="8.5" rx="1"/><circle cx="4" cy="9.5" r="1.3"/><circle cx="12" cy="9.5" r="1.3"/><path d="M4 6.2v.1M12 6.2v.1"/></svg></span>Multi-room…</a>
-        <a role="menuitem" class="hdr-more-item" href="/manual/" target="_blank" rel="noopener"><span class="hdr-more-ico" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M2 3.5c2-1 4-1 6 .5 2-1.5 4-1.5 6-.5v9.5c-2-1-4-1-6 .5-2-1.5-4-1.5-6-.5z"/><path d="M8 4v9.5"/></svg></span>User guide</a>
-        <button type="button" role="menuitem" class="hdr-more-item" data-press="btn-links"><span class="hdr-more-ico" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="6.2"/><path d="M1.8 8h12.4M8 1.8c-2.2 2.4-2.2 10 0 12.4M8 1.8c2.2 2.4 2.2 10 0 12.4"/></svg></span>Find music</button>
+        <a role="menuitem" class="hdr-more-item" href="/manual/" target="_blank" rel="noopener"><span class="hdr-more-ico" aria-hidden="true"><svg class="key-gl" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M2 3.5c2-1 4-1 6 .5 2-1.5 4-1.5 6-.5v9.5c-2-1-4-1-6 .5-2-1.5-4-1.5-6-.5z"/><path d="M8 4v9.5"/></svg><svg class="key-ico" width="18" height="18" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M3 5.5c3-1.3 6-1.1 9 .9 3-2 6-2.2 9-.9V19c-3-1.3-6-1.1-9 .9-3-2-6-2.2-9-.9z"/><path d="M12 6.4v13.5"/></svg></span>User guide</a>
+        <button type="button" role="menuitem" class="hdr-more-item" data-press="btn-links"><span class="hdr-more-ico" aria-hidden="true"><svg class="key-gl" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="6.2"/><path d="M1.8 8h12.4M8 1.8c-2.2 2.4-2.2 10 0 12.4M8 1.8c2.2 2.4 2.2 10 0 12.4"/></svg><svg class="key-ico" width="18" height="18" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="9"/><path d="M3 12h18"/><path d="M12 3c2.6 2.5 3.8 5.5 3.8 9s-1.2 6.5-3.8 9c-2.6-2.5-3.8-5.5-3.8-9S9.4 5.5 12 3z"/></svg></span>Find music</button>
         <button type="button" role="menuitem" class="hdr-more-item" data-press="btn-ui-style" id="hdr-more-style"><span class="hdr-more-ico" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 18 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"><rect x="1.2" y="1.7" width="15.6" height="12.6" rx="1.6"/><path d="M4 10.4a5 5 0 0 1 10 0"/><path d="M9 11.6l2.6-4.3" stroke-width="1.5"/></svg></span><span id="hdr-more-style-label">Style</span></button>
-        <button type="button" role="menuitem" class="hdr-more-item" data-press="user-chip-logout" id="hdr-more-logout" hidden><span class="hdr-more-ico" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M6 2.5H3a1 1 0 0 0-1 1v9a1 1 0 0 0 1 1h3"/><path d="M10 5l3 3-3 3M13 8H6"/></svg></span>Sign out</button>
+        <button type="button" role="menuitem" class="hdr-more-item" data-press="user-chip-logout" id="hdr-more-logout" hidden><span class="hdr-more-ico" aria-hidden="true"><svg class="key-gl" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M6 2.5H3a1 1 0 0 0-1 1v9a1 1 0 0 0 1 1h3"/><path d="M10 5l3 3-3 3M13 8H6"/></svg><svg class="key-ico" width="18" height="18" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M9.5 4H6a1.5 1.5 0 0 0-1.5 1.5v13A1.5 1.5 0 0 0 6 20h3.5"/><path d="m15 8 4 4-4 4"/><path d="M19 12H9.5"/></svg></span>Sign out</button>
       </div>
     </header>
 
@@ -584,7 +584,10 @@
     </div>
 
     <!-- ── Player bar ───────────────────────────────────────────────────── -->
-    <footer id="player-bar">
+    <!-- .is-idle: nothing loaded yet (app.js: off at the first track or a cued
+         one) — Modern shows a slim "Nothing playing" note instead of the
+         placeholder cover (css/app.css "Modern: the idle bar"). -->
+    <footer id="player-bar" class="is-idle">
       <div id="player-art-bg"></div>
       <div id="vu-meters" class="vu-meters" hidden></div>
       <!-- Retro hi-fi: twin L/R needle meters beside the transport while the VU
@@ -598,6 +601,8 @@
         </div>
         <div class="player-meta">
           <span id="player-title" class="meta-title">—</span>
+          <!-- Modern, nothing loaded (#player-bar.is-idle): shown instead of the "—" title -->
+          <span class="player-idle-note"><span class="player-idle-head">Nothing playing</span><span class="player-idle-sub">Pick a track to play it</span></span>
           <!-- The wait, said under the title (css/app.css; player.js shows and
                hides these by id): "Rendering…" / "Converting…" with its ×, and
                "Buffering…". -->
@@ -612,19 +617,22 @@
           <div id="player-meta-tags" class="meta-tags"></div>
           <div id="player-path-crumb" class="meta-path-crumb"></div>
         </div>
-        <button id="btn-track-info" class="btn-track-info" title="Track Info" aria-label="Track info">&#9432;</button>
+        <button id="btn-track-info" class="btn-track-info" title="Track Info" aria-label="Track info"><span class="key-gl">&#9432;</span><svg class="key-ico" width="18" height="18" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="9"/><path d="M12 11v5.5"/><circle class="f" cx="12" cy="7.6" r=".6"/></svg></button>
       </div>
 
       <div class="player-center">
         <div class="player-controls">
           <!-- Radio mode only: the station ◄◄ will surf to (previous in list). -->
           <span id="radio-prev-target" class="radio-target radio-target-prev" aria-hidden="true"></span>
-          <button id="btn-prev" title="Previous" aria-label="Previous track">&#9664;&#9664;</button>
-          <button id="btn-play" class="btn-play-pause" title="Play/Pause" aria-label="Play or pause">&#9654;</button>
-          <button id="btn-next" title="Next" aria-label="Next track">&#9654;&#9654;</button>
+          <!-- Two legends per key, as on the right (css/app.css "one icon style"):
+               the glyph (.key-gl, Retro hi-fi) and the icon (.key-ico, Modern);
+               app.js _PLAY_KEY_HTML swaps the Play key's pair for ❚❚. -->
+          <button id="btn-prev" title="Previous" aria-label="Previous track"><span class="key-gl">&#9664;&#9664;</span><svg class="key-ico" width="18" height="18" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path class="f" d="M18.5 6v12l-9-6z"/><path d="M6 5.5v13"/></svg></button>
+          <button id="btn-play" class="btn-play-pause" title="Play/Pause" aria-label="Play or pause"><span class="key-gl">&#9654;</span><svg class="key-ico" width="20" height="20" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path class="f" d="M8.5 5.5v13l10-6.5z"/></svg></button>
+          <button id="btn-next" title="Next" aria-label="Next track"><span class="key-gl">&#9654;&#9654;</span><svg class="key-ico" width="18" height="18" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path class="f" d="M5.5 6v12l9-6z"/><path d="M18 5.5v13"/></svg></button>
           <!-- Radio mode only: the station ►► will surf to (next in list). -->
           <span id="radio-next-target" class="radio-target radio-target-next" aria-hidden="true"></span>
-          <button id="btn-locate" title="Scroll to the playing track (G)" aria-label="Locate now playing">&#9678;</button>
+          <button id="btn-locate" title="Scroll to the playing track (G)" aria-label="Locate now playing"><span class="key-gl">&#9678;</span><svg class="key-ico" width="18" height="18" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="6.5"/><circle class="f" cx="12" cy="12" r="1.25"/><path d="M12 2.5v3M12 18.5v3M2.5 12h3M18.5 12h3"/></svg></button>
         </div>
         <div class="player-progress">
           <span id="time-cur">0:00</span>
@@ -645,14 +653,14 @@
 
       <div class="player-right">
         <div class="player-extra-controls">
-          <button id="btn-shuffle" class="ctrl-toggle" title="Shuffle (S)" aria-label="Shuffle" aria-pressed="false">&#8652;</button>
-          <button id="btn-repeat"  class="ctrl-toggle" title="Repeat"  aria-label="Toggle repeat mode">&#8635;</button>
-          <button id="btn-radio"   class="ctrl-toggle" title="Start radio from this track" aria-label="Start an endless radio mix from the current track"><svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 5.5 11.5 2"/><rect x="1.5" y="5.5" width="13" height="8.5" rx="1.5"/><circle cx="10.5" cy="9.75" r="2"/><path d="M4 8.5h2.5M4 11h2.5"/></svg></button>
-          <button id="btn-download" class="ctrl-toggle" title="Download for offline" aria-label="Download the current track for offline">&#10515;</button>
-          <button id="btn-eq"      class="ctrl-toggle" title="Equalizer" aria-label="Equalizer">EQ</button>
-          <button id="btn-similar" class="ctrl-toggle" title="More like this" aria-label="More like this" hidden>&#9670;</button>
-          <button id="btn-lyrics"  class="ctrl-toggle" title="Lyrics" aria-label="Lyrics"><svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" aria-hidden="true"><path d="M4 1h8c.6 0 1 .4 1 1v12c0 .6-.4 1-1 1H4c-.6 0-1-.4-1-1V2c0-.6.4-1 1-1z"/><line x1="5.5" y1="4.5" x2="10.5" y2="4.5"/><line x1="5.5" y1="7" x2="10.5" y2="7"/><line x1="5.5" y1="9.5" x2="8.5" y2="9.5"/></svg></button>
-          <button id="btn-np-art" class="ctrl-toggle" title="Now playing (N)" aria-label="Now playing" aria-pressed="false"><svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><circle cx="8" cy="8" r="6.3"/><circle cx="8" cy="8" r="2.2"/><circle cx="8" cy="8" r="0.6" fill="currentColor" stroke="none"/></svg></button>
+          <button id="btn-shuffle" class="ctrl-toggle" title="Shuffle (S)" aria-label="Shuffle" aria-pressed="false"><span class="key-gl">&#8652;</span><svg class="key-ico" width="18" height="18" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M3 7h3.2c2 0 3.3 1 4.4 2.7l2.8 4.6c1.1 1.7 2.4 2.7 4.4 2.7H21"/><path d="M3 17h3.2c1.5 0 2.6-.6 3.5-1.6"/><path d="M14.3 8.6c.9-1 2-1.6 3.5-1.6H21"/><path d="m18 4 3 3-3 3"/><path d="m18 14 3 3-3 3"/></svg></button>
+          <button id="btn-repeat"  class="ctrl-toggle" title="Repeat"  aria-label="Toggle repeat mode" data-mode="none"><span class="key-gl">&#8635;</span><svg class="key-ico" width="18" height="18" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="m17 2.5 3 3-3 3"/><path d="M4 11.5v-2a4 4 0 0 1 4-4h12"/><path d="m7 21.5-3-3 3-3"/><path d="M20 12.5v2a4 4 0 0 1-4 4H4"/><path class="ki-one" d="M10.9 10.6 12.3 9.6v5"/></svg></button>
+          <button id="btn-radio"   class="ctrl-toggle" title="Start radio from this track" aria-label="Start an endless radio mix from the current track"><svg class="key-gl" width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 5.5 11.5 2"/><rect x="1.5" y="5.5" width="13" height="8.5" rx="1.5"/><circle cx="10.5" cy="9.75" r="2"/><path d="M4 8.5h2.5M4 11h2.5"/></svg><svg class="key-ico" width="18" height="18" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="3" y="8" width="18" height="12.5" rx="2"/><path d="m6.5 8 10-4.5"/><circle cx="15.5" cy="14.25" r="2.5"/><path d="M6.5 12.5h3M6.5 16h3"/></svg></button>
+          <button id="btn-download" class="ctrl-toggle" title="Download for offline" aria-label="Download the current track for offline"><span class="key-gl">&#10515;</span><svg class="key-ico" width="18" height="18" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 3.5v11.5"/><path d="m7.5 10.5 4.5 4.5 4.5-4.5"/><path d="M5 20h14"/></svg></button>
+          <button id="btn-eq"      class="ctrl-toggle" title="Equalizer" aria-label="Equalizer"><span class="key-gl">EQ</span><svg class="key-ico" width="18" height="18" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M6 3.5v17M12 3.5v17M18 3.5v17"/><path d="M3.5 15h5M9.5 8h5M15.5 12.5h5"/></svg></button>
+          <button id="btn-similar" class="ctrl-toggle" title="More like this" aria-label="More like this" hidden><span class="key-gl">&#9670;</span><svg class="key-ico" width="18" height="18" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="9" cy="12" r="5.5"/><circle cx="15" cy="12" r="5.5"/></svg></button>
+          <button id="btn-lyrics"  class="ctrl-toggle" title="Lyrics" aria-label="Lyrics"><svg class="key-gl" width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" aria-hidden="true"><path d="M4 1h8c.6 0 1 .4 1 1v12c0 .6-.4 1-1 1H4c-.6 0-1-.4-1-1V2c0-.6.4-1 1-1z"/><line x1="5.5" y1="4.5" x2="10.5" y2="4.5"/><line x1="5.5" y1="7" x2="10.5" y2="7"/><line x1="5.5" y1="9.5" x2="8.5" y2="9.5"/></svg><svg class="key-ico" width="18" height="18" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="5" y="3" width="14" height="18" rx="2"/><path d="M8.5 8h7M8.5 12h7M8.5 16h4"/></svg></button>
+          <button id="btn-np-art" class="ctrl-toggle" title="Now playing (N)" aria-label="Now playing" aria-pressed="false"><svg class="key-gl" width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><circle cx="8" cy="8" r="6.3"/><circle cx="8" cy="8" r="2.2"/><circle cx="8" cy="8" r="0.6" fill="currentColor" stroke="none"/></svg><svg class="key-ico" width="18" height="18" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="2.5"/></svg></button>
           <!-- Cast picker.  The icon uses the standard "broadcast" glyph that
                every major player (Spotify, YouTube Music, Apple Music) picked
                for the same affordance — Fitts's Law: tap target must be
@@ -666,20 +674,21 @@
                the picker is closed (matches AirPlay's Now-Playing pill +
                iOS Control-Centre output strip). -->
           <button id="btn-cast" class="ctrl-toggle" title="Cast to device (Beta)" aria-label="Cast to device (Beta)" aria-haspopup="dialog" aria-expanded="false">
-            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <svg class="key-gl" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <path d="M2 16.1A5 5 0 0 1 5.9 20M2 12.05A9 9 0 0 1 9.95 20M2 8V6a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-6"/>
               <line x1="2" y1="20" x2="2.01" y2="20"/>
             </svg>
+            <svg class="key-ico" width="18" height="18" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M3 8.5v-2A1.5 1.5 0 0 1 4.5 5h15A1.5 1.5 0 0 1 21 6.5v11a1.5 1.5 0 0 1-1.5 1.5H14"/><path d="M3 12a7 7 0 0 1 7 7"/><path d="M3 15.5A3.5 3.5 0 0 1 6.5 19"/><circle class="f" cx="3.6" cy="18.4" r=".6"/></svg>
           </button>
           <button id="cast-active-pill" class="cast-active-pill hidden"
                   type="button"
                   aria-label="Casting active — click to manage device"
                   title="Click to manage cast device">
-            <span class="cast-active-pill-icon" aria-hidden="true">&#128251;</span>
+            <span class="cast-active-pill-icon" aria-hidden="true"><span class="key-gl">&#128251;</span><svg class="key-ico" width="18" height="18" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M3 8.5v-2A1.5 1.5 0 0 1 4.5 5h15A1.5 1.5 0 0 1 21 6.5v11a1.5 1.5 0 0 1-1.5 1.5H14"/><path d="M3 12a7 7 0 0 1 7 7"/><path d="M3 15.5A3.5 3.5 0 0 1 6.5 19"/><circle class="f" cx="3.6" cy="18.4" r=".6"/></svg></span>
             <span class="cast-active-pill-text">—</span>
           </button>
-          <button id="btn-playlist" class="ctrl-toggle" title="Playlists" aria-label="Playlists">&#9836;</button>
-          <button id="btn-queue"   class="ctrl-toggle" title="Queue" aria-label="Queue">&#9776;</button>
+          <button id="btn-playlist" class="ctrl-toggle" title="Playlists" aria-label="Playlists"><span class="key-gl">&#9836;</span><svg class="key-ico" width="18" height="18" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M3 6h12M3 10.5h12M3 15h6"/><circle cx="15.5" cy="18" r="2.5"/><path d="M18 18V8.5l3-1"/></svg></button>
+          <button id="btn-queue"   class="ctrl-toggle" title="Queue" aria-label="Queue"><span class="key-gl">&#9776;</span><svg class="key-ico" width="18" height="18" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="m3 4 4 2.5L3 9z"/><path d="M10 6.5h11M3 12.5h18M3 18.5h18"/></svg></button>
           <!-- ⋯ at every width: Sleep timer and Visualizer.  Narrow window
                (app.css): radio, download, now-playing view and Cast fold into
                its menu at ≤1100 px (Retro hi-fi: ≤1199 px; "More like this"
@@ -687,13 +696,13 @@
                Playlists too at 601–900 px, the equalizer at 601–720 px (app.js
                _bindFoldMenu).  ☾ with a lamp while the sleep timer is set. -->
           <button id="btn-bar-more" class="ctrl-toggle" type="button" title="More" aria-label="More player keys"
-                  aria-haspopup="menu" aria-expanded="false" aria-controls="bar-more-menu">&#8943;</button>
+                  aria-haspopup="menu" aria-expanded="false" aria-controls="bar-more-menu"><span class="key-gl">&#8943;</span><svg class="key-ico ki-more" width="18" height="18" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle class="f" cx="5" cy="12" r=".9"/><circle class="f" cx="12" cy="12" r=".9"/><circle class="f" cx="19" cy="12" r=".9"/></svg><svg class="key-ico ki-moon" width="18" height="18" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M20 14.5A8.5 8.5 0 1 1 9.5 4a7 7 0 0 0 10.5 10.5z"/></svg></button>
         </div>
         <div class="volume-wrap">
           <!-- 🔉 ``speaker with one wave`` instead of 🔊 ``speaker with three
                waves`` so the volume control doesn't share its glyph with
                the app logo (UX/UI #2 #11). -->
-          <span aria-hidden="true">&#128265;</span>
+          <span aria-hidden="true"><span class="key-gl">&#128265;</span><svg class="key-ico" width="18" height="18" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M3.5 9.5h3.5L11.5 5.5v13L7 14.5H3.5z"/><path class="ki-wave" d="M15 9a4 4 0 0 1 0 6"/><path class="ki-mute" d="m15.5 9.5 5 5m0-5-5 5"/></svg></span>
           <input id="volume-bar" type="range" min="0" max="1" value="0.8" step="0.01"
                  aria-label="Volume">
         </div>
@@ -712,8 +721,8 @@
       <!-- At every width (app.js): the sleep timer and the visualizer picker,
            each opening its choices in place of the list (‹ goes back). -->
       <div class="bar-more-sep" role="separator"></div>
-      <button type="button" role="menuitem" class="hdr-more-item bar-more-sub" id="bar-more-sleep" data-sub="sleep" aria-haspopup="menu"><span class="hdr-more-ico" aria-hidden="true">&#9790;</span><span class="bar-more-lbl">Sleep timer</span><span class="bar-more-val" id="bar-more-sleep-val">Off</span></button>
-      <button type="button" role="menuitem" class="hdr-more-item bar-more-sub" id="bar-more-vis" data-sub="vis" aria-haspopup="menu"><span class="hdr-more-ico" aria-hidden="true">&#8767;</span><span class="bar-more-lbl">Visualizer</span><span class="bar-more-val" id="bar-more-vis-val"></span></button>
+      <button type="button" role="menuitem" class="hdr-more-item bar-more-sub" id="bar-more-sleep" data-sub="sleep" aria-haspopup="menu"><span class="hdr-more-ico" aria-hidden="true"><span class="key-gl">&#9790;</span><svg class="key-ico" width="18" height="18" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M20 14.5A8.5 8.5 0 1 1 9.5 4a7 7 0 0 0 10.5 10.5z"/></svg></span><span class="bar-more-lbl">Sleep timer</span><span class="bar-more-val" id="bar-more-sleep-val">Off</span></button>
+      <button type="button" role="menuitem" class="hdr-more-item bar-more-sub" id="bar-more-vis" data-sub="vis" aria-haspopup="menu"><span class="hdr-more-ico" aria-hidden="true"><span class="key-gl">&#8767;</span><svg class="key-ico" width="18" height="18" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M2.5 12c1.6-4.5 3.2-6.5 4.8-6.5 3.2 0 3.2 13 6.4 13 1.6 0 3.2-2 4.8-6.5"/><path d="M18.5 12h3"/></svg></span><span class="bar-more-lbl">Visualizer</span><span class="bar-more-val" id="bar-more-vis-val"></span></button>
       <div class="bar-more-group" data-group="sleep" role="group" aria-label="Sleep timer" hidden></div>
       <div class="bar-more-group" data-group="vis" role="group" aria-label="Visualizer" hidden></div>
     </div>
@@ -972,16 +981,8 @@
               </div>
               <div class="admin-setting">
                 <label for="setting-viz-nowplaying">Now-playing</label>
-                <p class="setting-desc">Animates what is playing: the player screen’s decode signal chain, CRT oscilloscope mode and VU meter skin, the full-screen visualizer, the queue and playlist panels, and the Stations, radio and voice scopes.</p>
+                <p class="setting-desc">Animates what is playing: the player screen’s decode signal chain, CRT oscilloscope mode and VU meter, the full-screen visualizer, the queue and playlist panels, and the Stations, radio and voice scopes.</p>
                 <input id="setting-viz-nowplaying" type="checkbox" checked>
-              </div>
-              <div class="admin-setting">
-                <label for="setting-viz-vustyle">VU meter style</label>
-                <p class="setting-desc">The look of the VU meters: Bars shows classic level meters, Circuit board glowing PCB pads on copper traces.</p>
-                <select id="setting-viz-vustyle">
-                  <option value="bars">Bars</option>
-                  <option value="circuit">Circuit board</option>
-                </select>
               </div>
               <div class="admin-setting">
                 <label for="setting-sid-wasm-playback">Play SID in browser</label>
@@ -3339,6 +3340,7 @@
             <div class="ti-section ti-autohide" id="ti-section-details">
               <div class="ti-section-hdr">Details</div>
               <div class="ti-field"><span class="ti-label">Genre</span><span class="ti-value" id="ti-genre">—</span></div>
+              <div class="ti-field" style="display:none"><span class="ti-label">Rating</span><span class="ti-value" id="ti-rating">—</span></div>
               <div class="ti-field"><span class="ti-label">Duration</span><span class="ti-value" id="ti-duration">—</span></div>
               <div class="ti-field"><span class="ti-label">BPM</span><span class="ti-value" id="ti-bpm">—</span></div>
               <div class="ti-field"><span class="ti-label">Comment</span><span class="ti-value ti-value-wrap" id="ti-comment">—</span></div>

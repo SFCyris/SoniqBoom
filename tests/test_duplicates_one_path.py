@@ -110,7 +110,7 @@ async def test_the_view_does_no_regroup_when_nothing_is_pending(store, monkeypat
     monkeypatch.setattr(scanner, "_run_duplicate_detection_async", no_full)
     # writes no grouping input reads (a library write all the same)
     store.update_track_fields("a", {"genre": ["Rock"]})
-    store.set_rating("b", 4)
+    store.set_rating("b", 4, uid="")
     for _ in range(3):
         again = await smart.list_duplicate_groups(limit=100)
         await smart.get_duplicate_group(_gid(store, "a"))

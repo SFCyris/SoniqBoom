@@ -274,7 +274,8 @@ def _openmpt_extensions() -> frozenset:
         cands = ["/opt/homebrew/lib/libopenmpt.dylib", "/usr/local/lib/libopenmpt.dylib",
                  "/opt/homebrew/lib/libopenmpt.0.dylib", "/usr/local/lib/libopenmpt.0.dylib"]
     elif _sys.platform.startswith("linux"):
-        cands = ["libopenmpt.so.0", "/usr/lib/x86_64-linux-gnu/libopenmpt.so.0",
+        from soniqboom.core.openmpt_vu import PINNED_LINUX_LIB      # (install.sh's own, first)
+        cands = [PINNED_LINUX_LIB, "libopenmpt.so.0", "/usr/lib/x86_64-linux-gnu/libopenmpt.so.0",
                  "/usr/lib/aarch64-linux-gnu/libopenmpt.so.0", "/usr/lib64/libopenmpt.so.0",
                  "/usr/lib/libopenmpt.so.0"]
     elif _sys.platform.startswith("win"):
@@ -2885,7 +2886,7 @@ def _extract_gme(path: Path, track_id: str) -> dict:
     default_tune = None
     year = None
     comment = ""
-    sap_fades = None
+    fades = None
     try:
         with open(path, "rb") as f:
             hdr = f.read(256)
@@ -2900,7 +2901,7 @@ def _extract_gme(path: Path, track_id: str) -> dict:
                     from soniqboom.core.gme_render import sap_header
                     sap = sap_header(hdr + more)
                     from soniqboom.core.gme_render import tune_fades
-                    sap_fades = tune_fades(hdr + more, subsongs or 1)
+                    fades = tune_fades(hdr + more, subsongs or 1)
                     title = sap.get("name") or title
                     artist = sap.get("author") or ""
                     year = _year_in(sap.get("date") or "")
@@ -2973,6 +2974,8 @@ def _extract_gme(path: Path, track_id: str) -> dict:
             # first play may replace ``duration`` with its render's length —
             # ``[]`` when it states none ("Skip short tunes").
             tune_lens = [duration] if duration != stated_default else []
+            if tune_lens and ext in (".vgm", ".vgz"):
+                fades = _vgm_fades(path)
 
     # A ripper placeholder ("<?>") or a garbage field names nobody — left
     # empty, the Modland apply can credit the real composer.
@@ -3004,15 +3007,26 @@ def _extract_gme(path: Path, track_id: str) -> dict:
             d["tune_lengths"] = tune_lens
     elif tune_lens is not None and gme_render_available():
         d["tune_lengths"] = tune_lens
-    if sap_fades and d.get("tune_lengths"):
-        # (a SAP tune that ends at its TIME has no fade in its length)
-        d["tune_fades"] = sap_fades
+    if fades and d.get("tune_lengths"):
+        # (a SAP tune that ends at its TIME, a VGM that ends with its data:
+        # no fade in its length)
+        d["tune_fades"] = fades
     return d
 
 
 def gme_render_available() -> bool:
     from soniqboom.core import gme_render
     return gme_render.is_available()
+
+
+def _vgm_fades(path: Path) -> "list[float] | None":
+    """``gme_render.tune_fades`` of the VGM / VGZ file ``path``."""
+    from soniqboom.core import gme_render
+    try:
+        return gme_render.tune_fades(path.read_bytes(), 1)
+    except OSError as exc:
+        _swallow_io(exc)
+        return None
 
 
 def _gme_tune_lengths(path: Path, count: int) -> "list[float] | None":
@@ -3042,8 +3056,9 @@ _GME_STATED_EXTS = frozenset({".spc", ".vgm", ".vgz", ".nsfe", ".ay", ".sap"})
 
 def _gme_stated_duration(path: Path, default: float) -> float:
     """The default tune's length as it will play: the length the file states
-    (SPC ID666, NSFe, VGM intro + loops) plus its fade — exactly what
-    ``stream._render_gme`` renders (``gme_render.render_plan``) — else
+    (SPC ID666, NSFe, VGM intro + loops; a VGM ZXTune plays: once through)
+    plus its fade — exactly what ``stream._render_gme`` renders
+    (``gme_render.render_plan``) — else
     ``default``."""
     from soniqboom.core import gme_render
     ext = path.suffix.lower()
@@ -3052,8 +3067,6 @@ def _gme_stated_duration(path: Path, default: float) -> float:
     try:
         if path.stat().st_size > _GME_LENGTH_MAX_BYTES:
             return default
-        if ext in (".vgm", ".vgz") and gme_render.vgm_needs_other_engine(path):
-            return default            # ZXTune plays it, at the default length
         data = path.read_bytes()
     except OSError as exc:
         _swallow_io(exc)
@@ -4888,21 +4901,22 @@ def mdx_info(path: "Path | str", binary: "str | None" = None,
     return out
 
 
+# What MXDRV's measure says of a song it found no end of (it gives up there).
+MDX_ENDLESS_S = 1200.0
+
+
+def mdx_cap(info: "dict[str, str]") -> int:
+    """Where a render of the song ``mdx_info`` measured is cut, in seconds:
+    just past its length when that is longer than the SID duration setting;
+    else — and for a song that never ends — that setting."""
+    secs = _info_seconds(info)
+    return _song_cap(secs if secs < MDX_ENDLESS_S else 0.0)
+
+
 def mdx_seconds(info: "dict[str, str]") -> float:
-    """The length ``mdx_info`` measured, capped at the SID duration setting
-    (the cap a render plays to — ``api.stream._render_mdx``); 0 for none."""
-    try:
-        secs = float(info.get("seconds") or 0)
-    except ValueError:
-        return 0.0
-    if not (math.isfinite(secs) and secs > 0):
-        return 0.0
-    try:
-        from soniqboom.config import settings as _settings
-        cap = max(5, min(int(_settings.sid_default_duration), 3600))
-    except Exception:                                   # noqa: BLE001
-        cap = 180
-    return min(secs, float(cap))
+    """The length a render of the song ``mdx_info`` measured plays (cut at
+    ``mdx_cap`` — ``api.stream._render_mdx``); 0 for none."""
+    return min(_info_seconds(info), float(mdx_cap(info)))
 
 
 def _extract_mdx(path: Path, track_id: str) -> dict:
@@ -4936,13 +4950,14 @@ def _extract_mdx(path: Path, track_id: str) -> dict:
 # Four one-tune-per-play formats on the PSF route (``api.stream``):
 #   GoatTracker 2 .sng (a "GTS" header — the suffix is also uade's Amiga
 #     ZoundMonitor / RJP name): gt2reloc converts it to a C64 .sid, sidplayfp
-#     plays that; it loops, so it plays for the SID duration setting.
+#     plays that; it loops, so it plays for the SID duration setting, or the
+#     whole song once when that is longer (``goattracker_play_s``).
 #   FamiTracker .ftm (a "FamiTracker Module" header — the suffix is also Face
 #     The Music's, libopenmpt's): Furnace's headless player renders it; the
 #     length is the render's (it plays once and its loop once more).
 #   SunVox .sunvox: sunvoxrender (the SunVox Library) — the project's length.
 #   MGSDRV .mgs (MSX): kssrender with libkss's MGSDRV driver, ``MGS_LOOPS``
-#     loops then a fade, cut at the SID duration setting.
+#     loops then a fade (a song that never ends: the SID duration setting).
 # A GoatTracker song / FamiTracker module is named by the record's ``format``
 # (these two strings) wherever routing has no file to read.
 
@@ -5151,6 +5166,147 @@ def goattracker_has_notes(raw: bytes) -> bool:
     return False
 
 
+_PAL_FRAME_S = 19656 / 985248        # the C64's frame: a GoatTracker song's tick
+
+
+def goattracker_seconds(raw: bytes, tune: int = 0) -> "float | None":
+    """How long subtune ``tune`` (0-based) of the GoatTracker song ``raw``
+    (the whole file) plays before it starts over: until each of its three
+    voices has come to the loop at the end of its order list.  Walks the
+    order lists (repeats, transposes) and the patterns' rows at the tempo
+    set by then (one tempo, one per voice, "funk tempo" — two in turn —, and
+    instrument 63's as the first), as GoatTracker's player does.  None for a
+    damaged song, one over an hour long and one this can't tell (a funk
+    tempo without its values).  Pure."""
+    ident, v1 = raw[:4], raw[:4] == b"GTS!"
+    if ident not in _GOAT_IDENTS or tune < 0:
+        return None
+    pos = 100
+
+    def take(k: int) -> bytes:
+        nonlocal pos
+        if pos + k > len(raw):
+            raise IndexError
+        pos += k
+        return raw[pos - k:pos]
+
+    def count() -> int:
+        return take(1)[0]
+
+    # The file (``goattracker_has_notes`` has its layout): each pattern as its
+    # rows' tempo commands, (0xE / 0xF / 0, value).
+    try:
+        orders = [take(count() + 1) for _ in range(count() * 3)][tune * 3:tune * 3 + 3]
+        insts, tables = [], []
+        if v1:
+            for _ in range(31):
+                take(7)
+                take(count() // 2 * 2 + 16)
+        else:
+            insts = [take(25) for _ in range(count())]
+            for _ in range(3 if ident == b"GTS2" else 4):
+                k = count()
+                tables.append((take(k), take(k)))
+        pats = []
+        for _ in range(count()):
+            k, w = count(), 4
+            if v1:
+                k, w = k // 3, 3
+            body, rows = take(k * w), []
+            for i in range(0, k * w, w):
+                if body[i] == 0xFF:                     # (the pattern's end)
+                    break
+                if v1:
+                    rows.append((0xF if body[i + 1] & 7 == 7 else 0, body[i + 2]))
+                else:
+                    rows.append((body[i + 2], body[i + 3]))
+            pats.append(rows)
+    except IndexError:
+        return None
+    if len(orders) < 3:
+        return None
+    # A tempo is kept as the player does: frames per row less one; 0 and 1
+    # stand for the funk tempo's two, in turn.
+    tempo = [5, 5, 5]
+    if len(insts) >= 63 and insts[62][0] >= 2 and not insts[62][2]:
+        tempo = [insts[62][0] - 1] * 3
+    funk = [8, 5]
+    at, repeat, row, left = [0] * 3, [0] * 3, [0] * 3, [0] * 3
+    rows: "list[list]" = [[], [], []]
+    ended: "list[int | None]" = [None] * 3
+    frame, limit = 0, int(3600 / _PAL_FRAME_S)
+    while frame < limit:
+        due = [c for c in range(3) if not left[c]]
+        for c in due:
+            if row[c] >= len(rows[c]):                  # the next pattern
+                order = orders[c]
+                for _ in range(len(order) + 2):
+                    if at[c] >= len(order):
+                        return None
+                    b = order[at[c]]
+                    if b == 0xFF:                       # the loop: its target follows
+                        if ended[c] is None:
+                            ended[c] = frame
+                        if at[c] + 1 >= len(order):
+                            return None
+                        at[c] = order[at[c] + 1]
+                        continue
+                    if b < 0xD0:
+                        break
+                    if b < 0xE0:
+                        repeat[c] = b - 0xD0
+                    at[c] += 1                          # (from 0xE0 on: a transpose)
+                else:
+                    return None
+                if b >= len(pats) or not pats[b]:
+                    return None
+                if repeat[c]:
+                    repeat[c] -= 1
+                else:
+                    at[c] += 1
+                rows[c], row[c] = pats[b], 0
+            cmd, val = rows[c][row[c]]
+            row[c] += 1
+            if cmd == 0xE:
+                if not val or (len(tables) > 3 and val > len(tables[3][0])):
+                    return None
+                a, b = (tables[3][0][val - 1], tables[3][1][val - 1]) if len(tables) > 3 \
+                    else (val >> 4, val & 15)
+                if not a or not b:
+                    return None
+                funk, tempo = [a - 1, b - 1], [0] * 3
+            elif cmd == 0xF:
+                t = val & 0x7F
+                t -= t >= 3
+                if val & 0x80:
+                    tempo[c] = t
+                else:
+                    tempo = [t] * 3
+        if None not in ended:
+            return round(max(ended) * _PAL_FRAME_S, 2)  # type: ignore[type-var]
+        for c in due:                                   # (after every voice's commands)
+            if tempo[c] >= 2:
+                left[c] = tempo[c] + 1
+            else:
+                left[c] = funk[tempo[c]] + 1
+                tempo[c] ^= 1
+        step = min(left)
+        left = [x - step for x in left]
+        frame += step
+    return None
+
+
+GOAT_FADE_S = 8.0                    # the fade at the end of a GoatTracker render
+
+
+def goattracker_play_s(raw: bytes, tune: int = 0) -> int:
+    """How long a render of subtune ``tune`` plays, in seconds: a song loops,
+    so the SID duration setting — or the whole song once and the fade, when
+    that is longer."""
+    cap, secs = _one_tune_cap(), goattracker_seconds(raw, tune)
+    return cap if not secs or secs <= cap else min(3600, math.ceil(secs + GOAT_FADE_S))
+
+
 def famitracker_header(raw: bytes) -> "dict | None":
     """``{"title", "author", "copyright", "tracks"}`` of the FamiTracker
     module ``raw``: its INFO block's three 32-byte texts and the track count
@@ -5187,13 +5343,21 @@ def _year_in(text: str) -> "int | None":
 
 
 def _one_tune_cap() -> int:
-    """The SID duration setting, 5 s – 1 h: what a looping one-tune song
-    (GoatTracker, MGSDRV, MDX) plays to at most."""
+    """The SID duration setting, 5 s – 1 h: what a one-tune song that loops
+    (GoatTracker) or whose end isn't known (MGSDRV, MDX) plays to."""
     try:
         from soniqboom.config import settings as _settings
         return max(5, min(int(_settings.sid_default_duration), 3600))
     except Exception:                                   # noqa: BLE001
         return 180
+
+
+def _song_cap(seconds: float) -> int:
+    """Where a render of a one-tune song ``seconds`` long (0: not known) is
+    cut: the SID duration setting, or just past its end when the song is
+    longer."""
+    cap = _one_tune_cap()
+    return cap if seconds <= cap else min(3600, math.ceil(seconds) + 1)
 
 
 def _run_info(cmd: list[str], timeout: float, encoding: str = "utf-8",
@@ -5247,28 +5411,66 @@ def sunvox_seconds(info: "dict[str, str]") -> float:
     return min(_info_seconds(info), float(_SUNVOX_MAX_S))
 
 
+# How far an MGSDRV song is measured (its loops and the fade; kssrender has to
+# play it for that, about 45 times as fast here): one that hasn't ended by
+# then counts as endless, as with MXDRV's measure (``MDX_ENDLESS_S``).
+MGS_MEASURE_S = 1200
+_MGS_MEASURE_TIMEOUT_S = 60
+# What was measured, by the song's content (a play measures again what the
+# scan did): its seconds, inf for an endless song.
+_MGS_MEASURED: "dict[str, float]" = {}
+
+
+def _mgs_measure(path: "Path | str", binary: str, timeout: float) -> "float | None":
+    """The MGSDRV song's length, inf when it is still playing at
+    ``MGS_MEASURE_S``, None when that can't be told (kssrender fails, or is
+    too slow here to get that far)."""
+    try:
+        key = hashlib.sha256(Path(path).read_bytes()).hexdigest()
+    except OSError:
+        return None
+    if key in _MGS_MEASURED:
+        return _MGS_MEASURED[key]
+    secs = _info_seconds(_run_info([binary, "-i", *_mgs_args(MGS_MEASURE_S), str(path)], timeout))
+    if not secs:
+        return None
+    if len(_MGS_MEASURED) >= 4096:
+        _MGS_MEASURED.clear()
+    _MGS_MEASURED[key] = secs if secs < MGS_MEASURE_S else math.inf
+    return _MGS_MEASURED[key]
+
+
 def mgs_info(path: "Path | str", binary: "str | None" = None,
-             timeout: float = _ONE_TUNE_INFO_TIMEOUT_S) -> "dict[str, str]":
-    """``kssrender -i -l MGS_LOOPS -m <cap>`` of the MGSDRV song ``path``:
-    ``seconds``, the length its render has (``MGS_LOOPS`` loops and the
-    fade, or the cap); empty when kssrender isn't installed (or is older
-    than 1.2, which has no ``-i``), fails or times out."""
+             timeout: float = _MGS_MEASURE_TIMEOUT_S) -> "dict[str, str]":
+    """``kssrender -i`` of the MGSDRV song ``path``: ``seconds``, the length
+    its render has — ``MGS_LOOPS`` loops and the fade, also past the SID
+    duration setting; that setting for a song still playing at
+    ``MGS_MEASURE_S`` (or too slow to measure that far).  Empty when
+    kssrender isn't installed (or is older than 1.2, which has no ``-i``),
+    fails or times out."""
     binary = binary or _find_atari_binary("kssrender_path", "kssrender")
     if not binary:
         return {}
-    return _run_info([binary, "-i", *mgs_render_args()] + [str(path)], timeout)
+    cap = _one_tune_cap()
+    if cap < MGS_MEASURE_S:
+        secs = _mgs_measure(path, binary, timeout)
+        if secs:
+            return {"seconds": str(min(secs, cap) if math.isinf(secs) else secs)}
+    return _run_info([binary, "-i", *_mgs_args(cap), str(path)], timeout)
 
 
 MGS_FADE_MS = 8000                   # an MGSDRV song's fade (as a KSS song's)
 
 
-def mgs_render_args() -> list[str]:
-    """The kssrender options an MGSDRV song is measured and rendered with:
-    ``MGS_LOOPS`` loops, the SID duration cap, ``MGS_FADE_MS``, 44.1 kHz — the
-    same for ``mgs_info`` and ``api.stream._render_mgs``, so the measure is
-    the render's length."""
-    return ["-l", str(MGS_LOOPS), "-m", str(_one_tune_cap()), "-f", str(MGS_FADE_MS),
-            "-r", "44100"]
+def _mgs_args(max_s: int) -> list[str]:
+    return ["-l", str(MGS_LOOPS), "-m", str(max_s), "-f", str(MGS_FADE_MS), "-r", "44100"]
+
+
+def mgs_render_args(seconds: float = 0.0) -> list[str]:
+    """The kssrender options an MGSDRV song ``seconds`` long (``mgs_info``; 0:
+    not known) is rendered with: ``MGS_LOOPS`` loops, its cut (``_song_cap``),
+    ``MGS_FADE_MS``, 44.1 kHz — the render has exactly the measured length."""
+    return _mgs_args(_song_cap(seconds))
 
 
 def mgs_title(raw: bytes) -> str:
@@ -5300,25 +5502,30 @@ def _read_head(path: Path, size: int) -> bytes:
         return b""
 
 
+_GOAT_FILE_MAX = 1024 * 1024         # (a song is a few KB)
+
+
 def _extract_goattracker(path: Path, track_id: str) -> dict:
     """GoatTracker 2 song metadata from its header (``goattracker_header``):
     the title (the file name when unset), the author, the copyright text as
-    the comment and a year in it; the length is the SID duration setting
-    (the song loops — a render plays that long, every subtune).  A song
+    the comment and a year in it; the length is the one a render has
+    (``goattracker_play_s``).  A song
     with several subtunes lists each as a tune of its own (``subsongs``; a
     bare play plays the first)."""
     name = Path(str(path).split("::")[-1]).stem
-    head = goattracker_header(_read_head(path, 128)) or {}
+    raw = _read_head(path, _GOAT_FILE_MAX)
+    head = goattracker_header(raw) or {}
     d = {
         "id": track_id,
         "path": str(path),
         "format": GOATTRACKER_FORMAT,
         "title": head.get("title") or name,
-        "duration": float(_one_tune_cap()),
+        "duration": float(goattracker_play_s(raw)),
         "genre": ["Chiptune", "C64"],
     }
     if int(head.get("tunes") or 1) > 1:
         d["subsongs"] = int(head["tunes"])
+        d["tune_lengths"] = [float(goattracker_play_s(raw, k)) for k in range(d["subsongs"])]
     if head.get("author"):
         d["artist"] = head["author"]
     if head.get("copyright"):

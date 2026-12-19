@@ -14,9 +14,11 @@ player reads, is not listed.
 
 ## Players
 
-The versions are those the Docker image builds or installs; `install.sh`
-builds the same versions of the players it compiles, and takes the others
-from Homebrew or the Linux distribution.
+The versions are those the Docker image builds or installs. `install.sh`
+builds the same versions of the players it compiles — on Linux also
+libopenmpt, UADE, sc68, AdPlug, FluidSynth, lhasa and libgme — and takes the
+others from the Linux distribution, or on macOS from Homebrew, upgrading a
+Homebrew package older than the version here.
 
 | Player | Version (Docker image) | Plays | Docker image |
 |---|---|---|---|
@@ -24,7 +26,7 @@ from Homebrew or the Linux distribution.
 | ffmpeg | Debian package (or the bundled static build) | Every other ordinary audio format, surround streams, DSD; measures loudness (EBU R128) for volume leveling | Included |
 | sidplayfp (libsidplayfp with reSIDfp) | sidplayfp 3.2.3, libsidplayfp 3.1.2, libresidfp 1.3.0 | C64 SID tunes, C64 Sidplayer songs, GoatTracker songs (after `gt2reloc`) | Included |
 | `gt2reloc` (GoatTracker's packer) | GoatTracker 2.77 | Converts GoatTracker songs to SID tunes | Included |
-| FluidSynth | Debian package, with the FluidR3 General MIDI SoundFont | Standard MIDI files (the default synth) | Included |
+| FluidSynth | 2.6.4, with Debian's FluidR3 General MIDI SoundFont | Standard MIDI files (the default synth) | Included |
 | `midirender` (libADLMIDI, libOPNMIDI, libmt32emu) | midirender 1.2, libADLMIDI 1.6.2.1 (one change: `soniqboom/native/midirender/README.md`), libOPNMIDI 1.6.2, libmt32emu 2.8.6 (munt 2.8.4) | Game MIDI formats (XMI, DMX MUS, HMI / HMP, GMF, KLM); any MIDI song on OPL3 FM, OPN2 FM or a Roland MT-32 (with your own ROMs) | Included (no MT-32 ROMs) |
 | libopenmpt / `openmpt123` | 0.8.10 | Tracker modules | Included |
 | `xmprender` (libxmp) | xmprender 1.0, libxmp 4.7.4 | The modules only libxmp reads, and packed modules SoniqBoom converts | Included |
@@ -32,7 +34,7 @@ from Homebrew or the Linux distribution.
 | `hvl2wav` (HivelyTracker replayer) | bundled with SoniqBoom | HivelyTracker; measures where an AHX tune ends | Included |
 | `mlrender` (musicline_playback) | DEViLBOX `57b3e19` | Musicline Editor tunes UADE renders only as silence | Included |
 | `milkyrender` (MilkyPlay) | MilkyTracker `e3ceb05` | Early DSIK modules (`DSM\x10`) | Included |
-| libgme (Game Music Emu) | 0.6.5 | Console chiptunes | Included |
+| libgme (Game Music Emu) | 0.6.6 | Console chiptunes | Included |
 | `kssrender` (libkss + MGSDRV) | kssrender 1.2, libkss `2ed9588` | MSX / Sega Master System KSS, MSX MGSDRV songs | Included |
 | ZXTune (`zxtune123`) | r5112 | ZX Spectrum (SAM Coupé, Amstrad CPC) tracker modules, PSF family, S98, Farbrausch V2, MED 2–4, VGM with chips libgme lacks (left out by `install.sh --slim`) | Included |
 | `dsfrender` (Highly Theoretical + psflib) | dsfrender 1.4, Highly Theoretical `2998a4b`, psflib `95509e0` | Dreamcast / Naomi DSF rips; the instruments and notes of a Saturn SSF rip's Logic Pro export (SSF rips play through ZXTune, whose Saturn emulation is the same Highly Theoretical) | Included |
@@ -45,7 +47,7 @@ from Homebrew or the Linux distribution.
 | `ym2wav` (ST-Sound) | bundled with SoniqBoom | Atari ST YM register dumps | Included |
 | sc68 | 2.2.1 | Atari ST / Amiga SC68 disks | Not in a `SLIM=1` build (heavy source build) |
 | `sc68render` (sc68's libraries) | sc68render 1.0, sc68 2.2.1 | The voices and notes of an `.sc68` file's Logic Pro export | Not in a `SLIM=1` build (built with sc68) |
-| AdPlug (`adplay`) | Debian package | AdLib / OPL FM formats | Included |
+| AdPlug (`adplay`) | AdPlug 2.4, adplay 1.9 | AdLib / OPL FM formats | Included |
 
 gear → **Renderers → Status** shows which of these an install has, and **Show all engines**
 the version each reports.
@@ -558,7 +560,7 @@ These hold tunes; the tunes inside play through the players above.
 | Container | Suffixes | Read by |
 |---|---|---|
 | ZIP (a ZIP inside a ZIP too) | `.zip` | SoniqBoom |
-| LHA / LZH | `.lha`, `.lzh` | SoniqBoom; `lha` (lhasa) for the methods it doesn't decode |
+| LHA / LZH | `.lha`, `.lzh` | SoniqBoom; `lha` (lhasa 0.6.0) for the methods it doesn't decode |
 | Commodore disk images (their SID tunes) | `.d64`, `.d71`, `.d81` | SoniqBoom |
 | Amiga disk images (their modules) | `.adf` | SoniqBoom |
 | XPK SQSH, PowerPacker packed modules | (any module suffix) | SoniqBoom, before the module's player |

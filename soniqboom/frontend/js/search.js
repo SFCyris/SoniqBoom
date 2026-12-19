@@ -495,7 +495,7 @@ function _playHighlighted() {
 // its other names, or on the title of a SID / Atari ST tune without a sure
 // game — genre, year, track, disc / disk — the track and disc number —
 // format / type — a format name, a file extension or a family — length,
-// added, rating, plays / played — the signed-in user's plays — folder, path,
+// added, rating, plays / played — the signed-in user's own ratings and plays — folder, path,
 // group, party, status, composer, title, lossless, bitdepth, samplerate,
 // bitrate, source, bpm, tunes, chip, dup, channels, has, place, compo).  A leading ``-``
 // (``-format:mp3``) excludes; it is not part of the name.  Keeping this in lockstep with the backend means an

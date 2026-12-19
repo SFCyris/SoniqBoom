@@ -215,7 +215,7 @@ def writes(v: Vgm, *, until: "int | None" = None, dac_bytes: bool = False,
     again and again until ``until`` samples (None: one pass).  A DAC
     sample's start is ``Write(chip=DAC, reg=1, val=its instrument id)``, a
     stream's stop ``reg=0`` (``streams``: also a DAC stream's — libgme
-    0.6.5 plays none, measured); the DAC's bytes themselves (``8n``) only
+    0.6.5 and 0.6.6 play none, measured); the DAC's bytes themselves (``8n``) only
     with ``dac_bytes``."""
     raw = v.raw
     end = len(raw)
@@ -344,7 +344,7 @@ def gme_speed(v: Vgm) -> float:
     is the FM resampler's, 4098 / 4096 (``fm_time_factor = 2 + 4096``); a
     PSG-only file's is the PSG clock's rounded twice (``blip_time_factor``,
     12 bits, and ``Blip_Buffer``'s clock factor, 16 bits).  Measured on
-    libgme 0.6.5: a note 30 s in lands +651 samples late (FM, any clock),
+    libgme 0.6.5 and 0.6.6: a note 30 s in lands +651 samples late (FM, any clock),
     −655 (PSG 3.58 MHz), +851 (4 MHz) — what this gives to ±0.3 ms
     (``tests/test_vgm_notes.py``)."""
     if v.chip("YM2612") is not None:

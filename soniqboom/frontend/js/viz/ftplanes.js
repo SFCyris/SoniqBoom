@@ -11,7 +11,7 @@
  * Tolerant of the exact payload shape: reads a per-pool ``in_use``/``active``
  * count and ``size`` if present, and degrades to calm idle lanes otherwise.
  */
-import { registerViz, rand } from './engine.js';
+import { registerViz, rand, textPx } from './engine.js';
 
 export function mountFtpLanes(host, { pollMs = 2000 } = {}) {
   const cv = document.createElement('canvas');
@@ -116,7 +116,7 @@ export function mountFtpLanes(host, { pollMs = 2000 } = {}) {
         ctx.moveTo(90 * dpr, ly); ctx.lineTo(W - 24 * dpr, ly); ctx.stroke();
         // label
         ctx.fillStyle = lane.prio ? 'rgba(107,200,240,0.85)' : 'rgba(147,161,179,0.7)';
-        ctx.font = `${10 * dpr}px sans-serif`; ctx.textAlign = 'left';
+        ctx.font = `${textPx(10) * dpr}px sans-serif`; ctx.textAlign = 'left';
         ctx.fillText(lane.label, 10 * dpr, ly - 7 * dpr);
         // dots
         for (const d of lane.dots) {
@@ -149,7 +149,7 @@ export function mountFtpLanes(host, { pollMs = 2000 } = {}) {
         ctx.lineWidth = 1 * dpr; ctx.beginPath();
         ctx.moveTo(90 * dpr, ly); ctx.lineTo(W - 24 * dpr, ly); ctx.stroke();
         ctx.fillStyle = lane.prio ? 'rgba(107,200,240,0.85)' : 'rgba(147,161,179,0.7)';
-        ctx.font = `${10 * dpr}px sans-serif`; ctx.textAlign = 'left';
+        ctx.font = `${textPx(10) * dpr}px sans-serif`; ctx.textAlign = 'left';
         ctx.fillText(lane.label, 10 * dpr, ly - 7 * dpr);
       });
     },

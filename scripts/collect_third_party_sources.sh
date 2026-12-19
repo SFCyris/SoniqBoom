@@ -53,12 +53,15 @@ fetch() {    # fetch <url> <file> <component> <version> [<expected sha256>]
     fi
 }
 
-git_snapshot() {   # git_snapshot <repo> <ref> <component> [<paths left out>] — recursive clone incl. submodules
+git_snapshot() {   # git_snapshot <repo> <ref> <component> [<paths left out>] [<commit the ref must be>] — recursive clone incl. submodules
     local dir="$WORK/$3-$2"
     git clone -q "$1" "$dir"
     git -C "$dir" checkout -q "$2"
     git -C "$dir" submodule update -q --init --recursive
     local commit; commit="$(git -C "$dir" rev-parse HEAD)"
+    if [ -n "${5:-}" ] && [ "$commit" != "$5" ]; then
+        echo "$3: $2 is $commit, not $5" >&2; exit 1
+    fi
     rm -rf "$dir/.git"
     find "$dir" -name .git -prune -exec rm -rf {} +
     local p
@@ -130,10 +133,13 @@ fetch_pruned() {   # fetch_pruned <url> <file> <component> <version> <sha256> <p
     got="$(sha256sum "$dl" 2>/dev/null || shasum -a 256 "$dl")"; got="${got%% *}"
     [ "$got" = "$sha" ] || { echo "$comp: SHA-256 mismatch: got $got, pinned $sha" >&2; exit 1; }
     mkdir -p "$dir"
-    tar -xzf "$dl" -C "$dir"
+    tar -xf "$dl" -C "$dir"            # (gzip or bzip2: tar tells them apart)
     local top; top="$(ls "$dir")"
     local p; for p in "$@"; do rm -rf "${dir:?}/$top/$p"; done
-    tar -C "$dir" -czf "$OUT/$file" "$top"
+    case "$file" in
+      *.tar.bz2) tar -C "$dir" -cjf "$OUT/$file" "$top" ;;
+      *)         tar -C "$dir" -czf "$OUT/$file" "$top" ;;
+    esac
     rm -rf "$dir" "$dl"
     record "$file" "$comp" "$ver" "$url (SHA-256 $sha) without: $*"
 }
@@ -229,8 +235,8 @@ fetch "$SC68_URL" "$(basename "$SC68_URL")" sc68 "$(basename "$SC68_URL" .tar.gz
 # uade and its libraries bencodetools and libzakalwe
 UADE_URL="$(arg UADE_URL)"
 fetch "$UADE_URL" "$(basename "$UADE_URL")" uade "$(basename "$UADE_URL" .tar.bz2)" "$(arg UADE_SHA256)"
-git_snapshot https://gitlab.com/heikkiorsila/bencodetools.git "$(arg BENCODETOOLS_REF)" bencodetools
-git_snapshot https://gitlab.com/hors/libzakalwe.git "$(arg LIBZAKALWE_REF)" libzakalwe
+git_snapshot https://gitlab.com/heikkiorsila/bencodetools.git "$(arg BENCODETOOLS_REF)" bencodetools "" "$(arg BENCODETOOLS_COMMIT)"
+git_snapshot https://gitlab.com/hors/libzakalwe.git "$(arg LIBZAKALWE_REF)" libzakalwe "" "$(arg LIBZAKALWE_COMMIT)"
 
 # The C64 SID chain the image builds: libresidfp → libsidplayfp → sidplayfp
 for c in libresidfp:RESIDFP libsidplayfp:LIBSIDPLAYFP sidplayfp:SIDPLAYFP; do
@@ -244,6 +250,30 @@ done
 OMPTVER="$(arg LIBOPENMPT_VERSION)"
 fetch "https://lib.openmpt.org/files/libopenmpt/src/libopenmpt-${OMPTVER}+release.autotools.tar.gz" \
       "libopenmpt-${OMPTVER}+release.autotools.tar.gz" libopenmpt "$OMPTVER" "$(arg LIBOPENMPT_SHA256)"
+
+# AdPlug (libadplug) and adplay — the release tarballs the image builds
+# (oplvoices links that libadplug too); AdPlug's without its test/ folder of
+# game-music test files, which no build uses (Debian's 2.4+dfsg leaves it out)
+ADPLUG_VERSION="$(arg ADPLUG_VERSION)"
+fetch_pruned "https://github.com/adplug/adplug/releases/download/adplug-${ADPLUG_VERSION}/adplug-${ADPLUG_VERSION}.tar.bz2" \
+      "adplug-${ADPLUG_VERSION}.tar.bz2" adplug "$ADPLUG_VERSION" "$(arg ADPLUG_SHA256)" test
+ADPLAY_VERSION="$(arg ADPLAY_VERSION)"
+fetch "https://github.com/adplug/adplay-unix/releases/download/v${ADPLAY_VERSION}/adplay-${ADPLAY_VERSION}.tar.bz2" \
+      "adplay-${ADPLAY_VERSION}.tar.bz2" adplay "$ADPLAY_VERSION" "$(arg ADPLAY_SHA256)"
+
+# lhasa (lha) — the release tarball the image builds unmodified
+LHASA_VERSION="$(arg LHASA_VERSION)"
+fetch "https://github.com/fragglet/lhasa/releases/download/v${LHASA_VERSION}/lhasa-${LHASA_VERSION}.tar.gz" \
+      "lhasa-${LHASA_VERSION}.tar.gz" lhasa "$LHASA_VERSION" "$(arg LHASA_SHA256)"
+
+# FluidSynth — its release archive, built unmodified, and GCE-Math (gcem),
+# the submodule that archive leaves empty, at the revision FluidSynth pins
+FLUIDSYNTH_VERSION="$(arg FLUIDSYNTH_VERSION)"
+fetch "https://github.com/FluidSynth/fluidsynth/archive/refs/tags/v${FLUIDSYNTH_VERSION}.tar.gz" \
+      "fluidsynth-${FLUIDSYNTH_VERSION}.tar.gz" fluidsynth "$FLUIDSYNTH_VERSION" "$(arg FLUIDSYNTH_SHA256)"
+GCEM_COMMIT="$(arg GCEM_COMMIT)"
+fetch "https://github.com/kthohr/gcem/archive/${GCEM_COMMIT}.zip" \
+      "gcem-${GCEM_COMMIT}.zip" gcem "$GCEM_COMMIT" "$(arg GCEM_SHA256)"
 
 # libresidfp and libsidplayfp — the browser SID engine; its wrapper, patches
 # and build script are in soniqboom/native/sidwasm/ (versions, URLs and

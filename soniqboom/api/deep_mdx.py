@@ -263,7 +263,7 @@ async def prepare(exp, track, ref, src: Path, rate: int) -> "export_deep.Deep | 
     work = exp.work / KEY
     await asyncio.to_thread(lambda: work.mkdir(exist_ok=True))
     # the play's command (``stream._render_mdx``)
-    cap_s = max(5, min(int(_s.settings.sid_default_duration), 3600))
+    cap_s = _md.mdx_cap(await asyncio.to_thread(_md.mdx_info, src, binary))
     base = [binary, "-r", "44100", "-l", str(_md.MDX_LOOPS), "-m", str(cap_s),
             "-f", str(_s._MDX_FADE_MS)]
     song = (["-p", str(pdx)] if pdx is not None else []) + [str(src)]

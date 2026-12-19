@@ -472,18 +472,26 @@ def test_save_and_get_play_queue(env):
     assert empty == {"username": "alice", "changed": "1970-01-01T00:00:00Z", "changedBy": ""}
 
 
-def test_set_rating(env):
+def test_set_rating(monkeypatch, env):
+    monkeypatch.setattr("soniqboom.core.user_data.AVERAGE_MIN_RATERS", 1)   # the averaging (threshold: test_ratings_per_user)
     env.ok("setRating.view", id="q3", rating=4)
-    assert env.store.get_rating("q3") == 4
-    assert env.ok("getSong.view", id="q3")["song"]["userRating"] == 4
+    assert env.store.get_rating("q3", uid="u1") == 4                # the caller's own
+    song = env.ok("getSong.view", id="q3")["song"]
+    assert song["userRating"] == 4 and song["averageRating"] == 4.0
     env.ok("setRating.view", id="q3", rating=0)
-    assert env.store.get_rating("q3") == 0
-    assert "userRating" not in env.ok("getSong.view", id="q3")["song"]
+    assert env.store.get_rating("q3", uid="u1") == 0
+    song = env.ok("getSong.view", id="q3")["song"]
+    assert "userRating" not in song and "averageRating" not in song
     assert env.fail("setRating.view", id="q3", rating=7)["code"] == 10
     # Album / artist ids: the caller's own rating (see test_album_artist_ratings).
     assert env.fail("setRating.view", id="al:0123456789abcdef", rating=3)["code"] == 70
+    # A readonly account rates for itself (GitHub #53); the average is everyone's.
+    env.ok("setRating.view", id="q3", rating=5)
     env.user = types.SimpleNamespace(id="u3", username="ro", role="readonly", enabled=True)
-    assert env.fail("setRating.view", id="q3", rating=3)["code"] == 50
+    env.ok("setRating.view", id="q3", rating=2)
+    song = env.ok("getSong.view", id="q3")["song"]
+    assert song["userRating"] == 2 and song["averageRating"] == 3.5
+    assert env.store.get_rating("q3", uid="u1") == 5
 
 
 # ── G. Info / top songs / scan / radio ──────────────────────────────────────
@@ -492,7 +500,7 @@ def test_get_top_songs_ordering(env):
     for _ in range(3):
         env.store.record_play("q2", uid="u1")
     env.store.record_play("q1", uid="u1")
-    env.store.set_rating("q4", 5)
+    env.store.set_rating("q4", 5, uid="u1")
     top = env.ok("getTopSongs.view", artist="queen", count=10)["topSongs"]["song"]
     ids = [s["id"] for s in top]
     # plays desc, then rating desc, then title.

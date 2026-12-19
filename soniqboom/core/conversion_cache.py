@@ -326,7 +326,8 @@ _state_lock = threading.RLock()
 # gme 2: libgme tunes that state a length play it (+ the fade) instead of the
 # 180 s default (GitHub #38); 3: SAP tunes play their TIME (+ the fade only
 # when marked LOOP — ``gme_render.tune_fade``) — every libgme render is swept
-# once (re-rendered on its next play).
+# once (re-rendered on its next play); 4: libgme 0.6.6 (the Docker image's
+# 0.6.5 before — FDS bank switching, KSS and SPC fixes change what it renders).
 # tracker 2: our own float WAV with libopenmpt's end fade, and modules ending
 # in a song-end loop stop where it first repeats (a 65:56 render of a 5:02
 # tune was played — and its length written back — while it stayed cached);
@@ -336,15 +337,25 @@ _state_lock = threading.RLock()
 # adlib / imf 1: rendered at the OPL chip's own 49,716 Hz and resampled
 # (``stream._adlib_cmd``), not interpolated to 44.1 kHz by the emulator; 2:
 # without the header sizes adplay writes after the audio into a pipe (a click
-# at the end — ``stream.ADPLAY_TAIL_FILTER``).
+# at the end — ``stream.ADPLAY_TAIL_FILTER``); 3: AdPlug 2.4 (the Docker image's
+# Debian AdPlug 2.3.3 before — its updated Nuked OPL3 core changes every render,
+# and its ScummVM ADL player ends a Westwood tune that loops).
 # uade 1: modules uade only plays staged (``xpk.stage_for_uade``: PowerPacker
 # unpacked, an Atari ST ``.soc`` for the Hippel ST player, a YM-ST replay
 # routine, a sample folder, a second player) — an older render of one played
 # the wrong player (a silent ``.soc``) or nothing usable; 2: Hippel COSO songs
 # played with their shared instrument file (``rip_repairs.coso_with_bank``) —
 # an older render played whatever followed the song as its instruments.
-_RENDER_REVS = {"sndh": 2, "gme": 3, "psf": 1, "tracker": 3, "adlib": 2, "imf": 2,
+_RENDER_REVS = {"sndh": 2, "gme": 4, "psf": 1, "tracker": 3, "adlib": 3, "imf": 3,
                 "uade": 2}
+
+# The FluidSynth revision of a MIDI render on a SoundFont, a key part after
+# its ``sf<hash>`` ("fs<N>"; midirender's renders carry ``MIDIRENDER_REV`` in
+# their variant instead).  1: FluidSynth 2.6 (the Docker image's Debian 2.4.4
+# before, keys without the part): its Dattorro reverb, sinc interpolation and
+# modulator fixes change every render — an older render is not reused (left to
+# eviction) and its loudness is measured again (``loudness.variant_of``).
+FLUIDSYNTH_REV = 1
 
 # A C64 SID render's engine revision, the key part right after ``dur<D>``.
 # "e2" (2.3.2): libsidplayfp 3.1.2 / libresidfp 1.3.0 builds and the power-on
@@ -433,6 +444,8 @@ def _cache_key(
             parts.append(f"sub{subsong}")
         sf_hash = hashlib.sha256((soundfont_path or "").encode()).hexdigest()[:8]
         parts.append(f"sf{sf_hash}")
+        if not (soundfont_path or "").startswith("midirender:"):
+            parts.append(f"fs{FLUIDSYNTH_REV}")         # (a FluidSynth render)
     elif format_type in ("tracker", "uade", "hvl", "sndh", "sc68", "gme",
                          "adlib", "imf", "ym"):
         # All carry sub-songs (HVL/AHX/SNDH/SC68 especially) — without
@@ -496,14 +509,15 @@ def _cache_path(cache_key: str, format_type: str) -> Path:
     return base / shard / f"{cache_key}.wav"
 
 
-def libgme_render_keys(track_id: str, subsong: int = 0) -> "tuple[str, str]":
+def libgme_render_keys(track_id: str, subsong: int = 0) -> "tuple[str, ...]":
     """The keys libgme's own render of a tune is cached under: the plain
-    ``gme`` key and the one of a VGM / VGZ / NSFe (variant "e1",
+    ``gme`` key and the ones of an NSFe ("e1") and a VGM / VGZ ("e2" —
     ``stream._gme_variant``) — not a KSS kssrender plays ("kss1"), which is
     another renderer's.  What the per-voice pass and the voice mixer
     (``api/voices.py``) accept as libgme's render."""
     return (_cache_key(track_id, "gme", int(subsong)),
-            _cache_key(track_id, "gme", int(subsong), variant="e1"))
+            _cache_key(track_id, "gme", int(subsong), variant="e1"),
+            _cache_key(track_id, "gme", int(subsong), variant="e2"))
 
 
 def sid_warm_eligible() -> bool:
@@ -684,7 +698,7 @@ def get_vu_sidecar_path(track_id: str, subsong: int = 0,
                     continue
             elif fmt in ("gme", "adlib", "imf"):
                 # libgme / AdLib renders get VU from api/voices.py (their
-                # libgme render's key only, a VGM / VGZ / NSFe's "e1" one too —
+                # libgme render's key only, a VGM / VGZ / NSFe's own one too —
                 # a KSS kssrender played is not).
                 if fmt == "gme":
                     if cache_key not in libgme_render_keys(track_id, int(subsong)):

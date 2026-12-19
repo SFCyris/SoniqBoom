@@ -1,0 +1,201 @@
+/* SPDX-FileCopyrightText: 2026 S.F. Cyris
+   SPDX-License-Identifier: AGPL-3.0-or-later
+   Package "c" additions to the guide kit (playlists, radio, queue & keys,
+   formats). Loaded after kit.css. Every animation stops under
+   prefers-reduced-motion, as in kit.css. */
+
+/* ── Glass panel: tables and mockups never sit on the circuit board ─── */
+.c-panel {
+  margin: 22px 0; padding: 16px 18px; border-radius: var(--r);
+  background: var(--glass); border: 1px solid var(--border);
+  backdrop-filter: var(--blur); -webkit-backdrop-filter: var(--blur);
+}
+.c-panel > h4 { margin: 0 0 10px; font: 600 13px var(--mono); letter-spacing: .08em; text-transform: uppercase; color: var(--text1); }
+.c-panel table { margin: 0; }
+.c-panel .c-scroll { overflow-x: auto; }
+
+/* ── Yes / no marks in comparison tables ────────────────────────────── */
+.c-y, .c-n { display: inline-grid; place-items: center; width: 22px; height: 22px; border-radius: 50%; font: 700 12px var(--mono); }
+.c-y { color: #0c1a10; background: var(--phosphor); box-shadow: 0 0 10px rgba(80,255,140,.45); }
+.c-n { color: var(--text2); background: rgba(255,255,255,.06); }
+table.c-cmp th:nth-child(n+3), table.c-cmp td:nth-child(n+3) { text-align: center; }
+table.c-cmp td:first-child { white-space: nowrap; color: var(--text0); }
+table.c-cmp td:first-child svg.i { color: var(--accent); margin-right: 6px; }
+
+/* ── Ladder: a chain tried in order (match a file, find a cover) ────── */
+.c-ladder { list-style: none; margin: 14px 0 6px; padding: 0; display: flex; flex-wrap: wrap; align-items: stretch; gap: 8px; }
+.c-ladder li {
+  position: relative; flex: 1 1 150px; padding: 10px 12px 11px; border-radius: 12px;
+  background: rgba(0,0,0,.28); border: 1px solid var(--border); font-size: 13.5px; line-height: 1.45; color: var(--text2);
+}
+.c-ladder li b { display: block; color: var(--text0); font-size: 14px; margin-bottom: 2px; }
+.c-ladder li::before {
+  content: attr(data-n); position: absolute; top: -8px; left: 10px; padding: 0 6px; border-radius: 6px;
+  font: 700 11px/18px var(--mono); color: #111; background: var(--cyan);
+}
+.c-ladder.in li { animation: c-ping 4.8s var(--ease) infinite; animation-delay: calc(var(--i, 0) * 1.2s + .3s); }
+
+/* ── Keycaps ───────────────────────────────────────────────────────── */
+.c-k {
+  display: inline-grid; place-items: center; min-width: 30px; height: 30px; padding: 0 8px;
+  font: 600 12.5px var(--mono); color: var(--text0); white-space: nowrap;
+  border-radius: 7px; border: 1px solid var(--border-bright); border-bottom-width: 3px;
+  background: linear-gradient(180deg, #2b3038, #1c2026);
+  box-shadow: 0 2px 0 rgba(0,0,0,.5), inset 0 1px 0 rgba(255,255,255,.08);
+}
+.c-k.wide { min-width: 64px; }
+.c-plus { color: var(--text2); font: 12px var(--mono); margin: 0 3px; }
+.c-keys { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr)); gap: 14px; margin: 20px 0 8px; }
+.c-kgroup {
+  padding: 14px 16px 12px; border-radius: var(--r); background: var(--glass); border: 1px solid var(--border);
+  backdrop-filter: var(--blur); -webkit-backdrop-filter: var(--blur);
+}
+.c-kgroup h4 { display: flex; align-items: center; gap: 8px; margin: 0 0 10px; font: 600 13px var(--mono); letter-spacing: .08em; text-transform: uppercase; color: var(--text1); }
+.c-kgroup h4 svg.i { color: var(--accent); }
+.c-kgroup ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+.c-kgroup li { display: grid; grid-template-columns: minmax(110px, auto) 1fr; gap: 10px; align-items: center; font-size: 14px; line-height: 1.35; color: var(--text1); }
+.c-kgroup li > span:first-child { display: flex; flex-wrap: wrap; align-items: center; gap: 3px; }
+.c-kgroup.in .c-k { animation: c-press .5s var(--ease) both; animation-delay: calc(var(--i, 0) * 70ms + .15s); }
+
+/* ── Family tiles (formats overview) ────────────────────────────────── */
+.c-tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 14px; margin: 22px 0 8px; }
+a.c-tile, .c-tile {
+  position: relative; display: grid; grid-template-columns: 1fr auto; gap: 2px 10px; align-content: start;
+  padding: 14px 16px 14px; border-radius: var(--r); overflow: hidden; text-decoration: none; color: inherit;
+  background: var(--glass); border: 1px solid var(--border); backdrop-filter: var(--blur); -webkit-backdrop-filter: var(--blur);
+  transition: transform .2s var(--ease), border-color .2s, box-shadow .2s;
+}
+a.c-tile:hover { transform: translateY(-3px); border-color: var(--accent-dim); box-shadow: 0 14px 36px -18px var(--accent-glow); color: inherit; }
+.c-tile::before {
+  content: ""; position: absolute; inset: 0 0 auto; height: 2px;
+  background: linear-gradient(90deg, transparent, var(--tc, var(--accent)), transparent); opacity: .8;
+}
+.c-tile h4 { display: flex; align-items: center; gap: 8px; margin: 0; font-size: 16px; color: var(--text0); }
+.c-tile h4 svg.i { color: var(--tc, var(--accent)); width: 20px; height: 20px; }
+.c-tile .n { grid-row: span 2; align-self: start; font: 700 26px/1 var(--mono); color: var(--tc, var(--accent)); text-shadow: 0 0 18px var(--tc, var(--accent-glow)); }
+.c-tile .n small { display: block; font: 500 10px var(--mono); letter-spacing: .08em; text-transform: uppercase; color: var(--text2); text-shadow: none; text-align: right; margin-top: 3px; }
+.c-tile .ex { grid-column: 1; font: 12.5px/1.5 var(--mono); color: var(--text1); }
+.c-tile .by { grid-column: 1 / -1; margin-top: 6px; font-size: 12.5px; color: var(--text2); }
+.c-tile .by b { color: var(--text1); font-weight: 600; }
+.c-tiles.in .c-tile { animation: kit-rise .5s var(--ease) both; animation-delay: calc(var(--i, 0) * 45ms); }
+
+/* ── Pipeline lanes: what the browser gets ─────────────────────────── */
+.c-pipe { display: grid; gap: 10px; margin: 18px 0 8px; }
+.c-lane {
+  display: grid; grid-template-columns: minmax(0, 1.25fr) 28px minmax(0, 1fr) 28px minmax(0, .8fr); align-items: center; gap: 6px;
+  padding: 10px 12px; border-radius: 12px; background: var(--glass); border: 1px solid var(--border);
+  backdrop-filter: var(--blur); -webkit-backdrop-filter: var(--blur);
+}
+.c-lane .src { display: flex; flex-wrap: wrap; gap: 5px; }
+.c-lane .src span { font: 12px var(--mono); padding: 2px 7px; border-radius: 6px; background: rgba(0,0,0,.3); border: 1px solid var(--border); color: var(--text1); }
+.c-lane .via { font-size: 13.5px; line-height: 1.4; color: var(--text1); }
+.c-lane .via b { display: block; color: var(--lc, var(--cyan)); font: 600 12px var(--mono); letter-spacing: .06em; text-transform: uppercase; }
+.c-lane .out { font-size: 13.5px; color: var(--text0); display: flex; align-items: center; gap: 6px; }
+.c-lane .out svg.i { color: var(--lc, var(--cyan)); }
+.c-wire { position: relative; height: 2px; background: rgba(255,255,255,.18); border-radius: 2px; overflow: hidden; }
+.c-wire::after {
+  content: ""; position: absolute; inset: 0; width: 40%;
+  background: linear-gradient(90deg, transparent, var(--lc, var(--cyan)), transparent);
+  animation: c-flow 1.8s linear infinite;
+}
+@media (max-width: 700px) {
+  .c-lane { grid-template-columns: 1fr; }
+  .c-wire { width: 2px; height: 14px; margin-left: 12px; }
+  .c-wire::after { width: 100%; height: 40%; background: linear-gradient(180deg, transparent, var(--lc, var(--cyan)), transparent); animation-name: c-flow-v; }
+}
+
+/* ── Shuffle deck: heard · playing · to come ───────────────────────── */
+.c-deck { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 6px 0 10px; }
+.c-deck span {
+  display: inline-grid; place-items: center; min-width: 34px; height: 34px; padding: 0 6px; border-radius: 8px;
+  font: 600 12px var(--mono); color: var(--text1); background: rgba(0,0,0,.3); border: 1px solid var(--border);
+}
+.c-deck .h { color: var(--text2); opacity: .6; text-decoration: line-through; }
+.c-deck .p { color: #111; background: var(--accent); border-color: transparent; box-shadow: 0 0 16px var(--accent-glow); }
+.c-deck .sep { min-width: 0; padding: 0 2px; background: none; border: 0; color: var(--text2); }
+.c-deck.in .p { animation: c-glow 2.4s ease-in-out infinite; }
+.c-legend { display: flex; flex-wrap: wrap; gap: 14px; font-size: 13px; color: var(--text2); }
+.c-legend i { display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin-right: 6px; vertical-align: -1px; background: rgba(255,255,255,.15); }
+.c-legend i.p { background: var(--accent); }
+
+/* Repeat cycle: off → all → one */
+.c-cycle { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 8px; font: 12.5px var(--mono); color: var(--text1); }
+.c-cycle span { padding: 4px 10px; border-radius: 999px; border: 1px solid var(--border); background: rgba(0,0,0,.3); }
+.c-cycle .arr { padding: 0; border: 0; background: none; color: var(--text2); }
+
+/* ── Tuner dial mockup ─────────────────────────────────────────────── */
+.c-dial {
+  position: relative; margin: 0; padding: 16px 18px 14px; border-radius: var(--r); overflow: hidden;
+  background: linear-gradient(180deg, rgba(30,24,16,.92), rgba(14,12,10,.95)); border: 1px solid rgba(240,162,58,.28);
+  box-shadow: var(--ring), inset 0 0 40px rgba(240,162,58,.06);
+}
+.c-dial .scale { position: relative; height: 74px; border-radius: 8px; background: linear-gradient(180deg, rgba(240,162,58,.10), rgba(240,162,58,.03)); border: 1px solid rgba(240,162,58,.18); }
+.c-dial .ticks { position: absolute; left: 4%; right: 4%; top: 6px; height: 14px;
+  background: repeating-linear-gradient(90deg, rgba(255,210,160,.45) 0 1px, transparent 1px 10%) ,
+              repeating-linear-gradient(90deg, rgba(255,210,160,.18) 0 1px, transparent 1px 2%); }
+.c-dial .mhz { position: absolute; top: 22px; transform: translateX(-50%); font: 10.5px var(--mono); color: rgba(255,210,160,.75); }
+.c-dial .st { position: absolute; bottom: 7px; transform: translateX(-50%); font: 600 10.5px var(--sans); color: var(--text1); white-space: nowrap; }
+.c-dial .st::before { content: ""; display: block; width: 2px; height: 8px; margin: 0 auto 3px; background: var(--amber); border-radius: 1px; }
+.c-dial .needle {
+  position: absolute; top: 3px; bottom: 3px; width: 2px; left: 30%; border-radius: 2px;
+  background: #ff5a3c; box-shadow: 0 0 10px rgba(255,90,60,.9);
+}
+.c-dial.in .needle { animation: c-tune 9s var(--ease) infinite; }
+.c-dial .lamps { display: flex; gap: 14px; margin-top: 10px; font: 600 11px var(--mono); letter-spacing: .1em; color: var(--text2); text-transform: uppercase; }
+.c-dial .lamps span::before { content: ""; display: inline-block; width: 7px; height: 7px; border-radius: 50%; margin-right: 6px; background: #3a3f47; vertical-align: 0; }
+.c-dial .lamps .on::before { background: var(--phosphor); box-shadow: 0 0 8px rgba(80,255,140,.8); }
+.c-dial .lamps .lv { margin-left: auto; color: var(--pink); }
+.c-dial .lamps .lv::before { background: var(--pink); box-shadow: 0 0 8px rgba(239,107,141,.8); }
+@media (max-width: 600px) { .c-dial .st:nth-child(even of .st) { display: none; } }
+
+/* ── Signal meter mockup ───────────────────────────────────────────── */
+.c-meter { display: flex; align-items: flex-end; gap: 3px; height: 34px; }
+.c-meter i { width: 6px; border-radius: 2px; background: var(--phosphor); opacity: .25; height: calc(20% + var(--i, 0) * 9%); }
+.c-meter i:nth-child(-n+6) { opacity: 1; box-shadow: 0 0 6px rgba(80,255,140,.5); }
+.c-meter.in i:nth-child(n+5):nth-child(-n+7) { animation: c-flicker 1.6s ease-in-out infinite; animation-delay: calc(var(--i, 0) * 120ms); }
+
+/* ── Filterable format matrix (reference) ──────────────────────────── */
+.c-matrix { margin: 4px 0 0; }
+.c-mtools { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-bottom: 10px; }
+.c-mfind { position: relative; flex: 1 1 240px; max-width: 380px; }
+.c-mfind svg.i { position: absolute; left: 11px; top: 50%; transform: translateY(-50%); color: var(--text2); }
+.c-mfind input {
+  width: 100%; font: 14px var(--sans); color: var(--text0); background: rgba(0,0,0,.35);
+  border: 1px solid var(--border-bright); border-radius: 10px; padding: 9px 12px 9px 34px; outline: none;
+}
+.c-mfind input:focus { border-color: var(--accent-dim); box-shadow: 0 0 0 3px var(--accent-glow); }
+.c-mcount { font: 12px var(--mono); color: var(--text2); }
+.c-fams { display: flex; flex-wrap: wrap; gap: 6px; margin: 0 0 12px; }
+.c-fams button {
+  font: 600 12px var(--sans); color: var(--text1); cursor: pointer; padding: 6px 11px; border-radius: 999px;
+  background: rgba(0,0,0,.3); border: 1px solid var(--border); transition: color .15s, border-color .15s, background .15s;
+}
+.c-fams button:hover { color: var(--text0); border-color: var(--border-bright); }
+.c-fams button[aria-pressed="true"] { color: #111; background: var(--accent); border-color: transparent; }
+.c-fams button span { font-family: var(--mono); font-weight: 500; opacity: .7; margin-left: 4px; }
+.c-mwrap { max-height: 70vh; overflow: auto; border-radius: 10px; border: 1px solid var(--border); background: rgba(0,0,0,.2); }
+.c-matrix table { margin: 0; font-size: 13.5px; }
+.c-matrix thead th { position: sticky; top: 0; z-index: 1; background: #15181c; }
+.c-matrix td:first-child { color: var(--text0); min-width: 150px; }
+.c-matrix td:nth-child(2) { min-width: 150px; }
+.c-matrix td code { white-space: nowrap; }
+.c-matrix .fam { font: 11px var(--mono); color: var(--text2); white-space: nowrap; }
+.c-matrix tr[hidden] { display: none; }
+.c-mempty { padding: 14px; color: var(--text2); font-size: 14px; }
+
+/* ── Keyframes ─────────────────────────────────────────────────────── */
+@keyframes c-ping { 0%, 22%, 100% { border-color: var(--border); box-shadow: none; } 8% { border-color: rgba(107,200,240,.55); box-shadow: 0 0 18px -4px rgba(107,200,240,.45); } }
+@keyframes c-press { 0% { transform: translateY(0); } 40% { transform: translateY(2px); border-bottom-width: 1px; } 100% { transform: none; } }
+@keyframes c-flow { from { transform: translateX(-100%); } to { transform: translateX(260%); } }
+@keyframes c-flow-v { from { transform: translateY(-100%); } to { transform: translateY(260%); } }
+@keyframes c-glow { 50% { box-shadow: 0 0 26px rgba(240,114,42,.55); } }
+@keyframes c-tune { 0%, 14% { left: 30%; } 24%, 44% { left: 52%; } 54%, 74% { left: 78%; } 84%, 100% { left: 30%; } }
+@keyframes c-flicker { 50% { opacity: .3; } }
+
+@media (prefers-reduced-motion: reduce) {
+  .c-ladder.in li, .c-kgroup.in .c-k, .c-tiles.in .c-tile, .c-deck.in .p, .c-dial.in .needle { animation: none; }
+  .c-meter i { animation: none !important; }
+  .c-wire::after { animation: none; display: none; }
+  a.c-tile { transition: none; }
+}
+@media print { .c-mtools, .c-fams { display: none; } .c-mwrap { max-height: none; overflow: visible; } }

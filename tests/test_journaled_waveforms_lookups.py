@@ -64,12 +64,12 @@ def test_waveforms_and_lookups_survive_a_lean_restart(tmp_path, monkeypatch):
     h = r.store.store_hash_lookups_batch(["/REOL/Hubbard"])["/REOL/Hubbard"]
     r.store.store_waveform(t["id"], [0.1, 0.5, 0.9])
     r.store.store_waveforms_batch({"x": [0.2], "y": [0.3]})
-    r.store.set_rating(t["id"], 4)
+    r.store.set_rating(t["id"], 4, uid="")
     r.stop()
     r = _Run(tmp_path, monkeypatch)
     assert r.store.resolve_hash(h) == "/REOL/Hubbard"
     assert r.store.get_waveform(t["id"]) == [0.1, 0.5, 0.9]
-    assert r.store.get_waveform("y") == [0.3] and r.store.get_rating(t["id"]) == 4
+    assert r.store.get_waveform("y") == [0.3] and r.store.get_rating(t["id"], uid="") == 4
     _FOLDER_NAMES.pop(h, None)
     assert folder_album_name(r.store, h) == "Hubbard"
 

@@ -578,7 +578,7 @@
       overlay.setAttribute('aria-modal', 'true');
       overlay.setAttribute('aria-labelledby', 'cast-pair-title');
       // NO ``backdrop-filter:blur`` here: this overlay sits over the live
-      // now-playing visualizations (VU circuit / oscilloscope / galaxy), and
+      // now-playing visualizations (VU meter / oscilloscope / galaxy), and
       // re-blurring those animating layers every frame starves the compositor
       // so badly that the PIN <input> only registered ~1 keystroke/second.  A
       // more opaque solid backdrop reads the same without the per-frame cost.
@@ -612,7 +612,7 @@
                    border-radius:8px;outline:none;
                    font-feature-settings:'tnum'">
           <div id="cast-pair-error" style="
-            margin-top:10px;font-size:12.5px;color:#e57373;min-height:18px"></div>
+            margin-top:10px;font-size:var(--fs-12-5, 12.5px);color:#e57373;min-height:18px"></div>
           <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:14px">
             <button type="button" id="cast-pair-cancel" class="btn-secondary"
                     style="padding:8px 14px;border-radius:7px">Cancel</button>

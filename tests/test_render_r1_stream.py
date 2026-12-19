@@ -77,6 +77,10 @@ class FakeStore:
                 setattr(t, k, v)
         return True
 
+    def forget_waveforms(self, ids):
+        self.forgotten = [*getattr(self, "forgotten", []), *ids]
+        return len(list(ids))
+
     def update_track_fields_batch(self, items):
         self.batches.append(list(items))
         for tid, fields in items:
@@ -167,6 +171,7 @@ async def test_backfill_skips_other_subsongs_and_uade_corrects_stale_values(
     assert await stream._backfill_rendered_duration(
         "bf1", t, wav, 0.0, authoritative=True) == 10.0
     assert fs.updates == [("bf1", {"duration": 10.0})]
+    assert fs.forgotten == ["bf1"]                # (a stored waveform was the old length's)
     # sink: collected, not written
     sink: list = []
     t2 = _T("bf2", wav, duration=0)

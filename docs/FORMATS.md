@@ -39,7 +39,7 @@ the filter curve and 8580 digiboost.
 | **ChipTracker** (`.chp`, `.chip`, or `.mod`) and **ProTracker IFF** (`.ptm`) | Amiga | A ProTracker relative with short looped waveforms; ProTracker 3.6's IFF save format | Both play through libopenmpt. A `.ptm` that is a PolyTracker module (PC) plays through libopenmpt too. |
 | **OctaMED / MED** (`.med`, `.oct`, `.md0`–`.md3`, `.mmd3`, `.omed`, `.ocss`) | Amiga, 1989, Teijo Kinnunen | Doubled the Amiga's 4 hardware channels to 8 in software | Big in Finland; used for countless Amiga game soundtracks. OctaMED (MMD0–MMD3) modules play through libopenmpt, the older MED 2–4 format through ZXTune, and Modland-style `.mmd0`–`.mmd2` names through UADE. The song name stored in an OctaMED module becomes the track title. |
 | **Oktalyzer** (`.okt`) | Amiga, 1988 | Early 8-channel pioneer, before OctaMED made it mainstream | |
-| **Face The Music** (`.ftm`; `FTM.title` inside archives) | Amiga | An 8-channel Amiga tracker | Plays through libopenmpt 0.8 or newer, which the Docker image includes; on an install with an older libopenmpt, such files aren't listed. FamiTracker's `.ftm` modules (NES) are told apart by their content — see Console chiptunes. |
+| **Face The Music** (`.ftm`; `FTM.title` inside archives) | Amiga | An 8-channel Amiga tracker | Plays through libopenmpt 0.8 or newer, which the Docker image includes and `install.sh` installs; on an install with an older libopenmpt, such files aren't listed. FamiTracker's `.ftm` modules (NES) are told apart by their content — see Console chiptunes. |
 | **SoundFX** (`.sfx`, `.sfx13`) | Amiga, late 1980s | An early Amiga sample tracker | `.sfx` plays through libopenmpt, `.sfx13` through UADE. |
 | **DigiBooster Pro** (`.dbm`) | Amiga, late 1990s | The Amiga's answer to FastTracker 2 at the platform's twilight | |
 | **AHX** (`.ahx`, `.thx`) | Amiga, 1996 (Abyss' Highest eXperience) | Pure synthesis, no samples: a whole tune in a few kilobytes that *sounds* like a C64 on an Amiga | Beloved for 4k/64k demo intros where every byte counts. Played through UADE; the bundled HivelyTracker replayer measures where the song ends, so a tune stops there instead of looping on. Where that replayer can't be built (see *Engines this install has* below), an AHX tune plays to uade's limit of about 8½ minutes. |
@@ -234,8 +234,8 @@ SoniqBoom reads LHA archives itself: header levels 0–3 and the methods
 `-lh0-`, `-lh1-`, `-lh4-`, `-lh5-`, `-lh6-`, `-lh7-`, `-lz4-`, `-lz5-` and
 `-lzs-`. An archive with a member packed with another method (`-lh2-`,
 `-lh3-`, `-pm0-` … `-pm2-`, `-lk7-`) is read with the `lha` tool from lhasa,
-which the Docker image includes and `install.sh` installs where the system
-has it; without it, such an archive isn't read.
+which the Docker image includes and `install.sh` installs; without it, such
+an archive isn't read.
 
 ## How long a tune plays
 
@@ -250,15 +250,17 @@ library once the tune has been rendered.
 | **Tracker modules** (libopenmpt) | The length libopenmpt reports when the file is scanned, with a 0.1 s fade; each subsong of a module with several is a tune of its own, with its own length. A one-subsong module whose last section repeats unchanged 8 or more times in a row (a loop count of 63 in a Face The Music module) ends where that section first repeats, with a short fade. **Tracker modules: play the song** plays a one-subsong module (or a picked subsong) twice, three, four or eight times — the repeats start where the song jumps back to — and **Tracker modules: fade-out** sets its fade (gear → **Renderers → Amiga, stereo & endings**); the library shows the new length after the next play. |
 | **Amiga player formats** (UADE) | Until the player reports the song end, or uade's limit of about 8½ minutes. An AHX tune stops at the song end the HivelyTracker replayer measures, where that replayer is available; a Delta Music 2 song or a Delta Packer module plays until all four voices have started over; a Musicline tune mlrender plays runs to its end, or until it loops and fades out, or until it falls silent, at most 10 minutes. |
 | **HivelyTracker** | To the song end, at most 10 minutes. |
+| **AdLib / OPL** (AdPlug) | To the song end the player reports, at most 10 minutes, the last 8 s faded out. |
 | **SNDH** | The length the file states (`FRMS` / `TIME`); 3 minutes when it states none. |
 | **YM** | Its frame count — from the header of a YM5 / YM6 file, from the size of a YM2 / YM3 one. MIX and YMT files play without a length shown in lists; YM4 files are marked **corrupt**. |
 | **SC68** | The track lengths stored on the disk; 3 minutes for a track without one. |
 | **Console chiptunes** (libgme) | A length the file states (an SPC's ID666 tag, NSFe and AY track lengths, an Atari SAP file's TIME lines, or a VGM's intro plus its loop played twice), followed by an 8 s fade — or the fade an NSFe's `fade` chunk states for the tune; none after a SAP tune whose TIME isn't marked `LOOP` or a VGM without a loop: it ends where its music ends. A GYM plays to its own end (one that loops fades out within 8 s after it). A tune that states none plays for the **SID duration** setting, fading out over its last 8 s. A KSS rip kssrender plays ends where it loops, stops or falls silent for 3 s, at most the **SID duration**, with an 8 s fade; its tunes' lengths are known once its tune list is (see below). **Console tunes: play the loop** sets how many times a VGM's (or a KSS's) loop plays and **Console tunes: fade-out** the fade (gear → **Renderers → Amiga, stereo & endings**). |
-| **VGM with other chips, MED 2–4** (ZXTune) | Until the tune ends, cut at the **SID duration** setting with an 8 s fade. |
+| **VGM with other chips** (ZXTune) | The length its header states: the whole dump once, without repeating the loop. One that states none is cut at the **SID duration** setting with an 8 s fade. |
+| **MED 2–4** (ZXTune) | Until the tune ends, cut at the **SID duration** setting with an 8 s fade. |
 | **PSF family** | The rip's `length` tag, then its `fade` tag (up to 60 s); an untagged rip plays as long as ZXTune renders it — 3 minutes for a Dreamcast rip through dsfrender, its `fade` tag (if it has one) fading out within them. |
-| **MDX** (mdxrender) | Until the song has looped twice, then MXDRV's own fade-out (a song that doesn't loop plays to its end), plus 2 s for the last notes — measured when the file is scanned; cut at the **SID duration** setting with an 8 s fade. After a change of that setting, the next play renders the song again and the library shows its new length. |
+| **MDX** (mdxrender) | Until the song has looped twice, then MXDRV's own fade-out (a song that doesn't loop plays to its end), plus 2 s for the last notes — measured when the file is scanned, and played whole also when that is longer than the **SID duration** setting. A song that never ends is cut at that setting with an 8 s fade. |
 | **S98, Farbrausch V2** (ZXTune) | The length of the dump or song, read from the file when it is scanned; an S98 dump with a loop point plays through once, without repeating the loop. |
-| **GoatTracker** (gt2reloc + sidplayfp) | The **SID duration** setting, its last 8 s faded out — a GoatTracker song loops. After a change of that setting, the next play renders the song again and the library shows its new length; a change of the **SID fidelity** settings renders it again too. |
+| **GoatTracker** (gt2reloc + sidplayfp) | A GoatTracker song loops: it plays for the **SID duration** setting, or once through plus 8 s when the song is longer than that, its last 8 s faded out. After a change of that setting, the next play renders the song again and the library shows its new length; a change of the **SID fidelity** settings renders it again too. |
 | **FamiTracker** (Furnace) | The first track to its end, its loop played once more; the library shows the length after the first play. |
 | **DefleMask, Furnace** (Furnace) | To its end, its loop played once more; the library shows the length after the first play. |
 | **ZX Spectrum trackers** (ZXTune) | The module to its end, once (its loop isn't repeated) — the length ZXTune reads when the file is scanned. |
@@ -267,7 +269,7 @@ library once the tune has been rendered.
 | **Sawteeth** (sawteethrender) | To the song's end, measured when the file is scanned; a song longer than 30 minutes is cut there with an 8 s fade. |
 | **SoundMon 1.0** (soundmonrender) | To the song's end — the first time it reaches a position it has played before — measured when the file is scanned; a module longer than 30 minutes is cut there with an 8 s fade. Positions the song never reaches are tunes of their own. |
 | **SunVox** (sunvoxrender) | The project's length, measured when the file is scanned; a project longer than 30 minutes is cut there with an 8 s fade. |
-| **MGSDRV** (kssrender) | Until the song has looped twice or stopped (or fallen silent for 3 s), then an 8 s fade — measured when the file is scanned; cut at the **SID duration** setting with an 8 s fade. After a change of that setting, the next play renders the song again and the library shows its new length. |
+| **MGSDRV** (kssrender) | Until the song has looped twice or stopped (or fallen silent for 3 s), then an 8 s fade — measured when the file is scanned, and played whole also when that is longer than the **SID duration** setting. A song still playing after 20 minutes is cut at that setting with an 8 s fade. |
 | **AdLib / OPL** | To the song end; lists show 3:00 until the tune has been rendered. |
 | **MIDI** | To the end of the song, including the instruments' release (on OPL3, OPN2 or the MT-32: until it falls silent, at most 6 s after the end; a song's loop isn't repeated). |
 

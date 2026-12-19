@@ -105,8 +105,11 @@
 .ti-sv-key.blk { bottom: 40%; background: var(--sid-black); box-shadow: none; z-index: 1; border-radius: 0 0 2px 2px; }
 .ti-sv-oct {
   position: absolute; left: 0; right: 0; bottom: 2px; text-align: center;
-  font-size: 8px; line-height: 1; color: var(--sid-oct); font-weight: 700; letter-spacing: -0.02em;
+  font-size: var(--fs-8); line-height: 1; color: var(--sid-oct); font-weight: 700; letter-spacing: -0.02em;
 }
+/* (Modern's 11 px name is wider than its key: one line, over the next key) */
+:root:not([data-ui-style="retro"]) .ti-sv-oct { white-space: nowrap; z-index: 2; left: -6px; right: -6px; }
+:root:not([data-ui-style="retro"]) .ti-sv-keys > .ti-sv-key:first-child .ti-sv-oct { left: 1px; right: auto; }
 .ti-sv-mark {
   position: absolute; left: 0; width: calc(100% / 56);
   height: 17%; top: 4%;
@@ -144,7 +147,7 @@
 .ti-sv-bits { display: inline-flex; flex-wrap: wrap; gap: 3px; }
 .ti-sv-bit {
   display: inline-block; min-width: 24px; padding: 1px 3px; text-align: center;
-  font-size: 9.5px; font-weight: 700; line-height: 1.35; letter-spacing: 0.02em;
+  font-size: var(--fs-9-5); font-weight: 700; line-height: 1.35; letter-spacing: 0.02em;
   border: 1px solid var(--border-bright); border-radius: 3px; color: var(--text2);
 }
 .ti-sv-bit.on { background: var(--accent); border-color: var(--accent); color: #141414; }

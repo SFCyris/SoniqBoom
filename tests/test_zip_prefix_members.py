@@ -312,7 +312,7 @@ async def test_an_automatic_rescan_adds_the_prefix_named_members_and_changes_not
     assert _rel((t["path"] for t in store._tracks.values()), root) == {
         "pack.zip::MOD.cool.It.mod", "pack.zip::song.mod", "outer.zip::inner.zip::deep.mod"}
     rated = _tid(f"{root}/pack.zip::song.mod")
-    store.set_rating(rated, 4)
+    store.set_rating(rated, 4, uid="")
     store.record_play(rated, uid="")
     store.create_playlist("pl1", "Mix", [rated])
     old = copy.deepcopy(store._tracks)
@@ -326,7 +326,7 @@ async def test_an_automatic_rescan_adds_the_prefix_named_members_and_changes_not
     assert all(added[t]["id"] == t == _tid(r["path"]) for t, r in added.items())
     # … and every track the library had is the same row under the same id.
     assert {t: store._tracks.get(t) for t in old} == old
-    assert store.get_rating(rated) == 4 and store.get_play_stats(rated, uid="")["count"] == 1
+    assert store.get_rating(rated, uid="") == 4 and store.get_play_stats(rated, uid="")["count"] == 1
     assert store._playlists["pl1"]["track_ids"] == [rated]
     # The next one lists the archives from the library: nothing changes.
     now = copy.deepcopy(store._tracks)
@@ -348,7 +348,7 @@ async def test_a_member_whose_bytes_went_corrupt_keeps_its_track(prefix_scan_lib
     assert await scanner._run_scan([str(root)]) is True
     astra, song = _tid(f"{z}::mod.Astra_1.mod"), _tid(f"{z}::song.mod")
     assert astra in store._tracks and song in store._tracks
-    store.set_rating(astra, 5)
+    store.set_rating(astra, 5, uid="")
     raw = bytearray(z.read_bytes())
     with zipfile.ZipFile(z) as zf:
         for zi in zf.infolist():                      # damage each member's deflate stream
@@ -360,7 +360,7 @@ async def test_a_member_whose_bytes_went_corrupt_keeps_its_track(prefix_scan_lib
         zf.open("mod.Astra_1").read(archive.HEAD_BYTES)
     await scanner._run_scan([str(root)])
     assert astra in store._tracks and song in store._tracks
-    assert store.get_rating(astra) == 5
+    assert store.get_rating(astra, uid="") == 5
 
 
 @pytest.mark.asyncio

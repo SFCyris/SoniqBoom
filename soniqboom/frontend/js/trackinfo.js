@@ -287,6 +287,44 @@ function _show(id, val, formatter) {
   if (field) field.style.display = text ? '' : 'none';
 }
 
+// ── Rating: the account's own and the average of every account's ─────────
+// (read-only here; the stars of the list / right-click menu set one's own)
+// [ti-rating:begin]
+function _ratingText(d) {
+  if (!d) return null;
+  // (the server sends the average only once enough accounts rated the track)
+  if (!(d.ratings > 0)) return d.rating > 0 ? `${d.rating}★ yours` : null;
+  const avg = Number(d.average).toFixed(1).replace(/\.0$/, '');
+  const others = `average ${avg}★ from ${d.ratings} ${d.ratings === 1 ? 'account' : 'accounts'}`;
+  return d.rating > 0 ? `${d.rating}★ yours · ${others}` : `Not rated by you · ${others}`;
+}
+// [ti-rating:end]
+let _ratingGenTi = 0;   // only the newest request paints (replies can cross)
+async function _loadRating(track, { repaint = false } = {}) {
+  const id = track?.id;
+  const gen = ++_ratingGenTi;
+  if (!repaint) _show('ti-rating', null);       // (a repaint keeps the row meanwhile)
+  if (!id) return;
+  try {
+    const r = await fetch(`/api/tracks/${encodeURIComponent(id)}/rating`, { credentials: 'same-origin' });
+    if (!r.ok) return;
+    const d = await r.json();
+    if (gen !== _ratingGenTi || _shown?.id !== id) return;   // (superseded / another track)
+    _show('ti-rating', _ratingText(d));
+    _updateSectionVisibility();
+  } catch (_) { /* the row stays as it is */ }
+}
+// A rating changed in the list or its menu (library.js): repaint when it is
+// the track shown.
+window.addEventListener('sb:rating-changed', (e) => {
+  if (_shown && e.detail?.id === _shown.id) _loadRating(_shown, { repaint: true });
+});
+// Another account signed in (auth.js): the row showed the previous one's
+// rating — hide it at once and load the new account's.
+document.addEventListener('sb:user-changed', () => {
+  if (_shown) _loadRating(_shown);
+});
+
 /** Hide any .ti-autohide section whose field rows are all hidden. */
 function _updateSectionVisibility() {
   if (!metaPane) return;
@@ -400,7 +438,7 @@ async function _loadArtistAbout(track, { wikiOnly = false } = {}) {
     host.innerHTML =
       `<h4 class="ti-section-hdr ti-about-hdr">About ${esc(info.title || artist)}</h4>` +
       // (pre-line: the paragraphs of a profile's notes stay apart)
-      `<div style="overflow:hidden;font-size:12.5px;line-height:1.55">${img}<span class="ti-about-bio">${esc(bio)}</span>${link}</div>` +
+      `<div style="overflow:hidden;font-size:var(--fs-12-5, 12.5px);line-height:1.55">${img}<span class="ti-about-bio">${esc(bio)}</span>${link}</div>` +
       (info.local_bio && info.location ? `<div class="ti-about-loc">Location: ${esc(info.location)}</div>` : '') +
       // (a Demozoo bio with a Wikipedia article's photo: the photo's credit)
       (_imgUrl && safeUrl(info.image_page)
@@ -790,7 +828,7 @@ function _showInfoForm(track, wrap) {
   wrap.innerHTML = '';
   const form = document.createElement('div');
   form.className = 'ti-tagedit-form';
-  form.style.cssText = 'display:grid;grid-template-columns:92px 1fr;gap:6px 10px;align-items:center;font-size:12.5px';
+  form.style.cssText = 'display:grid;grid-template-columns:92px 1fr;gap:6px 10px;align-items:center;font-size:var(--fs-12-5, 12.5px)';
   const inputs = {};
   for (const [key, label] of _META_FIELDS) {
     const lab = document.createElement('label');
@@ -802,7 +840,7 @@ function _showInfoForm(track, wrap) {
       ? (Array.isArray(track.genre) ? track.genre.join(', ') : (track.genre || ''))
       : (track[key] ?? '');
     inp.className = 'ti-tagedit-input';
-    inp.style.cssText = 'font-size:12.5px;padding:4px 8px;min-width:0';
+    inp.style.cssText = 'font-size:var(--fs-12-5, 12.5px);padding:4px 8px;min-width:0';
     inputs[key] = inp;
     form.append(lab, inp);
   }
@@ -918,7 +956,7 @@ function _showTagForm(track, wrap) {
   wrap.innerHTML = '';
   const form = document.createElement('div');
   form.className = 'ti-tagedit-form';
-  form.style.cssText = 'display:grid;grid-template-columns:90px 1fr;gap:6px 10px;align-items:center;font-size:12.5px';
+  form.style.cssText = 'display:grid;grid-template-columns:90px 1fr;gap:6px 10px;align-items:center;font-size:var(--fs-12-5, 12.5px)';
   const inputs = {};
   for (const [key, label] of _TAG_FIELDS) {
     const lab = document.createElement('label');
@@ -930,7 +968,7 @@ function _showTagForm(track, wrap) {
       ? (Array.isArray(track.genre) ? track.genre.join(', ') : (track.genre || ''))
       : (track[key] ?? '');
     inp.className = 'ti-tagedit-input';
-    inp.style.cssText = 'font-size:12.5px;padding:4px 8px;min-width:0';
+    inp.style.cssText = 'font-size:var(--fs-12-5, 12.5px);padding:4px 8px;min-width:0';
     inputs[key] = inp;
     form.appendChild(lab); form.appendChild(inp);
   }
@@ -1087,7 +1125,7 @@ function _render(track) {
       _albEl.appendChild(document.createTextNode(' '));
       const note = document.createElement('span');
       note.className = 'ti-album-source';
-      note.style.cssText = 'color:var(--text2);font-size:0.85em;margin-left:2px';
+      note.style.cssText = 'color:var(--text2);font-size:max(var(--fs-floor, 0px), 0.85em);margin-left:2px';
       note.title = 'Not from the file’s own tags';
       note.textContent = `(${_albNote})`;
       _albEl.appendChild(note);
@@ -1114,7 +1152,7 @@ function _render(track) {
       _gameEl.appendChild(document.createTextNode(' '));
       const note = document.createElement('span');
       note.className = 'ti-album-source';
-      note.style.cssText = 'color:var(--text2);font-size:0.85em;margin-left:2px';
+      note.style.cssText = 'color:var(--text2);font-size:max(var(--fs-floor, 0px), 0.85em);margin-left:2px';
       note.textContent = `(${_gNote})`;
       _gameEl.appendChild(note);
     }
@@ -1132,7 +1170,7 @@ function _render(track) {
     const _key = (v) => String(v || '').split(/\s+/).join(' ').trim().toLowerCase();
     const also = document.createElement('span');
     also.className = 'ti-game-aliases';
-    also.style.cssText = 'display:block;color:var(--text2);font-size:0.85em;margin-top:2px';
+    also.style.cssText = 'display:block;color:var(--text2);font-size:max(var(--fs-floor, 0px), 0.85em);margin-top:2px';
     also.textContent = 'also ' + _aliases.map((a) => {
       const hit = _by.find(([f]) => _key(track[f]) === _key(a));
       return hit ? `${a} (${hit[1]})` : a;
@@ -1194,6 +1232,7 @@ function _render(track) {
       : '';
   }
   _show('ti-duration', track.duration, _fmt);
+  _loadRating(track);
   // (Retro's VFD strip: the length by the format name — css/trackinfo-styles.css)
   const _vfdLen = document.getElementById('ti-vfd-len');
   if (_vfdLen) _vfdLen.textContent = track.duration > 0 ? _fmt(track.duration) : '';

@@ -179,9 +179,14 @@ uname -m
 (`uname` is a Mac/Linux command. On **Windows**, run `docker version` and read the
 **OS/Arch** line, or check Docker Desktop → Settings.)
 
-The image is for **64-bit** systems. On a Raspberry Pi, check the operating system as
-well: `dpkg --print-architecture` must print `arm64`. If it prints `armhf`, the Pi runs a
-32-bit OS (even when `uname -m` prints `aarch64`): install the 64-bit Raspberry Pi OS.
+The image is for **64-bit** Intel/AMD (`x86_64`) and ARM (`arm64`) systems. On a Raspberry
+Pi, check the operating system as well: `dpkg --print-architecture` must print `arm64`. If
+it prints `armhf`, the Pi runs a 32-bit OS (even when `uname -m` prints `aarch64`): install
+the 64-bit Raspberry Pi OS. On any other CPU the build stops: `sunvoxrender` (the SunVox
+Library) and `zxtune123` exist for these two only. `--build-arg ALLOW_MISSING_RENDERERS=1`
+(below) builds without them; SunVox projects, the PSF family, S98, V2M, the ZX Spectrum
+tracker modules, MED 2-4 modules and VGM files using chips other than the Sega PSG /
+YM2612 then don't play.
 
 **Build on the machine you'll run it on** and you never have to think about architecture.
 Several players are compiled from source during the build — libopenmpt
@@ -960,9 +965,9 @@ in for 15 minutes, even with the right password; `docker compose restart` ends t
 - **Base image.** Debian 13 ("trixie") with Python 3.12; the container runs `soniqboom`
   under `tini`, and Docker's health check asks `/api/health` every 30 seconds.
 - **Renderers degrade gracefully.** If a format won't play, the player names the package
-  it needs; everything else keeps working. The image includes every player: ffmpeg,
-  FluidSynth and adplay from Debian; libopenmpt / openmpt123 0.8.10, sidplayfp 3.2.3
-  (with the reSIDfp engine), libgme 0.6.5, psgplay, sc68, `kssrender` (MSX KSS and MGSDRV
+  it needs; everything else keeps working. The image includes every player: ffmpeg from
+  Debian; FluidSynth 2.6.4 (with Debian's General-MIDI SoundFont), AdPlug 2.4 with adplay 1.9,
+  libopenmpt / openmpt123 0.8.10, sidplayfp 3.2.3 (with the reSIDfp engine), libgme 0.6.6, psgplay, sc68, `kssrender` (MSX KSS and MGSDRV
   songs, built from libkss with the MGSDRV driver), `dsfrender` (Dreamcast and Naomi DSF, built from Highly Theoretical and
   psflib), `milkyrender` (early DSIK `.dsm` modules, built from MilkyPlay), `mlrender`
   (Musicline Editor tunes uade renders as silence, built from musicline_playback),
@@ -988,7 +993,7 @@ in for 15 minutes, even with the right password; `docker compose restart` ends t
 - **LHA archives.** The image reads `.lha` / `.lzh` archives with its built-in readers —
   header levels 0–3 and the methods `-lh0-`, `-lh1-`, `-lh4-` … `-lh7-`, `-lz4-`, `-lz5-`
   and `-lzs-` — and an archive packed with another method (`-lh2-`, `-lh3-`, `-pm0-` …
-  `-pm2-`, `-lk7-`) with the `lha` program from Debian's lhasa package.
+  `-pm2-`, `-lk7-`) with the `lha` program of lhasa 0.6.0, built from source.
 - **Face The Music.** `.ftm` modules (and `FTM.title` names in archives) play through the
   image's libopenmpt 0.8.10; a module saved without its samples doesn't play. A FamiTracker
   `.ftm` module is told apart by its content and plays through `furnace-headless`, as

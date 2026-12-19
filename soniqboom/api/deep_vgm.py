@@ -91,10 +91,11 @@ class _Vgm(deep_s98._S98):
         """Voice ``v`` alone into ``out``, as the play renders the file —
         its cap and fade (``stream._render_zxtune_capped``)."""
         from soniqboom.api import stream as _s
+        from soniqboom.core import gme_render
         src = self.work / f"v{v:02d}.vgm"
-        await asyncio.to_thread(lambda: src.write_bytes(self._blob(v)))
-        cap_s = max(5, min(int(_s.settings.sid_default_duration), 3600))
-        cap = cap_s * 44100 * 4
+        blob = await asyncio.to_thread(self._blob, v)
+        await asyncio.to_thread(src.write_bytes, blob)
+        cap = _s._zxtune_cap_s(gme_render.vgm_seconds(blob)) * 44100 * 4
         cmd = [self.binary, "--silent", "--wav", f"filename={out}", str(src)]
         try:
             for _ in range(_TRIES):

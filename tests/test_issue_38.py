@@ -170,7 +170,7 @@ async def test_libgme_scan_and_render_agree():
 def test_old_sndh_and_libgme_renders_are_not_reused():
     from soniqboom.core.conversion_cache import _cache_key
     assert _cache_key("t", "sndh", subsong=1) == "t__sub1__r2"
-    assert _cache_key("t", "gme", subsong=0) == "t__sub0__r3"     # (3: SAP TIMEs)
+    assert _cache_key("t", "gme", subsong=0) == "t__sub0__r4"     # (3: SAP TIMEs; 4: libgme 0.6.6)
     assert _cache_key("t", "psf", subsong=0) == "t__r1"      # PSF: the fade (no subsongs)
     # uade's revision: modules played staged (``xpk.stage_for_uade``)
     # (+ ``pan0``: Paula's stereo; ``amauto``: the Amiga resampler at its
@@ -281,6 +281,49 @@ async def test_stored_defaults_are_corrected_once(monkeypatch, tmp_path):
     assert (await repair.fix_render_lengths_once(s)) == {"skipped": True}
 
 
+@pytest.mark.asyncio
+async def test_version_2_reads_the_songs_longer_than_the_default_once_more(monkeypatch, tmp_path):
+    """A library version 1 is done with: MDX / MGSDRV / GoatTracker / VGM songs
+    listed at the SID duration get their own length (and lose the waveform of
+    the cut render); AHX and SNDH aren't done again."""
+    from soniqboom.config import settings
+    from soniqboom.core import conversion_cache, repair
+    data = Path(__file__).resolve().parent.parent / "internal" / "testdata"
+    files = {"md": (data / "mdx" / "mirai.mdx", "MDX", "mdxrender", 433.96),
+             "mg": (data / "mgsdrv" / "Star.MGS", "MGSDRV", "kssrender", 195.7),
+             "go": (data / "goattracker" / "unleash.sng", "GoatTracker", None, 277.0),
+             "sa": (data / "goattracker" / "sanction.sng", "GoatTracker", None, 180.0)}
+    for f, _fmt, tool, _secs in files.values():
+        if not f.is_file() or (tool and not shutil.which(tool)):
+            pytest.skip(f"{f.name} or {tool} missing")
+    vgm = bytearray(b"Vgm " + b"\0" * 252 + b"\x66")
+    vgm[0x08:0x0C] = (0x150).to_bytes(4, "little")
+    vgm[0x10:0x14] = (3579545).to_bytes(4, "little")             # (a YM2413: ZXTune's)
+    vgm[0x18:0x1C] = (44100 * 240).to_bytes(4, "little")
+    (tmp_path / "x.vgm").write_bytes(vgm)
+    monkeypatch.setattr(settings, "sid_default_duration", 180)
+
+    async def purge(ids, fmt):
+        raise AssertionError("no render is dropped")
+    monkeypatch.setattr(conversion_cache, "purge_entries_for", purge)
+    s = _store_with([{"id": k, "path": str(f), "format": fmt, "title": k, "duration": 180.0}
+                     for k, (f, fmt, _t, _s) in files.items()]
+                    + [{"id": "vg", "path": str(tmp_path / "x.vgm"), "format": "VGM", "title": "v",
+                        "duration": 180.0},
+                       {"id": "ax", "path": str(tmp_path / "x.ahx"), "format": "AHX", "title": "a",
+                        "duration": 511.98}])
+    for k in ("md", "sa"):
+        s.store_waveform(k, [0.5] * 8)
+    s.set_config(repair.RENDER_LENGTHS_KEY, 1)
+    r = await repair.fix_render_lengths_once(s)
+    assert {k: s.get_track(k)["duration"] for k in files} == {
+        k: pytest.approx(v[3], abs=0.01) for k, v in files.items()}
+    assert s.get_track("vg")["duration"] == 240.0 and s.get_track("ax")["duration"] == 511.98
+    assert r["checked"] == 5 and r["updated"] == 4
+    assert s.get_waveform("md") is None and s.get_waveform("sa") is not None
+    assert (await repair.fix_render_lengths_once(s)) == {"skipped": True}
+
+
 def test_hvl_length_follows_the_subsong(tmp_path):
     _hvl_ready()
     from soniqboom.api import stream
@@ -329,7 +372,7 @@ def test_renders_before_the_revision_are_swept_once(tmp_path, monkeypatch):
     from soniqboom.core import conversion_cache as cc
     base = tmp_path
     files = {"sndh": ["t__sub0.wav", "t__sub0__r2.wav"],
-             "gme": ["g__sub1.wav", "g__sub1__r2.wav", "g__sub1__r3.wav"],
+             "gme": ["g__sub1.wav", "g__sub1__r3.wav", "g__sub1__r4.wav"],
              "uade": ["u__sub0.wav", "u__sub0__r1.wav", "u__sub0__r2.wav"], "psf": ["p.wav", "p__r1.wav"]}
     for fmt, names in files.items():
         d = base / fmt / "xx"
@@ -342,14 +385,14 @@ def test_renders_before_the_revision_are_swept_once(tmp_path, monkeypatch):
     keep_t = td / f"t__cmp3__ar0__v{cc.rendered_transcode_variant('t__sub0__r2')}.wav"
     stale_t.write_bytes(b"RIFF")
     keep_t.write_bytes(b"RIFF")
-    assert cc._sweep_unrevised_renders(base) == 7       # (uade: r1 is older than r2; gme r2 than r3)
+    assert cc._sweep_unrevised_renders(base) == 7       # (uade: r1 is older than r2; gme r3 than r4)
     left = sorted(str(p.relative_to(base)) for p in base.rglob("*.wav"))
-    assert left == sorted(["sndh/xx/t__sub0__r2.wav", "gme/xx/g__sub1__r3.wav",
+    assert left == sorted(["sndh/xx/t__sub0__r2.wav", "gme/xx/g__sub1__r4.wav",
                            "uade/xx/u__sub0__r2.wav", "psf/xx/p__r1.wav",
                            str(keep_t.relative_to(base))])
     assert cc._sweep_unrevised_renders(base) == 0          # once
     # Another renderer's later revision sweeps only its own older renders.
-    monkeypatch.setattr(cc, "_RENDER_REVS", {**cc._RENDER_REVS, "gme": 4})
+    monkeypatch.setattr(cc, "_RENDER_REVS", {**cc._RENDER_REVS, "gme": 5})
     assert cc._sweep_unrevised_renders(base) == 1
     assert (base / "psf/xx/p__r1.wav").exists() and (base / "sndh/xx/t__sub0__r2.wav").exists()
 
@@ -361,16 +404,19 @@ def test_vu_pass_ends_just_after_the_render():
     assert "-w" not in stream._uade_vu_cmd("uade123", Path("/m/x.ahx"), 0, 0, "/tmp/d")
 
 
-def test_a_vgm_for_zxtune_keeps_the_default(tmp_path, monkeypatch):
+def test_a_vgm_for_zxtune_has_the_length_its_header_states(tmp_path):
+    """Also past the default length; the default when it states none."""
     _gme()
-    from soniqboom.core import gme_render
+    raw = bytearray(b"Vgm " + b"\0" * 252 + b"\x66")
+    struct.pack_into("<I", raw, 0x08, 0x161)
+    struct.pack_into("<I", raw, 0x34, 0xCC)
+    struct.pack_into("<I", raw, 0x84, 1789773)              # (a NES APU: not libgme's)
     p = tmp_path / "x.vgm"
-    p.write_bytes(b"Vgm " + b"\0" * 252)
-    monkeypatch.setattr(gme_render, "vgm_needs_other_engine", lambda path: True)
-    monkeypatch.setattr(gme_render, "render_plan", lambda *a: (99.0, 91.0))
+    p.write_bytes(raw)
     assert metadata._gme_stated_duration(p, 180.0) == 180.0
-    monkeypatch.setattr(gme_render, "vgm_needs_other_engine", lambda path: False)
-    assert metadata._gme_stated_duration(p, 180.0) == 99.0
+    struct.pack_into("<I", raw, 0x18, 323 * 44100)
+    p.write_bytes(raw)
+    assert metadata._gme_stated_duration(p, 180.0) == 323.0
 
 
 def _store_with(tracks):

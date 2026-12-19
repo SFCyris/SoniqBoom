@@ -33,6 +33,9 @@ _CAP = 20                       # (the SID length setting: what a GoatTracker so
 def goat(monkeypatch):
     monkeypatch.setattr(export_deep, "_FAMILIES", ("deep_goat",))
     monkeypatch.setattr(settings, "sid_default_duration", _CAP)
+    # (a longer song plays whole — here: cut at _CAP, for short renders)
+    from soniqboom.core import metadata
+    monkeypatch.setattr(metadata, "goattracker_seconds", lambda raw, tune=0: None)
     # (the server probes sidplayfp's --delay=0 at its start: every render of
     # the play then starts at the same cycle — the voices' and notes' too)
     from soniqboom.api import stream

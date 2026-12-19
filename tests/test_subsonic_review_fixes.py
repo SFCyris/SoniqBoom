@@ -543,7 +543,7 @@ def test_similar_songs_accepts_album_and_artist_ids(env, monkeypatch):
     from soniqboom.core import similar as similar_mod
     seeds_seen = []
 
-    async def _no_ratings():
+    async def _no_ratings(*, uid):
         return {}
 
     def _fake(seed, cands, waves, *, ratings, k, sample_jaccard):

@@ -103,7 +103,7 @@
 }
 .plx-name {
   margin: 2px 0 6px;
-  font-size: 22px; line-height: 1.15; font-weight: 700;
+  font-size: var(--fs-22); line-height: 1.15; font-weight: 700;
   color: var(--text0);
   display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical;
   overflow: hidden; overflow-wrap: anywhere;
@@ -209,7 +209,7 @@
 .plx-fmt {
   flex: none;
   max-width: 46px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-  font-size: 10px; font-weight: 700; letter-spacing: 0.04em; line-height: 14px;
+  font-size: var(--fs-10); font-weight: 700; letter-spacing: 0.04em; line-height: 14px;
   padding: 1px 5px; border-radius: 4px;
   color: var(--plx-f, var(--plx-f-other));
   background: color-mix(in srgb, var(--plx-f, var(--plx-f-other)) 13%, transparent);
@@ -248,14 +248,14 @@
   .plx-fmt { display: none; }
   .plx-wave-wrap { width: 52px; }
   .plx-hero { --plx-mosaic: 92px; }
-  .plx-name { font-size: 19px; }
+  .plx-name { font-size: var(--fs-19); }
   .plx-btn-lbl { display: none; }
   .plx-shuffle { width: 32px; padding: 0; justify-content: center; }
 }
 /* A short window keeps room for the rows */
 @media (max-height: 640px) {
   .plx-hero { --plx-mosaic: 72px; }
-  .plx-name { font-size: 18px; -webkit-line-clamp: 1; }
+  .plx-name { font-size: var(--fs-18); -webkit-line-clamp: 1; }
   .plx-actions { margin-top: 8px; }
 }
 

@@ -63,12 +63,10 @@ function _initVizSettingsUI() {
   const en   = document.getElementById('setting-viz-enabled');
   const np   = document.getElementById('setting-viz-nowplaying');
   const adm  = document.getElementById('setting-viz-admin');
-  const vu   = document.getElementById('setting-viz-vustyle');
   const sidw = document.getElementById('setting-sid-wasm-playback');   // experimental: in-browser SID
   if (en)  en.checked  = s.enabled    !== false;
   if (np)  np.checked  = s.nowPlaying !== false;
   if (adm) adm.checked = s.admin      !== false;
-  if (vu)  vu.value    = s.vuStyle === 'circuit' ? 'circuit' : 'bars';
   if (sidw) sidw.checked = sidWasmPlaybackEnabled();
   if (_vizSettingsWired) return;     // bind change handlers exactly once
   _vizSettingsWired = true;
@@ -76,19 +74,6 @@ function _initVizSettingsUI() {
   if (en)  en.addEventListener('change',  () => setVizSettings({ enabled:    en.checked }));
   if (np)  np.addEventListener('change',  () => setVizSettings({ nowPlaying: np.checked }));
   if (adm) adm.addEventListener('change', () => { setVizSettings({ admin: adm.checked }); if (adm.checked) _ensureAdminViz(); });
-  if (vu)  vu.addEventListener('change',  () => {
-    setVizSettings({ vuStyle: vu.value });
-    _applyVuStyleLive(vu.value);
-  });
-}
-// Live-apply a VU style to a currently-playing VUMR meter so the change is
-// visible immediately rather than only on the next track.  The circuit skin is
-// VUMR-only and gated on the now-playing group, mirroring app.js.
-function _applyVuStyleLive(style) {
-  const vc = document.getElementById('vu-meters');
-  if (vc && vc.dataset.source === 'vumr') {
-    vc.dataset.style = (style === 'circuit' && vizGroupEnabled('nowPlaying')) ? 'circuit' : 'bars';
-  }
 }
 
 const overlay        = document.getElementById('admin-overlay');
@@ -5355,7 +5340,6 @@ const _SYSTEM_ROWS = {
   'setting-viz-enabled':     { local: () => {} },
   'setting-viz-nowplaying':  { local: () => {} },
   'setting-viz-admin':       { local: () => {} },
-  'setting-viz-vustyle':     { local: () => {} },
   'setting-sid-wasm-playback': { local: () => {} },
   'setting-scan-zips':       { body: (el) => {
     const addZipEl = document.getElementById('admin-scan-zips');   // the add-folder form follows

@@ -285,14 +285,14 @@ async def delete_playlist(playlist_id: str) -> bool:
     return get_store().delete_playlist(playlist_id)
 
 
-# ── Ratings ──────────────────────────────────────────────────────────────────
+# ── Ratings (each user's own — core/user_data) ───────────────────────────────
 
-async def set_rating(track_id: str, rating: int) -> None:
-    get_store().set_rating(track_id, rating)
+async def set_rating(track_id: str, rating: int, *, uid: str) -> None:
+    get_store().set_rating(track_id, rating, uid=uid)
 
 
-async def get_rating(track_id: str) -> int:
-    return get_store().get_rating(track_id)
+async def get_rating(track_id: str, *, uid: str) -> int:
+    return get_store().get_rating(track_id, uid=uid)
 
 
 def _visible_keys(d: dict) -> dict:
@@ -305,14 +305,18 @@ def _visible_keys(d: dict) -> dict:
     return {k: v for k, v in d.items() if acc.allows_id(k, store)}
 
 
-async def get_ratings_batch(track_ids: list[str]) -> dict[str, int]:
-    if not track_ids:
+async def get_ratings_batch(track_ids: list[str], *, uid: str | None) -> dict[str, int]:
+    """User ``uid``'s ratings of ``track_ids`` (None: nobody signed in — none)."""
+    if not track_ids or uid is None:
         return {}
-    return _visible_keys(get_store().get_ratings_batch(track_ids))
+    return _visible_keys(get_store().get_ratings_batch(track_ids, uid=uid))
 
 
-async def get_all_ratings() -> dict[str, int]:
-    return _visible_keys(get_store().get_all_ratings())
+async def get_all_ratings(*, uid: str | None) -> dict[str, int]:
+    """All of user ``uid``'s ratings (None: nobody signed in — none)."""
+    if uid is None:
+        return {}
+    return _visible_keys(get_store().get_all_ratings(uid=uid))
 
 
 # ── Play stats ───────────────────────────────────────────────────────────────
@@ -600,9 +604,9 @@ _FIELD_MAP = {
     "compo": "compo_match",                  # search box compo: → a word start
 }
 
-# Predicates that read one user's plays: the query needs that user's id
-# (``with_uid``).
-_UID_PREDICATES = ("plays_min", "plays_max", "played")
+# Predicates that read one user's ratings or plays: the query needs that
+# user's id (``with_uid``).
+_UID_PREDICATES = ("plays_min", "plays_max", "played", "rating_min", "rating_max")
 
 
 def _range_bounds(field: str, inner: str) -> dict:
@@ -638,9 +642,9 @@ def _range_bounds(field: str, inner: str) -> dict:
 
 
 def needs_uid(preds: dict) -> bool:
-    """Do the ``filter_tracks`` predicates ``preds`` read a user's plays
-    (``plays_*`` / ``played``, an exclusion's or a several-values group's
-    too)?"""
+    """Do the ``filter_tracks`` predicates ``preds`` read a user's ratings or
+    plays (``rating_*``, ``plays_*`` / ``played``, an exclusion's or a
+    several-values group's too)?"""
     if any(preds.get(k) is not None for k in _UID_PREDICATES):
         return True
     if any(k in _UID_PREDICATES for item in preds.get("negate") or () for k, _v in item):
@@ -676,7 +680,7 @@ def and_predicates(preds: dict, more: dict) -> dict:
 
 
 def with_uid(preds: dict, uid: str | None) -> dict:
-    """``preds`` with ``uid`` — whose plays they read — added (key ``uid``)
+    """``preds`` with ``uid`` — whose ratings and plays they read — added (key ``uid``)
     when they read any (``needs_uid``) and ``uid`` is not None; so every
     cache key built from the predicates (result sets, shuffle orders, walks)
     holds the user only where the results depend on the user."""

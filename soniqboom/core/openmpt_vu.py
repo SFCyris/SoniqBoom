@@ -46,6 +46,17 @@ log = logging.getLogger(__name__)
 
 _LIB: ctypes.CDLL | None = None
 
+# The libopenmpt install.sh builds on Linux (the Docker image's version), in
+# its own prefix: loaded before a distribution copy that other programs use.
+PINNED_LINUX_LIB = "/usr/local/lib/soniqboom/libopenmpt/lib/libopenmpt.so.0"
+
+
+def _pinned_paths() -> list[str]:
+    """install.sh's own libopenmpt, where it is installed."""
+    if sys.platform.startswith("linux") and os.path.exists(PINNED_LINUX_LIB):
+        return [PINNED_LINUX_LIB]
+    return []
+
 
 def _candidate_paths() -> list[str]:
     """Platform-aware list of likely libopenmpt locations."""
@@ -85,9 +96,13 @@ def _load() -> ctypes.CDLL | None:
         return _LIB
     if _LOAD_FAILED:
         return None
-    # ctypes.util.find_library first — honours LD_LIBRARY_PATH, etc.
-    found = ctypes.util.find_library("openmpt")
-    candidates = ([found] if found else []) + _candidate_paths()
+    # install.sh's own build, else ctypes.util.find_library — honours
+    # LD_LIBRARY_PATH, etc.  (The SONAME in _candidate_paths follows either.)
+    candidates = _pinned_paths()
+    if not candidates:
+        found = ctypes.util.find_library("openmpt")
+        candidates = [found] if found else []
+    candidates += _candidate_paths()
     for cand in candidates:
         if not cand:
             continue

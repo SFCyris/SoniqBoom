@@ -1820,9 +1820,12 @@ async def drop_soundmon1_renders_once(store=None) -> dict:
 # Libraries scanned before SNDH (FRMS), libgme (stated lengths) and AHX (song
 # end) lengths were honoured hold the defaults those tunes were played at: a
 # 180 s SNDH / chiptune and a ~512 s AHX.  An unchanged file is never
-# re-read by a rescan, so this pass corrects them once.
+# re-read by a rescan, so this pass corrects them once.  Version 2 (2.5.1):
+# songs longer than the SID duration — VGMs ZXTune plays, MDX, MGSDRV,
+# GoatTracker — were listed (and cut) at it.
 RENDER_LENGTHS_KEY = "render_lengths_version"
-RENDER_LENGTHS_VERSION = 1
+RENDER_LENGTHS_VERSION = 2
+_OWN_LENGTH_EXTS = {".mdx": "mdx", ".mgs": "mgs", ".sng": "goat"}
 # Progress of a pass under way ({"version", "next"}): a pass interrupted —
 # a server stopped, or one that crashed in a native library — resumes after
 # the chunk it was on instead of repeating it.
@@ -1832,7 +1835,8 @@ from soniqboom.core.metadata import _GME_STATED_EXTS   # (GYM has its own scan l
 
 
 def _length_kind(t: dict, gme_default: float) -> "str | None":
-    """Which stale default track ``t`` may hold: "sndh", "gme", "ahx" or None.
+    """Which stale default track ``t`` may hold: "sndh", "gme",
+    "ahx", "mdx", "mgs", "goat" or None.
     Every AHX track counts (its tunes' cached renders ran to ~512 s); only one
     stored at that length gets a new length."""
     path = str(t.get("path") or "")
@@ -1845,24 +1849,26 @@ def _length_kind(t: dict, gme_default: float) -> "str | None":
         return "gme"
     if ext == ".ahx" or name.startswith("ahx.") or t.get("format") == "AHX":
         return "ahx"
+    if t.get("format") in ("MDX", "MGSDRV", "GoatTracker") and abs(dur - gme_default) < 0.01:
+        return _OWN_LENGTH_EXTS.get(ext)
     return None
 
 
 def _stated_length(kind: str, data: bytes, tune: int, gme_default: float,
-                   hvl_bin: "str | None", path_ext: str = "") -> "float | None":
+                   hvl_bin: "str | None") -> "float | None":
     """The length the corrected renderer plays ``data`` for (``kind`` as
     ``_length_kind``, ``tune`` the 0-based tune the stored length describes),
     or None when the file states none.  Blocking."""
     if kind == "gme":
         from soniqboom.core import gme_render
-        if path_ext in (".vgm", ".vgz") and gme_render.vgm_bytes_need_other_engine(data):
-            return None                   # ZXTune plays it, at the default length
         total, fade = gme_render.render_plan(data, tune, gme_default)
         return total if fade is not None else None
+    if kind == "goat":
+        from soniqboom.core.metadata import goattracker_play_s
+        return float(goattracker_play_s(data, tune))
     if kind == "ahx" and (not hvl_bin or data[:3] != b"THX"):
         return None
-    fd, tmp = tempfile.mkstemp(suffix=".sndh" if kind == "sndh" else ".ahx",
-                               prefix="sq_len_")
+    fd, tmp = tempfile.mkstemp(suffix="." + kind, prefix="sq_len_")
     try:
         with os.fdopen(fd, "wb") as fh:
             fh.write(data)
@@ -1872,8 +1878,11 @@ def _stated_length(kind: str, data: bytes, tune: int, gme_default: float,
             if not info:
                 return None
             return info["lengths"].get(info["default_track"]) or None
-        if kind == "gme":
-            return None
+        if kind in ("mdx", "mgs"):
+            from soniqboom.core import metadata as _md
+            if kind == "mdx":
+                return _md.mdx_seconds(_md.mdx_info(Path(tmp))) or None
+            return _md._info_seconds(_md.mgs_info(Path(tmp))) or None
         from soniqboom.api.stream import _hvl_length
         return _hvl_length(hvl_bin, Path(tmp), tune)
     finally:
@@ -1885,7 +1894,7 @@ def _stated_length(kind: str, data: bytes, tune: int, gme_default: float,
 
 async def fix_render_lengths_once(store=None, *, force: bool = False) -> dict:
     """Correct, once per ``RENDER_LENGTHS_VERSION``, the stored length of every
-    SNDH / libgme / AHX track still holding the default its old render
+    SNDH / libgme / AHX / MDX / MGSDRV / GoatTracker track still holding the default its old render
     played (``_length_kind``), re-read from the file; every AHX track's
     cached renders (and their transcodes) are dropped.
 
@@ -1911,12 +1920,14 @@ async def fix_render_lengths_once(store=None, *, force: bool = False) -> dict:
     ids = sorted(store._tracks)                         # a stable order to resume in
     get = store._tracks.get
     todo: list[tuple[str, str]] = []
+    # (SNDH and AHX were done by version 1)
+    done = ("sndh", "ahx") if not force and store.get_config(RENDER_LENGTHS_KEY) == 1 else ()
     for i in range(0, len(ids), 20_000):
         for tid in ids[i:i + 20_000]:
             t = get(tid)
             if t is not None:
                 kind = _length_kind(t, gme_default)
-                if kind:
+                if kind and kind not in done:
                     todo.append((tid, kind))
         await asyncio.sleep(0)
     kinds = {k for _, k in todo}
@@ -1960,17 +1971,20 @@ async def fix_render_lengths_once(store=None, *, force: bool = False) -> dict:
             secs = None
             if data:
                 tune = 0 if kind == "sndh" else default_tune_index(tid, t)
-                ext = os.path.splitext(path_str.rsplit("::", 1)[-1].lower())[1]
                 secs = await loop.run_in_executor(
-                    None, _stated_length, kind, data, tune, gme_default, hvl_bin, ext)
+                    None, _stated_length, kind, data, tune, gme_default, hvl_bin)
             if secs:
-                items.append((tid, {"duration": round(float(secs), 2)}))
+                secs = round(float(secs), 2)
+                if abs(secs - float(t.get("duration") or 0)) >= 0.01:
+                    items.append((tid, {"duration": secs}))
             elif is_cat and data is None and (t.get("mtime") or 0) > 0:
                 from soniqboom.core.modland_catalog import REREAD
                 items.append((tid, {REREAD: True}))   # read again on its next play
                 reread += 1
         if items:
             updated += store.update_track_fields_batch(items) or 0
+            # (a stored scrubber waveform is that of the old length)
+            store.forget_waveforms([tid for tid, f in items if "duration" in f])
         await asyncio.sleep(0)
     if tools_ok:
         store.set_config(RENDER_LENGTHS_KEY, RENDER_LENGTHS_VERSION)
@@ -2074,8 +2088,6 @@ def _read_tune_lengths(kind: str, data: bytes, count: int) -> "dict | None":
         from soniqboom.core import gme_render
         if not gme_render.is_available():
             return None
-        if gme_render.vgm_bytes_need_other_engine(data):
-            return {"tune_lengths": []}             # (ZXTune plays it, at the default length)
         if kind == "gme1":
             # A single tune: its stated length is its whole length (as played).
             total, fade = gme_render.render_plan(data, 0, 0.0)

@@ -20,7 +20,7 @@
  * galaxy is suppressed (List becomes the forced default) whenever the master
  * "Enable visualizations" switch is off OR the OS requests reduced motion.
  */
-import { registerViz, rand, vizGroupEnabled, prefersReducedMotion } from './engine.js';
+import { registerViz, rand, vizGroupEnabled, prefersReducedMotion, textPx } from './engine.js';
 
 const VIEW_KEY = 'sb_galaxy_view';   // 'galaxy' | 'list'
 const SORT_KEY = 'sb_galaxy_sort';   // e.g. 'count:desc' | 'format:asc'
@@ -548,7 +548,7 @@ export function mountGalaxy(host, { onPickFormat } = {}) {
       ctx.fill();
     }
     ctx.textAlign = 'center';
-    ctx.font = `${10.5 * dpr}px sans-serif`;
+    ctx.font = `${textPx(10.5) * dpr}px sans-serif`;
     for (const l of _placeLabels(W, H, dpr)) {
       ctx.fillStyle = `hsla(${l.c.hue}, 70%, 72%, 0.85)`;
       ctx.fillText(l.c.fmt, l.x, l.y);
@@ -563,7 +563,7 @@ export function mountGalaxy(host, { onPickFormat } = {}) {
   function _placeLabels(W, H, dpr) {
     const key = `${W}x${H}@${dpr}`;   // (a move to a screen with another pixel ratio keeps the canvas size)
     if (_labelsFor === clusters && _labelsKey === key) return _labels;
-    ctx.font = `${10.5 * dpr}px sans-serif`;
+    ctx.font = `${textPx(10.5) * dpr}px sans-serif`;
     const pad = 3 * dpr;
     const placed = [];
     const order = clusters.slice().sort((a, b) => b.count - a.count);   // stable: ties keep list order

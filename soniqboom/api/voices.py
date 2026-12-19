@@ -150,6 +150,15 @@ def chip_vu_skipped_reason(track_id: str, subsong: int) -> "str | None":
     return None
 
 
+def _adlib_len_arg() -> str:
+    """oplvoices' ``-t``: the longest an AdLib render plays
+    (``stream._ADLIB_MAX_S``), so a tune the render stopped at that cap
+    measures the same length here — the subsong match — and its voices end
+    where its mix does."""
+    from soniqboom.api import stream as _s
+    return str(int(_s._ADLIB_MAX_S))
+
+
 def _oplvoices_binary() -> "str | None":
     from soniqboom.api import stream as _s
     return _s._find_renderer(getattr(_s.settings, "oplvoices_path", "") or "", "oplvoices")
@@ -159,7 +168,7 @@ def _family_supported(ent: dict) -> bool:
     if ent["family"] == "gme":
         from soniqboom.core import gme_voices
         from soniqboom.core.conversion_cache import libgme_render_keys
-        # (libgme's render: also a VGM / VGZ / NSFe's "e1" key — a KSS that
+        # (libgme's render: also a VGM / VGZ / NSFe's own key — a KSS that
         # kssrender plays has its own variant key, not libgme's render)
         return (gme_voices.is_available()
                 and ent["cache_key"] in libgme_render_keys(ent["track_id"], ent["subsong"]))
@@ -359,7 +368,7 @@ async def _opl_vu(ent: dict, wav: Path, key: str) -> "bytes | None":
         tries = [subsong] + (list(range(1, _s._ADLIB_MAX_SUBSONG_PROBE + 1)) if subsong == 0 else [])
         for ss in tries:
             out = work / f"s{ss}.vu"
-            cmd = [binary, "-r", str(rate), "-t", str(int(_MAX_TUNE_S) + 10), "-v", str(out)]
+            cmd = [binary, "-r", str(rate), "-t", _adlib_len_arg(), "-v", str(out)]
             if ss > 0:
                 cmd += ["-s", str(ss)]
             cmd.append(str(render_path))
@@ -1119,7 +1128,7 @@ async def _adlib_job(job: _Job, src: dict, subsong: int, mask: int, track_id: st
             await asyncio.to_thread(_s._ffmpeg_has_soxr)
         # The subsong the reference rendered (its probe): the meter pass found it.
         ss = await _adlib_subsong(src, subsong)
-        base = [binary, "-r", str(rate), "-t", str(int(_MAX_TUNE_S) + 10)]
+        base = [binary, "-r", str(rate), "-t", _adlib_len_arg()]
         if ss > 0:
             base += ["-s", str(ss)]
         prio = _s.PRIO_NEXT if job.kind == "mix" else _s.PRIO_VU
@@ -1249,7 +1258,7 @@ async def _adlib_subsong(src: dict, subsong: int) -> int:
     render_path, tmp = got
     try:
         for ss in range(0, _s._ADLIB_MAX_SUBSONG_PROBE + 1):
-            cmd = [binary, "-r", str(_adlib_rate()), "-t", str(int(_MAX_TUNE_S) + 10),
+            cmd = [binary, "-r", str(_adlib_rate()), "-t", _adlib_len_arg(),
                    "-w", os.devnull]
             if ss:
                 cmd += ["-s", str(ss)]

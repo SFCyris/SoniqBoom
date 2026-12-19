@@ -343,8 +343,9 @@ def _parse_advanced_query(q: str) -> str | None:
       (added:2026, added:2026-10, added:2026-10-23, server local time)
       alone, as a range (added:2026-01-2026-06, added:2026-, added:-2025)
       or with > < >= <= (added:>2026-06-01 = after that day),
-      rating:VALUE — the star rating 0–5 in the forms of year:; an unrated
-      track counts as 0 (rating:0 or rating:unrated lists them),
+      rating:VALUE — the signed-in user's own star rating 0–5 in the forms
+      of year:; an unrated track counts as 0 (rating:0 or rating:unrated
+      lists them),
       plays:VALUE — how often the signed-in user played the track, in the
       forms of year: (plays:0 = never),
       played:VALUE — when the signed-in user last played it, in the forms
@@ -1099,8 +1100,10 @@ async def filter_tracks(
 
 
 @router.get("/similar/{track_id}")
-async def similar_tracks(track_id: str, k: int = Query(10, ge=1, le=50)):
-    """"Sounds-like" tracks for a seed.
+async def similar_tracks(track_id: str, k: int = Query(10, ge=1, le=50),
+                         uid: str | None = Depends(optional_listener_uid)):
+    """"Sounds-like" tracks for a seed (the signed-in user's own ratings
+    weigh in).
 
     Heuristic affinity (genre / artist / era / tempo / format) blended with a
     loudness-contour cosine where waveform data exists for both tracks (it is
@@ -1120,7 +1123,7 @@ async def similar_tracks(track_id: str, k: int = Query(10, ge=1, le=50)):
     if not seed:
         raise HTTPException(404, "Track not found")
 
-    ratings = await get_all_ratings()
+    ratings = await get_all_ratings(uid=_uid_of(uid))
     # Build the candidate pool on the loop (synchronous, no await → atomic
     # w.r.t. the scanner; cheaper than the old all_tracks() copy), then score
     # off-thread.  waveforms_view() is a snapshot, also safe to hand to the thread.

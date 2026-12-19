@@ -7,19 +7,10 @@
 <title>Use cases — SoniqBoom</title>
 <meta name="description" content="Four things to set up with SoniqBoom, step by step: a chiptune web radio, music in every room, a player on your website, and stems, MIDI and a Logic Pro project from a tune.">
 <link rel="stylesheet" href="style.css">
-<style>
-  .skip { position: absolute; left: -9999px; top: 8px; z-index: 100; background: var(--bg2); color: var(--accent);
-          padding: 8px 14px; border: 1px solid var(--accent); border-radius: 8px; }
-  .skip:focus { left: 12px; }
-  ol.steps > li figure { margin: 18px 0 8px; }
-  ol.steps > li .fig-2 { margin: 18px 0 8px; }
-  ol.steps > li .fig-2 figure { margin: 0; }
-  .uc-cards a.card h3 { margin: 6px 0 6px; font-size: 17px; }
-  .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
-  section.uc h3 { margin-top: 30px; }
-  section.uc ul li, section.uc ol.plain li { margin: 6px 0; }
-  @media (max-width: 560px) { ol.steps > li { padding-left: 34px; } }
-</style>
+<link rel="stylesheet" href="kit.css">
+<link rel="stylesheet" href="kit-b.css">
+<link rel="stylesheet" href="kit-d.css">
+<link rel="stylesheet" href="kit-h.css">
 </head>
 <body>
 <a class="skip" href="#guides">Skip to the guides</a>
@@ -33,306 +24,336 @@
     <img src="img/logo.png" alt="SoniqBoom" class="brand-logo" width="112" height="38">
     <span class="ver">Use cases</span>
   </a>
-  <nav aria-label="Guide navigation"><a href="index.html" class="cta">◂ User Guide</a><a href="use-cases.html" style="color:var(--accent);font-weight:700" aria-current="page">Use cases</a><a href="format-history.html" class="cta">Formats</a><a href="tracker-history.html" class="cta">Trackers</a><a href="retro-gaming.html" class="cta">Retro gaming</a></nav>
+  <nav aria-label="Guide navigation"><a href="index.html" class="cta">◂ User Guide</a><a href="use-cases.html" style="color:var(--accent);font-weight:700" aria-current="page">Use cases</a><a href="reference.html" class="cta">Reference</a><a href="format-history.html" class="cta">Formats</a><a href="tracker-history.html" class="cta">Trackers</a><a href="retro-gaming.html" class="cta">Retro gaming</a></nav>
 </header>
 
 <main><div class="wrap">
   <section class="hero" style="padding-bottom:18px">
     <div class="eyebrow">Step by step</div>
     <h1 style="font-size:clamp(32px,5.5vw,58px)">Use <span class="glow">cases</span></h1>
-    <p class="lede">Four things to set up with SoniqBoom, step by step.</p>
+    <p class="lede">Four things to set up with SoniqBoom — pick one and follow the numbers.</p>
   </section>
 
   <section style="padding-top:12px" id="guides" tabindex="-1">
-    <div class="note"><b>Before you start.</b> Each guide starts from a SoniqBoom with an administrator and the
-      online collections switched on. New install: see <a href="index.html#start">Install &amp; first run</a>. The
-      first administrator is created with the one-time setup code from the server log, or with
-      <code>soniqboom-setadm --setup-admin</code>. The tunes used here come from the
-      <a href="index.html#online-collections">online collections</a>.</div>
-
     <h2 class="sr-only">The guides</h2>
-    <div class="grid cols-2 uc-cards">
-      <a class="card" href="#web-radio" style="text-decoration:none;color:inherit">
-        <span class="ico" aria-hidden="true">📻</span><h3>01 · Run a chiptune web radio from a playlist ▸</h3>
-        <p>One URL that plays your C64 picks round the clock in VLC and other internet-radio players.</p></a>
-      <a class="card" href="#every-room" style="text-decoration:none;color:inherit">
-        <span class="ico" aria-hidden="true">🏠</span><h3>02 · Play the same music in every room ▸</h3>
-        <p>A laptop leads, phones around the house follow in step.</p></a>
-      <a class="card" href="#website-player" style="text-decoration:none;color:inherit">
-        <span class="ico" aria-hidden="true">🌐</span><h3>03 · Put a chiptune player on your website ▸</h3>
-        <p>A playlist of Amiga tunes that visitors play inside your page, with no account.</p></a>
-      <a class="card" href="#stems-midi-logic" style="text-decoration:none;color:inherit">
-        <span class="ico" aria-hidden="true">🎛️</span><h3>04 · Make stems, MIDI and a Logic Pro project from a tune ▸</h3>
-        <p>A module's channels as FLAC files, its notes as MIDI, and a ready-made Logic Pro project.</p></a>
-    </div>
+    <ul class="h-picks">
+      <li><a href="#web-radio"><span class="h-ico"><svg class="i" aria-hidden="true"><use href="icons-d.svg#tower"/></svg></span><span class="h-no">01</span>
+        <b>Run a chiptune web radio</b><span class="h-p">One URL plays your C64 picks round the clock in VLC and radio players.</span>
+        <span class="h-meta"><em>6 steps</em></span></a></li>
+      <li><a href="#every-room"><span class="h-ico"><svg class="i" aria-hidden="true"><use href="icons-d.svg#rooms"/></svg></span><span class="h-no">02</span>
+        <b>Same music in every room</b><span class="h-p">A laptop leads, phones around the house follow in step.</span>
+        <span class="h-meta"><em>8 steps</em></span></a></li>
+      <li><a href="#website-player"><span class="h-ico"><svg class="i" aria-hidden="true"><use href="icons-d.svg#embed"/></svg></span><span class="h-no">03</span>
+        <b>A player on your website</b><span class="h-p">Amiga tunes that visitors play inside your page, no account.</span>
+        <span class="h-meta"><em>6 steps</em></span></a></li>
+      <li><a href="#stems-midi-logic"><span class="h-ico"><svg class="i" aria-hidden="true"><use href="icons-b.svg#daw"/></svg></span><span class="h-no">04</span>
+        <b>Stems, MIDI and Logic Pro</b><span class="h-p">A module's channels as FLAC, its notes as MIDI, a ready Logic Pro project.</span>
+        <span class="h-meta"><em>7 steps</em></span></a></li>
+    </ul>
+
+    <div class="callout"><svg class="i" aria-hidden="true"><use href="icons.svg#info"/></svg>
+      <span><b>Every guide starts from</b> a SoniqBoom with an administrator and the
+        <a href="index.html#online-collections">online collections</a> on. New install? <a href="index.html#start">Install &amp; first run</a>.</span></div>
 
     <h2 class="sec" id="which-one" style="font-size:clamp(22px,3vw,30px)">Which one do I need?</h2>
-    <table>
-      <thead><tr><td></td><th scope="col">Channel</th><th scope="col">Share link</th><th scope="col">Multi-room room</th></tr></thead>
-      <tbody>
-        <tr><th scope="row">Who listens</th><td>anyone with the URL, no account</td><td>anyone with the link, no account</td><td>people signed in to SoniqBoom</td></tr>
-        <tr><th scope="row">Plays in</th><td>VLC, and network audio players and apps that play internet-radio URLs</td><td>any browser, or inside a web page</td><td>the multi-room page in a browser</td></tr>
-        <tr><th scope="row">What they hear</th><td>one live shuffled stream, the same for all</td><td>the chosen tracks; each visitor plays, seeks and skips</td><td>the same track at the same moment</td></tr>
-        <tr><th scope="row">Made by</th><td>admin and edit accounts, once an admin turns Channels on</td><td>admin and edit accounts, once an admin turns on Public share links</td><td>any signed-in account</td></tr>
-      </tbody>
-    </table>
+    <p class="sec-sub short">Three ways to let others listen — they differ in who hears what.</p>
+    <div class="h-choose">
+      <div class="h-opt" style="--c:#f0722a">
+        <h3><svg class="i" aria-hidden="true"><use href="icons-d.svg#tower"/></svg>Channel</h3>
+        <dl>
+          <dt>Who</dt><dd><b>Anyone with the URL</b>, no account</dd>
+          <dt>Plays in</dt><dd>VLC, network audio players and apps that play internet-radio URLs</dd>
+          <dt>Hears</dt><dd>One live shuffled stream, the same for all</dd>
+          <dt>Made by</dt><dd>Admin and edit accounts, once an admin turns Channels on</dd>
+        </dl>
+        <a class="h-go" href="#web-radio">Guide 01 ▸</a>
+      </div>
+      <div class="h-opt" style="--c:#6bc8f0">
+        <h3><svg class="i" aria-hidden="true"><use href="icons-d.svg#link"/></svg>Share link</h3>
+        <dl>
+          <dt>Who</dt><dd><b>Anyone with the link</b>, no account</dd>
+          <dt>Plays in</dt><dd>Any browser, or inside a web page</dd>
+          <dt>Hears</dt><dd>The chosen tracks; each visitor plays, seeks and skips</dd>
+          <dt>Made by</dt><dd>Admin and edit accounts, once an admin turns on Public share links</dd>
+        </dl>
+        <a class="h-go" href="#website-player">Guide 03 ▸</a>
+      </div>
+      <div class="h-opt" style="--c:#50ff8c">
+        <h3><svg class="i" aria-hidden="true"><use href="icons-d.svg#rooms"/></svg>Multi-room room</h3>
+        <dl>
+          <dt>Who</dt><dd><b>People signed in</b> to SoniqBoom</dd>
+          <dt>Plays in</dt><dd>The multi-room page in a browser</dd>
+          <dt>Hears</dt><dd>The same track at the same moment</dd>
+          <dt>Made by</dt><dd>Any signed-in account</dd>
+        </dl>
+        <a class="h-go" href="#every-room">Guide 02 ▸</a>
+      </div>
+    </div>
   </section>
 
   <!-- ── 01 WEB RADIO ─────────────────────────────────────────────── -->
-  <section id="web-radio" class="uc">
+  <section id="web-radio" class="h-uc">
     <h2 class="sec"><span class="num">01</span>Run a chiptune web radio from a playlist</h2>
-    <p class="sec-sub">A URL that plays your C64 picks round the clock in VLC and other internet-radio players.</p>
-
-    <h3>Before you start</h3>
-    <ul>
-      <li><b>Account.</b> An admin switches Channels on; admin and edit accounts make channels.</li>
-      <li><b>Service.</b> Channels is off by default. Switching it applies at once, with no restart.</li>
-      <li><b>Home network.</b> Open SoniqBoom at its network address, not <code>localhost</code>. Some players play
-        only plain <code>http://</code> addresses.</li>
-      <li><b>Listeners on the internet.</b> See DEPLOY.md: <i>Automatic HTTPS</i>, <i>Behind nginx</i> and
-        <i>Single sign-on</i>.</li>
+    <div class="h-goal"><svg class="i" aria-hidden="true"><use href="icons.svg#check"/></svg>
+      <span><small>You'll have</small>One URL that plays your C64 picks round the clock in VLC and other internet-radio players.</span></div>
+    <ul class="facts h-need">
+      <li class="h-lbl">You need</li>
+      <li><svg class="i" aria-hidden="true"><use href="icons.svg#key"/></svg>an <b>admin</b> to switch Channels on</li>
+      <li><svg class="i" aria-hidden="true"><use href="icons.svg#user"/></svg><b>admin</b> or <b>edit</b> account</li>
+      <li><svg class="i" aria-hidden="true"><use href="icons.svg#globe"/></svg>the <b>network address</b>, not localhost</li>
     </ul>
+    <div class="d-air reveal" aria-hidden="true">
+      <span class="d-air-src"><svg class="i" aria-hidden="true"><use href="icons.svg#music"/></svg>Chip Radio</span>
+      <span class="d-air-wire"></span>
+      <span class="d-air-enc"><span class="d-onair">ON AIR</span>one stream</span>
+      <span class="d-air-wire"></span>
+      <span class="d-air-ears"><i></i><i></i><i></i><i></i></span>
+    </div>
 
-    <h3>Steps</h3>
-    <ol class="steps" role="list">
-      <li><b>Turn Channels on.</b> Press the gear (<b>Settings</b>), open the <b>Services</b> page and, under
-        <b>Network services</b>, switch on <b>Channels (24/7 streams)</b>. Confirm with <b>OK</b>. The row reads <b>On</b>.
-        <figure style="max-width:690px;margin:22px auto"><div class="frame"><div class="chrome"><i></i><i></i><i></i></div><img src="img/49-uc-services-channels.png" alt="Settings, Services page: the Public share links and Channels (24/7 streams) rows, both On; the Channels switch marked 1" width="690" height="244" decoding="async"></div><figcaption><b>Channels (24/7 streams)</b> switched on.</figcaption></figure></li>
-      <li><b>Make the playlist.</b> Type <code>source:hvsc composer:hubbard</code> in the search box, press
-        <b>⚡ Save search</b>, name it <i>Chip Radio</i> and press <b>OK</b>. A plain
-        <a href="index.html#playlists">playlist</a> works too.</li>
-      <li><b>Open the channel dialog.</b> Open <i>Chip Radio</i> under <b>Playlists</b> in the sidebar, press
-        <b>⋯</b> and choose <b>Make a channel…</b>.
-        <div class="fig-2"><figure style="max-width:479px;margin:22px 0"><div class="frame"><div class="chrome"><i></i><i></i><i></i></div><img src="img/50-uc-radio-menu.png" alt="The open smart playlist Chip Radio, 96 tracks, with its ⋯ menu open; Make a channel… marked 3" width="479" height="372" decoding="async" loading="lazy"></div><figcaption>The playlist's <b>⋯</b> menu.</figcaption></figure><figure style="max-width:479px;margin:22px 0"><div class="frame"><div class="chrome"><i></i><i></i><i></i></div><img src="img/50b-uc-radio-menu-retro.png" alt="The same menu over the playlist&#x27;s cassette insert in the Retro hi-fi style; Make a channel… marked 3" width="479" height="386" decoding="async" loading="lazy"></div><figcaption>The same menu in Retro hi-fi.</figcaption></figure></div></li>
-      <li><b>Choose a name and a format.</b> <b>Channel name</b> starts as the playlist's name. <b>Format</b>: MP3 at
-        128, 192 (chosen first), 256 or 320 kbit/s, or AAC at 96, 128, 160 (chosen first), 192 or 256 kbit/s.
-        <figure style="max-width:460px;margin:22px auto"><div class="frame"><div class="chrome"><i></i><i></i><i></i></div><img src="img/51-uc-radio-dialog.png" alt="Make a channel of “Chip Radio”: Channel name Chip Radio, Format MP3 at 192 kbit/s marked 4, Cancel, and Create channel marked 5" width="460" height="378" decoding="async" loading="lazy"></div><figcaption>Name and format.</figcaption></figure></li>
-      <li><b>Create it.</b> Press <b>Create channel</b>. The dialog shows the <b>Stream URL</b> with <b>Copy URL</b>,
-        <b>M3U file</b> and <b>PLS file</b>, and <i>“Chip Radio” is ready (MP3 · 192 kbit/s).</i>
-        <figure style="max-width:460px;margin:22px auto"><div class="frame"><div class="chrome"><i></i><i></i><i></i></div><img src="img/52-uc-radio-url.png" alt="The same dialog after Create channel: the Stream URL starting https://music.example.com/channels/, Copy URL marked 6, M3U file, PLS file, “Chip Radio” is ready (MP3 · 192 kbit/s), and Done" width="460" height="406" decoding="async" loading="lazy"></div><figcaption>The stream URL, ready to copy.</figcaption></figure></li>
-      <li><b>Tune in.</b> Press <b>Copy URL</b> and add the URL as an internet-radio station on the device, or open
-        it in VLC. Players that take playlist files get the M3U or PLS file. The Subsonic API lists your channels with
-        your internet radio stations.</li>
+    <ol class="h-steps">
+      <li><span class="h-n" aria-hidden="true">1</span><div class="h-step">
+        <div class="h-txt"><h3><span class="sr-only">Step 1: </span>Turn Channels on</h3>
+          <p>Gear → <b>Services</b> → <b>Channels (24/7 streams)</b> → <b>OK</b>. The row reads <b>On</b>; no restart.</p></div>
+        <figure style="max-width:690px"><div class="frame"><div class="chrome"><i></i><i></i><i></i></div><img src="img/49-uc-services-channels.png" alt="Settings, Services page: the Public share links and Channels (24/7 streams) rows, both On; the Channels switch marked 1" width="690" height="244" decoding="async"></div></figure></div></li>
+      <li><span class="h-n" aria-hidden="true">2</span><div class="h-step">
+        <div class="h-txt"><h3><span class="sr-only">Step 2: </span>Make the playlist</h3>
+          <p>Search <code>source:hvsc composer:hubbard</code>, press <b>⚡ Save search</b>, name it <i>Chip Radio</i>, <b>OK</b>. A plain <a href="index.html#playlists">playlist</a> works too.</p></div></div></li>
+      <li><span class="h-n" aria-hidden="true">3</span><div class="h-step">
+        <div class="h-txt"><h3><span class="sr-only">Step 3: </span>Open the channel dialog</h3>
+          <p>Open <i>Chip Radio</i> under <b>Playlists</b> in the sidebar, press <b>⋯</b>, choose <b>Make a channel…</b>.</p></div>
+        <div class="fig-2"><figure><div class="frame"><div class="chrome"><i></i><i></i><i></i></div><img src="img/50-uc-radio-menu.png" alt="The open smart playlist Chip Radio, 96 tracks, with its ⋯ menu open; Make a channel… marked 3" width="479" height="372" decoding="async" loading="lazy"></div><figcaption>Modern</figcaption></figure><figure><div class="frame"><div class="chrome"><i></i><i></i><i></i></div><img src="img/50b-uc-radio-menu-retro.png" alt="The same menu over the playlist's cassette insert in the Retro hi-fi style; Make a channel… marked 3" width="479" height="386" decoding="async" loading="lazy"></div><figcaption>Retro hi-fi</figcaption></figure></div></div></li>
+      <li><span class="h-n" aria-hidden="true">4</span><div class="h-step">
+        <div class="h-txt"><h3><span class="sr-only">Step 4: </span>Pick name and format</h3>
+          <p><b>MP3</b> 128 · 192 · 256 · 320 kbit/s (192 preset) or <b>AAC</b> 96 · 128 · 160 · 192 · 256 kbit/s (160 preset).</p></div>
+        <figure style="max-width:460px"><div class="frame"><div class="chrome"><i></i><i></i><i></i></div><img src="img/51-uc-radio-dialog.png" alt="Make a channel of “Chip Radio”: Channel name Chip Radio, Format MP3 at 192 kbit/s marked 4, Cancel, and Create channel marked 5" width="460" height="378" decoding="async" loading="lazy"></div></figure></div></li>
+      <li><span class="h-n" aria-hidden="true">5</span><div class="h-step">
+        <div class="h-txt"><h3><span class="sr-only">Step 5: </span>Create it</h3>
+          <p>Press <b>Create channel</b>: the dialog shows the <b>Stream URL</b>.</p></div></div></li>
+      <li><span class="h-n" aria-hidden="true">6</span><div class="h-step">
+        <div class="h-txt"><h3><span class="sr-only">Step 6: </span>Tune in</h3>
+          <p><b>Copy URL</b>, add it as a radio station or open it in VLC. <b>M3U file</b> / <b>PLS file</b> for players that want a file.</p></div>
+        <figure style="max-width:460px"><div class="frame"><div class="chrome"><i></i><i></i><i></i></div><img src="img/52-uc-radio-url.png" alt="The same dialog after Create channel: the Stream URL starting https://music.example.com/channels/, Copy URL marked 6, M3U file, PLS file, “Chip Radio” is ready (MP3 · 192 kbit/s), and Done" width="460" height="406" decoding="async" loading="lazy"></div></figure></div></li>
     </ol>
 
-    <h3>Check that it works</h3>
-    <p>Open gear → <b>Services</b> → <b>Channels</b>. A playing channel reads
-      <i>● on air:</i> with the tune, the number of listeners and since when; an idle one reads <i>resting — starts when
-      someone tunes in</i>. Your own channels are also under <b>Account</b>.</p>
-    <figure style="max-width:540px;margin:22px auto"><div class="frame"><div class="chrome"><i></i><i></i><i></i></div><img src="img/53-uc-radio-onair.png" alt="Settings, Services, Channels: Channels of all users with Chip Radio by demo, smart playlist Chip Radio, MP3 192 kbit/s; its status line, highlighted, reads on air with the tune playing, 1 listener and since when; Copy URL, M3U file, PLS file, Stop, Revoke URL and Delete" width="540" height="237" decoding="async" loading="lazy"></div><figcaption>A channel on air, with one listener.</figcaption></figure>
-
-    <h3>If something is off</h3>
-    <ul>
-      <li><b>No Make a channel… in the menu:</b> the account is read-only or the playlist is empty. With Channels off,
-        an admin's entry offers <b>Open Services settings</b>; other accounts see none. A tab opened before the
-        switch: reload it.</li>
-      <li><b>A yellow note, <i>This URL names this computer (localhost)…</i>:</b> open SoniqBoom at its network address
-        and copy the URL there, or set <code>share_base_url</code> in <code>SoniqBoom.conf</code>.</li>
-      <li><b>The player gets <i>Not found</i> or <i>This channel doesn't exist or its URL was revoked.</i>:</b> Channels is
-        off, or the URL was revoked or replaced.</li>
-      <li><b>The player is refused</b> (<i>Too many…</i>, <i>…already has as many channels playing as it may</i>,
-        <i>This channel has as many listeners as it can take.</i>): a server plays at most 4 channels at once, an
-        account 2; a channel takes 16 listeners, 3 from one address. Behind a reverse proxy without
-        <code>FORWARDED_ALLOW_IPS</code>, every listener counts as the proxy's one address.</li>
-      <li><b><i>Nothing in this channel's playlist can play right now.</i>:</b> check that the playlist's tracks
-        play in SoniqBoom.</li>
-      <li><b>Silence at the start:</b> a tune that is still downloading or rendering plays as silence until it is ready.</li>
-      <li><b>Stop and Revoke URL:</b> <b>Stop</b> (admins, <b>Services → Channels</b>) ends the stream and cuts its
-        listeners; the URL stays, and the next listener starts the channel again — a player that reconnects by itself
-        at once. <b>Revoke URL</b> ends the URL. More:
-        <a href="index.html#channels">Channels</a>.</li>
-    </ul>
-
-    <h3>Related</h3>
-    <p><a href="index.html#channels">Channels</a> · <a href="index.html#playlists">Playlists</a> ·
-      <a href="index.html#search-options">Search options</a> · <a href="index.html#online-collections">Online collections</a> ·
-      <a href="index.html#single-sign-on">Single sign-on</a></p>
+    <div class="h-result">
+      <h3><svg class="i" aria-hidden="true"><use href="icons.svg#check"/></svg>On air</h3>
+      <p>Gear → <b>Services</b> → <b>Channels</b>: <i>● on air:</i> with the tune, the listeners and since when. Idle: <i>resting — starts when someone tunes in</i>.</p>
+      <figure style="max-width:540px"><div class="frame"><div class="chrome"><i></i><i></i><i></i></div><img src="img/53-uc-radio-onair.png" alt="Settings, Services, Channels: Channels of all users with Chip Radio by demo, smart playlist Chip Radio, MP3 192 kbit/s; its status line, highlighted, reads on air with the tune playing, 1 listener and since when; Copy URL, M3U file, PLS file, Stop, Revoke URL and Delete" width="540" height="237" decoding="async" loading="lazy"></div></figure>
+    </div>
+    <div class="more">
+      <a href="reference.html#ref-uc-radio"><svg class="i" aria-hidden="true"><use href="icons.svg#warn"/></svg>If something is off</a>
+      <a href="reference.html#ref-channel-play"><svg class="i" aria-hidden="true"><use href="icons.svg#book"/></svg>What plays, when, and the limits</a>
+      <a href="reference.html#ref-channel-manage"><svg class="i" aria-hidden="true"><use href="icons.svg#book"/></svg>Stop, Revoke URL, Delete</a>
+      <a href="reference.html#ref-public-address"><svg class="i" aria-hidden="true"><use href="icons.svg#globe"/></svg>The address in channel URLs</a>
+    </div>
   </section>
 
   <!-- ── 02 EVERY ROOM ────────────────────────────────────────────── -->
-  <section id="every-room" class="uc">
+  <section id="every-room" class="h-uc">
     <h2 class="sec"><span class="num">02</span>Play the same music in every room</h2>
-    <p class="sec-sub">A laptop leads; phones around the house follow in step, with playlists or a scene radio station.</p>
-
-    <h3>Before you start</h3>
-    <ul>
-      <li><b>Accounts.</b> Every device signs in to SoniqBoom. An account with limited library access can't play
-        every track of the room.</li>
-      <li><b>Service.</b> <b>Multiroom controller</b> in Settings → <b>Services</b>, on by default.
-        Switching it takes effect after a restart.</li>
-      <li><b>Network.</b> Every device reaches the same server. Behind a reverse proxy, the proxy passes WebSocket
-        upgrades (DEPLOY.md).</li>
-      <li><b>Content.</b> A playlist, and for radio a few starred stations: <i>Nectarine Demoscene Radio</i> is a
-        favourite from the start.</li>
+    <div class="h-goal"><svg class="i" aria-hidden="true"><use href="icons.svg#check"/></svg>
+      <span><small>You'll have</small>A laptop that leads and phones around the house that follow in step — with playlists or a scene radio station.</span></div>
+    <ul class="facts h-need">
+      <li class="h-lbl">You need</li>
+      <li><svg class="i" aria-hidden="true"><use href="icons.svg#user"/></svg>every device <b>signed in</b></li>
+      <li><svg class="i" aria-hidden="true"><use href="icons-d.svg#server"/></svg>all on the <b>same server</b></li>
+      <li><svg class="i" aria-hidden="true"><use href="icons.svg#gear"/></svg><b>Multiroom controller</b> on (default)</li>
+      <li><svg class="i" aria-hidden="true"><use href="icons.svg#music"/></svg>a playlist · starred stations</li>
     </ul>
+    <div class="d-sync reveal" aria-hidden="true">
+      <div class="d-dev d-master"><b>Living room laptop</b><em>MASTER</em><span class="d-bar"><i></i></span></div>
+      <div class="d-dev"><b>Kitchen phone</b><em>+0 ms</em><span class="d-bar"><i></i></span></div>
+      <div class="d-dev"><b>Bedroom phone</b><em>+0 ms</em><span class="d-bar"><i></i></span></div>
+      <div class="d-dev"><b>Office</b><em>+0 ms</em><span class="d-bar"><i></i></span></div>
+    </div>
 
-    <h3>Steps</h3>
-    <ol class="steps" role="list">
-      <li><b>Open the multi-room page.</b> In the header, press <b>⋯</b> (More) and choose <b>Multi-room…</b>. The
-        page opens in a new tab at <code>/multiroom</code>.
-        <figure style="max-width:272px;margin:22px auto"><div class="frame"><div class="chrome"><i></i><i></i><i></i></div><img src="img/55-uc-rooms-open.png" alt="The header&#x27;s ⋯ More menu open with Multi-room… marked 1" width="272" height="123" decoding="async" loading="lazy"></div><figcaption><b>⋯</b> → <b>Multi-room…</b></figcaption></figure></li>
-      <li><b>Name this device.</b> Type a <b>Your device label</b>, for example <i>Living room laptop</i>. The browser
-        remembers it.</li>
-      <li><b>Make a room.</b> Press <b>+ Create new room</b>, type a <b>Room name</b> such as <i>Living Room</i> and
-        press <b>Create &amp; become master</b>. The page reads <i>You are the master</i>.
-        <figure style="max-width:812px;margin:22px auto"><div class="frame"><div class="chrome"><i></i><i></i><i></i></div><img src="img/56-uc-rooms-landing.png" alt="The multi-room page: Your device label reading Living room laptop, marked 2; + Create new room marked 3; Active rooms empty" width="812" height="381" decoding="async" loading="lazy"></div><figcaption>Name this device, then make a room.</figcaption></figure></li>
-      <li><b>Play a playlist.</b> Open the <b>Playlists</b> tab, open a playlist and press <b>▶ Play all</b>. The
-        transport keys and <b>Up next</b> follow the room.</li>
-      <li><b>Join from a phone.</b> On the phone, open the address the laptop uses, ending in
-        <code>/multiroom</code>, sign in, type a label
-        (<i>Kitchen phone</i>) and tap the room under <b>Active rooms</b>. The phone shows the title, the progress
-        and the <b>Sync</b> meter in milliseconds.
-        <div class="fig-2"><figure style="max-width:300px;margin:22px auto"><div class="frame"><div class="chrome"><i></i><i></i><i></i></div><img src="img/58-uc-rooms-join-phone.png" alt="The multi-room page on a phone: device label Kitchen phone; under Active rooms, Living Room with 1 listener(s) and Rob Hubbard — Commando, marked 5" width="390" height="430" decoding="async" loading="lazy"></div><figcaption>Join the room from the phone.</figcaption></figure><figure style="max-width:300px;margin:22px auto"><div class="frame"><div class="chrome"><i></i><i></i><i></i></div><img src="img/17-multiroom-listener.png" alt="A device following a room: the room name and LISTENING, a green dot, the tune&#x27;s title and composers, its progress, and Sync reading +0 ms" width="301" height="345" decoding="async" loading="lazy"></div><figcaption>A follower, here in another room: title, progress and the <b>Sync</b> meter.</figcaption></figure></div></li>
-      <li><b>See who follows.</b> On the master, <b>Listeners</b> names each device as <b>Master</b> or
-        <b>Follower</b>; your own row reads <i>(you)</i>.
-        <figure><div class="frame"><div class="chrome"><i></i><i></i><i></i></div><img src="img/57-uc-rooms-master.png" alt="The master view of Living Room, 2 listeners: Commando by Rob Hubbard playing; the Playlists tab marked 4 listing Amiga Classics, Chip Classics and Chip Radio; Listeners marked 6 with Living room laptop (you) as Master and Kitchen phone as Follower; Up next with the nine tunes of Chip Classics" width="1108" height="827" decoding="async" loading="lazy"></div><figcaption>The master: the playlist plays, the phone follows.</figcaption></figure></li>
-      <li><b>Play radio to the room.</b> The <b>📻 Radio</b> tab lists your favourite stations. Click one and every
-        device plays it.
-        <figure><div class="frame"><div class="chrome"><i></i><i></i><i></i></div><img src="img/60-uc-rooms-radio.png" alt="The master&#x27;s Radio tab listing Nectarine Demoscene Radio, SLAY Radio and Kohina; Nectarine Demoscene Radio, playing to the room, marked 7" width="1108" height="827" decoding="async" loading="lazy"></div><figcaption>A favourite station, played to the whole room.</figcaption></figure></li>
-      <li><b>Leave.</b> Each device leaves with <b>← Leave</b>.</li>
+    <ol class="h-steps">
+      <li><span class="h-n" aria-hidden="true">1</span><div class="h-step">
+        <div class="h-txt"><h3><span class="sr-only">Step 1: </span>Open the multi-room page</h3>
+          <p>Header <b>⋯</b> (More) → <b>Multi-room…</b>. It opens <code>/multiroom</code> in a new tab.</p></div>
+        <figure style="max-width:272px"><div class="frame"><div class="chrome"><i></i><i></i><i></i></div><img src="img/55-uc-rooms-open.png" alt="The header's ⋯ More menu open with Multi-room… marked 1" width="272" height="123" decoding="async" loading="lazy"></div></figure></div></li>
+      <li><span class="h-n" aria-hidden="true">2</span><div class="h-step">
+        <div class="h-txt"><h3><span class="sr-only">Step 2: </span>Name this device</h3>
+          <p>Type a <b>Your device label</b>, e.g. <i>Living room laptop</i>. The browser remembers it.</p></div></div></li>
+      <li><span class="h-n" aria-hidden="true">3</span><div class="h-step">
+        <div class="h-txt"><h3><span class="sr-only">Step 3: </span>Make a room</h3>
+          <p><b>+ Create new room</b>, a <b>Room name</b>, then <b>Create &amp; become master</b>.</p></div>
+        <figure style="max-width:812px"><div class="frame"><div class="chrome"><i></i><i></i><i></i></div><img src="img/56-uc-rooms-landing.png" alt="The multi-room page: Your device label reading Living room laptop, marked 2; + Create new room marked 3; Active rooms empty" width="812" height="381" decoding="async" loading="lazy"></div></figure></div></li>
+      <li><span class="h-n" aria-hidden="true">4</span><div class="h-step">
+        <div class="h-txt"><h3><span class="sr-only">Step 4: </span>Play a playlist</h3>
+          <p><b>Playlists</b> tab → a playlist → <b>▶ Play all</b>. The transport keys and <b>Up next</b> follow the room.</p></div></div></li>
+      <li><span class="h-n" aria-hidden="true">5</span><div class="h-step">
+        <div class="h-txt"><h3><span class="sr-only">Step 5: </span>Join from a phone</h3>
+          <p>Open the same address, ending in <code>/multiroom</code>, sign in, add a label, tap the room under <b>Active rooms</b>.</p></div>
+        <figure style="max-width:300px"><div class="frame"><div class="chrome"><i></i><i></i><i></i></div><img src="img/58-uc-rooms-join-phone.png" alt="The multi-room page on a phone: device label Kitchen phone; under Active rooms, Living Room with 1 listener(s) and Rob Hubbard — Commando, marked 5" width="390" height="430" decoding="async" loading="lazy"></div></figure></div></li>
+      <li><span class="h-n" aria-hidden="true">6</span><div class="h-step">
+        <div class="h-txt"><h3><span class="sr-only">Step 6: </span>See who follows</h3>
+          <p><b>Listeners</b> on the master names each device <b>Master</b> or <b>Follower</b>.</p></div>
+        <figure><div class="frame"><div class="chrome"><i></i><i></i><i></i></div><img src="img/57-uc-rooms-master.png" alt="The master view of Living Room, 2 listeners: Commando by Rob Hubbard playing; the Playlists tab marked 4 listing Amiga Classics, Chip Classics and Chip Radio; Listeners marked 6 with Living room laptop (you) as Master and Kitchen phone as Follower; Up next with the nine tunes of Chip Classics" width="1108" height="827" decoding="async" loading="lazy"></div></figure></div></li>
+      <li><span class="h-n" aria-hidden="true">7</span><div class="h-step">
+        <div class="h-txt"><h3><span class="sr-only">Step 7: </span>Play radio to the room</h3>
+          <p>The <b>📻 Radio</b> tab lists your favourite stations. Click one: every device plays it.</p></div>
+        <figure><div class="frame"><div class="chrome"><i></i><i></i><i></i></div><img src="img/60-uc-rooms-radio.png" alt="The master's Radio tab listing Nectarine Demoscene Radio, SLAY Radio and Kohina; Nectarine Demoscene Radio, playing to the room, marked 7" width="1108" height="827" decoding="async" loading="lazy"></div></figure></div></li>
+      <li><span class="h-n" aria-hidden="true">8</span><div class="h-step">
+        <div class="h-txt"><h3><span class="sr-only">Step 8: </span>Leave</h3>
+          <p>Each device leaves with <b>← Leave</b>.</p></div></div></li>
     </ol>
 
-    <h3>Check that it works</h3>
-    <p>Both devices show the same title, and the phone's <b>Sync</b> meter reads a few milliseconds.</p>
-
-    <h3>If something is off</h3>
-    <ul>
-      <li><b><i>This browser blocked autoplay.</i>:</b> press <b>Tap to start</b>.</li>
-      <li><b>No Multi-room… in the ⋯ menu:</b> the Multiroom controller is off. Switch it on under
-        <b>Services</b> and restart SoniqBoom.</li>
-      <li><b><i>Master left the room.</i>:</b> press <b>Become master</b> on a device that stays.</li>
-      <li><b><i>No favourite stations yet — add some in the main app.</i>:</b> star a station with ★ in
-        <a href="index.html#radio">Internet radio</a>.</li>
-      <li><b><i>Waiting for master…</i>:</b> the master hasn't played anything yet.</li>
-      <li><b><i>The room plays a track your account can't play.</i>:</b> that account's library access leaves the
-        track out.</li>
-    </ul>
-
-    <h3>Related</h3>
-    <p><a href="index.html#multiroom">Multi-room sync</a> · <a href="index.html#radio">Internet radio</a> ·
-      <a href="index.html#playlists">Playlists</a> · <a href="index.html#apps">Listen anywhere</a> ·
-      <a href="index.html#cast">Casting <span class="badge beta">Beta</span></a></p>
+    <div class="h-result">
+      <h3><svg class="i" aria-hidden="true"><use href="icons.svg#check"/></svg>In step</h3>
+      <p>Every device shows the same title; a follower's <b>Sync</b> meter reads a few milliseconds.</p>
+      <figure style="max-width:300px"><div class="frame"><div class="chrome"><i></i><i></i><i></i></div><img src="img/17-multiroom-listener.png" alt="A device following a room: the room name and LISTENING, a green dot, the tune's title and composers, its progress, and Sync reading +0 ms" width="301" height="345" decoding="async" loading="lazy"></div></figure>
+    </div>
+    <div class="more">
+      <a href="reference.html#ref-uc-rooms"><svg class="i" aria-hidden="true"><use href="icons.svg#warn"/></svg>If something is off</a>
+      <a href="reference.html#ref-multiroom-rooms"><svg class="i" aria-hidden="true"><use href="icons.svg#book"/></svg>Master, listeners and the switch</a>
+      <a href="index.html#radio"><svg class="i" aria-hidden="true"><use href="icons-d.svg#tower"/></svg>Internet radio</a>
+      <a href="index.html#cast"><svg class="i" aria-hidden="true"><use href="icons-d.svg#cast"/></svg>Casting <span class="badge beta">Beta</span></a>
+    </div>
   </section>
 
   <!-- ── 03 WEBSITE PLAYER ────────────────────────────────────────── -->
-  <section id="website-player" class="uc">
+  <section id="website-player" class="h-uc">
     <h2 class="sec"><span class="num">03</span>Put a chiptune player on your website</h2>
-    <p class="sec-sub">A playlist of Amiga tunes that visitors play inside your web page, with no account.</p>
-
-    <h3>Before you start</h3>
-    <ul>
-      <li><b>Account.</b> An admin switches sharing on; admin and edit accounts make links.</li>
-      <li><b>Service.</b> <b>Public share links</b> is off by default. Switching it applies at once, with no restart.</li>
-      <li><b>A public site.</b> Serve SoniqBoom over HTTPS (DEPLOY.md, <i>Automatic HTTPS</i>). Set
-        <code>share_base_url</code> when visitors reach it under another name, and <code>FORWARDED_ALLOW_IPS</code>
-        behind a reverse proxy.</li>
-      <li><b>Single sign-on.</b> Leave <code>/s/</code> and <code>/assets/</code> out of the proxy's sign-in.</li>
+    <div class="h-goal"><svg class="i" aria-hidden="true"><use href="icons.svg#check"/></svg>
+      <span><small>You'll have</small>A playlist of Amiga tunes that visitors play inside your web page, with no account.</span></div>
+    <ul class="facts h-need">
+      <li class="h-lbl">You need</li>
+      <li><svg class="i" aria-hidden="true"><use href="icons.svg#key"/></svg>an <b>admin</b> to switch sharing on</li>
+      <li><svg class="i" aria-hidden="true"><use href="icons.svg#user"/></svg><b>admin</b> or <b>edit</b> account</li>
+      <li><svg class="i" aria-hidden="true"><use href="icons.svg#lock"/></svg>SoniqBoom on <b>HTTPS</b></li>
     </ul>
+    <div class="h-web reveal" aria-hidden="true">
+      <div class="h-web-bar"><i></i><i></i><i></i><span>https://your-site.example/tunes</span></div>
+      <div class="h-web-body">
+        <b>Tunes of the week</b><s></s><s></s>
+        <div class="h-embed"><span class="h-embed-tag">&lt;iframe&gt;</span>
+          <div class="h-embed-now"><span class="h-play"><svg class="i" aria-hidden="true"><use href="icons.svg#play"/></svg></span><b>space_debris</b><em>Captain</em><span class="h-prog"><i></i></span></div>
+          <ol><li class="on"><span>space_debris</span><span>5:06</span></li><li><span>elysium</span><span>3:42</span></li><li><span>guitar_slinger</span><span>4:58</span></li></ol>
+        </div>
+      </div>
+    </div>
 
-    <h3>Steps</h3>
-    <ol class="steps" role="list">
-      <li><b>Turn sharing on.</b> Gear → <b>Services</b> → <b>Public share links</b>, then
-        <b>OK</b>. It applies at once.
-        <figure style="max-width:690px;margin:22px auto"><div class="frame"><div class="chrome"><i></i><i></i><i></i></div><img src="img/61-uc-services-sharing.png" alt="Settings, Services page: the Public share links and Channels (24/7 streams) rows, both On; the Public share links switch marked 1" width="690" height="244" decoding="async" loading="lazy"></div><figcaption><b>Public share links</b> switched on.</figcaption></figure></li>
-      <li><b>Make the playlist.</b> Press <b>+</b> beside <b>Playlists</b> in the sidebar and name it <i>Amiga
-        Classics</i>. Search <code>source:modland format:mod</code>, select rows (Shift-click or Ctrl/⌘-click), press
-        <b>+ Playlist</b> and choose <i>Amiga Classics</i>. A smart playlist offers no link: use a plain one.</li>
-      <li><b>Open the link dialog.</b> Open the playlist, press <b>⋯</b> and choose <b>Share a link…</b>. The
-        <b>Share with users</b> button is something else: it offers the playlist to this server's other accounts.
-        <figure style="max-width:479px;margin:22px auto"><div class="frame"><div class="chrome"><i></i><i></i><i></i></div><img src="img/62-uc-share-menu.png" alt="The open playlist Amiga Classics with its ⋯ menu: Add all to queue, Share a link… marked 3, Make a channel…, Export as M3U…, Export as XSPF…, Rename… and Delete playlist…" width="479" height="402" decoding="async" loading="lazy"></div><figcaption><b>Share a link…</b> in the playlist's <b>⋯</b> menu.</figcaption></figure></li>
-      <li><b>Set the link up.</b> For a website, set <b>Link works for</b> to <b>Never</b> or <b>1 year</b> (30 days
-        is preselected). Optional: a <b>Note shown with the music</b>, <b>Allow download of the original file</b>,
-        <b>Show my name on the page</b>. <b>Look of the page</b>: <b>Retro hi-fi</b> (preselected) or <b>Modern</b>,
-        for the page and the embedded player. Press <b>Create link</b>.
-        <figure style="max-width:440px;margin:22px auto"><div class="frame"><div class="chrome"><i></i><i></i><i></i></div><img src="img/63-uc-share-dialog.png" alt="Share the playlist “Amiga Classics”: Link works for set to Never, marked 4; the note Eight Amiga ProTracker classics; Allow download of the original file and Show my name on the page unticked; Look of the page set to Modern, marked 4; Cancel and Create link" width="440" height="473" decoding="async" loading="lazy"></div><figcaption>Never expires, Modern look.</figcaption></figure></li>
-      <li><b>Copy the embed code.</b> Press <b>Copy embed code</b>. The dialog answers <i>Embed code copied — paste it
-        into a web page.</i> The code is an <code>&lt;iframe&gt;</code> 340 px high.
-        <figure style="max-width:440px;margin:22px auto"><div class="frame"><div class="chrome"><i></i><i></i><i></i></div><img src="img/64-uc-share-done.png" alt="The same dialog after Create link: the link starting https://music.example.com/s/, Copy link, Copy embed code marked 5, Open ↗, the message Embed code copied — paste it into a web page, and Done" width="440" height="288" decoding="async" loading="lazy"></div><figcaption><b>Copy embed code</b>.</figcaption></figure></li>
-      <li><b>Paste it into your page.</b> Paste the code into the page's HTML where the player goes.
-        <figure style="max-width:816px;margin:22px auto"><div class="frame"><div class="chrome"><i></i><i></i><i></i></div><img src="img/65-uc-share-embed.png" alt="A plain web page titled Tunes of the week with the embedded player, marked 6: space_debris by Captain playing at 0:06 of 5:06, and the playlist&#x27;s tunes listed below" width="816" height="587" decoding="async" loading="lazy"></div><figcaption>The player inside a web page, playing.</figcaption></figure></li>
+    <ol class="h-steps">
+      <li><span class="h-n" aria-hidden="true">1</span><div class="h-step">
+        <div class="h-txt"><h3><span class="sr-only">Step 1: </span>Turn sharing on</h3>
+          <p>Gear → <b>Services</b> → <b>Public share links</b> → <b>OK</b>. No restart.</p></div>
+        <figure style="max-width:690px"><div class="frame"><div class="chrome"><i></i><i></i><i></i></div><img src="img/61-uc-services-sharing.png" alt="Settings, Services page: the Public share links and Channels (24/7 streams) rows, both On; the Public share links switch marked 1" width="690" height="244" decoding="async" loading="lazy"></div></figure></div></li>
+      <li><span class="h-n" aria-hidden="true">2</span><div class="h-step">
+        <div class="h-txt"><h3><span class="sr-only">Step 2: </span>Make a plain playlist</h3>
+          <p><b>+</b> beside <b>Playlists</b> → <i>Amiga Classics</i>. Search <code>source:modland format:mod</code>, select rows, <b>+ Playlist</b>. Smart playlists offer no link.</p></div></div></li>
+      <li><span class="h-n" aria-hidden="true">3</span><div class="h-step">
+        <div class="h-txt"><h3><span class="sr-only">Step 3: </span>Open the link dialog</h3>
+          <p>The playlist's <b>⋯</b> → <b>Share a link…</b> (not <b>Share with users</b>).</p></div>
+        <figure style="max-width:479px"><div class="frame"><div class="chrome"><i></i><i></i><i></i></div><img src="img/62-uc-share-menu.png" alt="The open playlist Amiga Classics with its ⋯ menu: Add all to queue, Share a link… marked 3, Make a channel…, Export as M3U…, Export as XSPF…, Rename… and Delete playlist…" width="479" height="402" decoding="async" loading="lazy"></div></figure></div></li>
+      <li><span class="h-n" aria-hidden="true">4</span><div class="h-step">
+        <div class="h-txt"><h3><span class="sr-only">Step 4: </span>Set it up</h3>
+          <p><b>Link works for</b>: <b>Never</b> or <b>1 year</b> (30 days preset). <b>Look of the page</b>: Retro hi-fi or Modern. <b>Create link</b>.</p></div>
+        <figure style="max-width:440px"><div class="frame"><div class="chrome"><i></i><i></i><i></i></div><img src="img/63-uc-share-dialog.png" alt="Share the playlist “Amiga Classics”: Link works for set to Never, marked 4; the note Eight Amiga ProTracker classics; Allow download of the original file and Show my name on the page unticked; Look of the page set to Modern, marked 4; Cancel and Create link" width="440" height="473" decoding="async" loading="lazy"></div></figure></div></li>
+      <li><span class="h-n" aria-hidden="true">5</span><div class="h-step">
+        <div class="h-txt"><h3><span class="sr-only">Step 5: </span>Copy the embed code</h3>
+          <p><b>Copy embed code</b> — an <code>&lt;iframe&gt;</code> 340 px high.</p></div>
+        <figure style="max-width:440px"><div class="frame"><div class="chrome"><i></i><i></i><i></i></div><img src="img/64-uc-share-done.png" alt="The same dialog after Create link: the link starting https://music.example.com/s/, Copy link, Copy embed code marked 5, Open ↗, the message Embed code copied — paste it into a web page, and Done" width="440" height="288" decoding="async" loading="lazy"></div></figure></div></li>
+      <li><span class="h-n" aria-hidden="true">6</span><div class="h-step">
+        <div class="h-txt"><h3><span class="sr-only">Step 6: </span>Paste it into your page</h3>
+          <p>Into the page's HTML, where the player goes.</p></div>
+        <figure style="max-width:816px"><div class="frame"><div class="chrome"><i></i><i></i><i></i></div><img src="img/65-uc-share-embed.png" alt="A plain web page titled Tunes of the week with the embedded player, marked 6: space_debris by Captain playing at 0:06 of 5:06, and the playlist's tunes listed below" width="816" height="587" decoding="async" loading="lazy"></div></figure></div></li>
     </ol>
 
-    <h3>Check that it works</h3>
-    <p>Play a tune in your page: the time runs and the playing row lights up. <b>Open ↗</b> in the dialog shows the
-      link's full page.</p>
-
-    <h3>If something is off</h3>
-    <ul>
-      <li><b>No Share a link… in the menu:</b> the account is read-only, or the playlist is smart or empty. With sharing
-        off, an admin's entry explains it and offers <b>Open Services settings</b>; everyone else sees no entry.</li>
-      <li><b>New tracks are missing:</b> a link holds the tracks the playlist had when the link was made. Make a new
-        link and replace the embed code.</li>
-      <li><b>The player stopped working:</b> the link expired or was revoked, or a password change made outside that
-        browser session ended it. Make a new link and replace the embed code.</li>
-      <li><b>The address in the code is wrong:</b> set <code>share_base_url</code> in <code>SoniqBoom.conf</code>.</li>
-      <li><b>Stopping a link:</b> <b>Account → Share links</b>, then
-        <b>Revoke</b> and <b>Revoke</b> again to confirm. Admins see every account's links under
-        <b>Users → Share links</b>.</li>
-    </ul>
-
-    <h3>Related</h3>
-    <p><a href="index.html#share-links">Share links and the embeddable player</a> · <a href="index.html#playlists">Playlists</a> ·
-      <a href="index.html#search-options">Search options</a> · <a href="index.html#online-collections">Online collections</a></p>
+    <div class="h-result">
+      <h3><svg class="i" aria-hidden="true"><use href="icons.svg#check"/></svg>Playing in your page</h3>
+      <p>Play a tune: the time runs and the playing row lights up. <b>Open ↗</b> in the dialog shows the link's full page.</p>
+    </div>
+    <div class="more">
+      <a href="reference.html#ref-uc-website"><svg class="i" aria-hidden="true"><use href="icons.svg#warn"/></svg>If something is off</a>
+      <a href="reference.html#ref-share-make"><svg class="i" aria-hidden="true"><use href="icons.svg#book"/></svg>Every link option</a>
+      <a href="reference.html#ref-share-page"><svg class="i" aria-hidden="true"><use href="icons.svg#book"/></svg>The page and the embed</a>
+      <a href="reference.html#ref-share-account"><svg class="i" aria-hidden="true"><use href="icons.svg#book"/></svg>Revoking links</a>
+      <a href="reference.html#ref-public-address"><svg class="i" aria-hidden="true"><use href="icons.svg#globe"/></svg>The address in links</a>
+    </div>
   </section>
 
   <!-- ── 04 STEMS, MIDI, LOGIC ────────────────────────────────────── -->
-  <section id="stems-midi-logic" class="uc">
+  <section id="stems-midi-logic" class="h-uc">
     <h2 class="sec"><span class="num">04</span>Make stems, MIDI and a Logic Pro project from a tune</h2>
-    <p class="sec-sub">An Amiga module's channels as separate FLAC files, its notes as MIDI, and a ready-made Logic Pro project.</p>
-
-    <h3>Before you start</h3>
-    <ul>
-      <li><b>Account.</b> Any account that can play the tune, read-only accounts included.</li>
-      <li><b>Setting.</b> <b>Offer Logic Pro and MIDI exports</b> (Settings → <b>Library options</b>), on by default.</li>
-      <li><b>Software.</b> The project is for Logic Pro 12 and later. GarageBand can't open it; the ZIP's
-        <i>README.txt</i> says how to use the files there.</li>
-      <li><b>Disk space.</b> A Logic Pro project ZIP can run to hundreds of MB.</li>
+    <div class="h-goal"><svg class="i" aria-hidden="true"><use href="icons.svg#check"/></svg>
+      <span><small>You'll have</small>An Amiga module's channels as separate FLAC files, its notes as MIDI, and a ready-made Logic Pro project.</span></div>
+    <ul class="facts h-need">
+      <li class="h-lbl">You need</li>
+      <li><svg class="i" aria-hidden="true"><use href="icons.svg#user"/></svg><b>any account</b>, read-only too</li>
+      <li><svg class="i" aria-hidden="true"><use href="icons.svg#gear"/></svg><b>Offer Logic Pro and MIDI exports</b> on (default)</li>
+      <li><svg class="i" aria-hidden="true"><use href="icons-b.svg#daw"/></svg><b>Logic Pro 12</b> or later</li>
+      <li><svg class="i" aria-hidden="true"><use href="icons-b.svg#zip"/></svg>room for a ZIP of <b>hundreds of MB</b></li>
     </ul>
+    <div class="b-fan" role="img" aria-label="One module fans out into channel stems, instrument stems, a MIDI file and a Logic Pro project">
+      <div class="src">
+        <svg class="i" aria-hidden="true"><use href="icons.svg#music"/></svg>
+        <h4>space_debris</h4>
+        <p>Captain · ProTracker module</p>
+        <div class="eq" aria-hidden="true"><i style="--d:0s"></i><i style="--d:.3s"></i><i style="--d:.15s"></i><i style="--d:.45s"></i><i style="--d:.2s"></i><i style="--d:.6s"></i></div>
+      </div>
+      <svg class="wires" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
+        <path class="base" d="M0 50 C50 50 50 12.5 100 12.5"/><path class="base" d="M0 50 C50 50 50 37.5 100 37.5"/><path class="base" d="M0 50 C50 50 50 62.5 100 62.5"/><path class="base" d="M0 50 C50 50 50 87.5 100 87.5"/>
+        <path class="pulse" pathLength="100" style="--c:#6bc8f0;--d:0s" d="M0 50 C50 50 50 12.5 100 12.5"/>
+        <path class="pulse" pathLength="100" style="--c:#ef6b8d;--d:.4s" d="M0 50 C50 50 50 37.5 100 37.5"/>
+        <path class="pulse" pathLength="100" style="--c:#50ff8c;--d:.8s" d="M0 50 C50 50 50 62.5 100 62.5"/>
+        <path class="pulse" pathLength="100" style="--c:#b48cff;--d:1.2s" d="M0 50 C50 50 50 87.5 100 87.5"/>
+      </svg>
+      <span class="down" aria-hidden="true"></span>
+      <ul class="outs">
+        <li><div class="out" style="--c:#6bc8f0"><svg class="i" aria-hidden="true"><use href="icons-b.svg#stems"/></svg><b>Channel stems (ZIP)</b><code>a FLAC file per channel + the full mix</code></div></li>
+        <li><div class="out" style="--c:#ef6b8d"><svg class="i" aria-hidden="true"><use href="icons-b.svg#wave"/></svg><b>Instrument stems (ZIP)</b><code>a FLAC file per instrument</code></div></li>
+        <li><div class="out" style="--c:#50ff8c"><svg class="i" aria-hidden="true"><use href="icons-b.svg#midi"/></svg><b>MIDI file</b><code>the notes</code></div></li>
+        <li><div class="out" style="--c:#b48cff"><svg class="i" aria-hidden="true"><use href="icons-b.svg#daw"/></svg><b>Logic Pro project (ZIP)</b><code>… - Notes.logicx · … - Instruments.logicx</code></div></li>
+      </ul>
+    </div>
 
-    <h3>Steps</h3>
-    <ol class="steps" role="list">
-      <li><b>Play a module.</b> Search <code>source:modland format:mod</code> (add a title, for example
-        <code>space_debris</code>) and double-click a module.</li>
-      <li><b>Open Track Info.</b> Right-click the module and choose <b>Get info</b>.
-        <figure style="max-width:575px;margin:22px auto"><div class="frame"><div class="chrome"><i></i><i></i><i></i></div><img src="img/67-uc-stems-getinfo.png" alt="The track list with space_debris playing and its right-click menu open; Get info marked 2" width="575" height="559" decoding="async" loading="lazy"></div><figcaption>Right-click → <b>Get info</b>.</figcaption></figure></li>
-      <li><b>Open the Voices tab.</b> SID tunes, console chiptunes, AdLib tunes and tracker modules have it. Each row
-        is a channel with a scope and <b>M</b> and <b>S</b> keys.</li>
-      <li><b>Listen to a channel.</b> <b>S</b> solos a channel and <b>M</b> mutes it; <b>All channels</b> (other tunes: <b>All
-        voices</b>) goes back to the full mix.
-        <div class="fig-2"><figure style="max-width:720px;margin:22px 0"><div class="frame"><div class="chrome"><i></i><i></i><i></i></div><img src="img/68-uc-stems-voices.png" alt="Track Info for space_debris on the Voices tab, marked 3: Playing with channels muted and All channels; the save row with Channel stems (ZIP), Instrument stems (ZIP), Logic Pro project (ZIP) and MIDI file, marked 5; four channel rows with scopes, channel 1&#x27;s S key pressed, marked 4" width="720" height="511" decoding="async" loading="lazy"></div><figcaption>Channel 1 soloed.</figcaption></figure><figure style="max-width:720px;margin:22px 0"><div class="frame"><div class="chrome"><i></i><i></i><i></i></div><img src="img/68b-uc-stems-voices-retro.png" alt="The same Voices tab in the Retro hi-fi style, with the same markers 3, 4 and 5" width="720" height="555" decoding="async" loading="lazy"></div><figcaption>The same tab in Retro hi-fi.</figcaption></figure></div></li>
-      <li><b>Save.</b> On the save row, <b>Channel stems (ZIP)</b> saves a FLAC file per channel (other tunes:
-        <b>Download all stems (ZIP)</b>), <b>Instrument stems (ZIP)</b> one per instrument (a module of several instruments), and <b>MIDI file</b> the
-        notes. A row's own save key saves that channel alone. For the project, press <b>Logic Pro project
-        (ZIP)</b>.</li>
-      <li><b>Wait for the export.</b> The tab's export line counts the files, then reads <i>Sent to your
-        downloads:</i> with the ZIP's name, size and contents, and keeps <b>Download again</b> for 14 minutes.
-        <figure style="max-width:406px;margin:22px auto"><div class="frame"><div class="chrome"><i></i><i></i><i></i></div><img src="img/69-uc-stems-done.png" alt="The Voices tab&#x27;s export line: Sent to your downloads: Captain - space_debris - LogicPro (616.9 MB), two Logic Pro projects, the full mix, the MIDI file and the source file; Download again marked 6" width="406" height="135" decoding="async" loading="lazy"></div><figcaption>The finished export.</figcaption></figure></li>
-      <li><b>Open it in Logic Pro.</b> Unzip it and open <i>Artist - Title - Notes.logicx</i> (an audio track per
-        channel cut at the notes, and the notes as MIDI tracks) or <i>Artist - Title - Instruments.logicx</i> (the
-        MIDI tracks with their instruments loaded).</li>
+    <ol class="h-steps">
+      <li><span class="h-n" aria-hidden="true">1</span><div class="h-step">
+        <div class="h-txt"><h3><span class="sr-only">Step 1: </span>Play a module</h3>
+          <p>Search <code>source:modland format:mod</code>, add a title such as <code>space_debris</code>, double-click a module.</p></div></div></li>
+      <li><span class="h-n" aria-hidden="true">2</span><div class="h-step">
+        <div class="h-txt"><h3><span class="sr-only">Step 2: </span>Open Track Info</h3>
+          <p>Right-click the module → <b>Get info</b>.</p></div>
+        <figure style="max-width:575px"><div class="frame"><div class="chrome"><i></i><i></i><i></i></div><img src="img/67-uc-stems-getinfo.png" alt="The track list with space_debris playing and its right-click menu open; Get info marked 2" width="575" height="559" decoding="async" loading="lazy"></div></figure></div></li>
+      <li><span class="h-n" aria-hidden="true">3</span><div class="h-step">
+        <div class="h-txt"><h3><span class="sr-only">Step 3: </span>Open the Voices tab</h3>
+          <p>A row per channel, with a scope and <b>M</b> / <b>S</b> keys.</p></div></div></li>
+      <li><span class="h-n" aria-hidden="true">4</span><div class="h-step">
+        <div class="h-txt"><h3><span class="sr-only">Step 4: </span>Listen to a channel</h3>
+          <p><b>S</b> solos, <b>M</b> mutes; <b>All channels</b> brings the full mix back.</p></div>
+        <div class="fig-2 h-stack"><figure><div class="frame"><div class="chrome"><i></i><i></i><i></i></div><img src="img/68-uc-stems-voices.png" alt="Track Info for space_debris on the Voices tab, marked 3: Playing with channels muted and All channels; the save row with Channel stems (ZIP), Instrument stems (ZIP), Logic Pro project (ZIP) and MIDI file, marked 5; four channel rows with scopes, channel 1's S key pressed, marked 4" width="720" height="511" decoding="async" loading="lazy"></div><figcaption>Modern</figcaption></figure><figure><div class="frame"><div class="chrome"><i></i><i></i><i></i></div><img src="img/68b-uc-stems-voices-retro.png" alt="The same Voices tab in the Retro hi-fi style, with the same markers 3, 4 and 5" width="720" height="555" decoding="async" loading="lazy"></div><figcaption>Retro hi-fi</figcaption></figure></div></div></li>
+      <li><span class="h-n" aria-hidden="true">5</span><div class="h-step">
+        <div class="h-txt"><h3><span class="sr-only">Step 5: </span>Save</h3>
+          <p>Press a key on the save row (above). A row's own save key saves that channel alone.</p></div></div></li>
+      <li><span class="h-n" aria-hidden="true">6</span><div class="h-step">
+        <div class="h-txt"><h3><span class="sr-only">Step 6: </span>Wait for the export</h3>
+          <p>The line counts the files, then reads <i>Sent to your downloads:</i> and keeps <b>Download again</b> for 14 minutes.</p></div>
+        <figure style="max-width:406px"><div class="frame"><div class="chrome"><i></i><i></i><i></i></div><img src="img/69-uc-stems-done.png" alt="The Voices tab's export line: Sent to your downloads: Captain - space_debris - LogicPro (616.9 MB), two Logic Pro projects, the full mix, the MIDI file and the source file; Download again marked 6" width="406" height="135" decoding="async" loading="lazy"></div></figure></div></li>
+      <li><span class="h-n" aria-hidden="true">7</span><div class="h-step">
+        <div class="h-txt"><h3><span class="sr-only">Step 7: </span>Open it in Logic Pro</h3>
+          <p>Unzip; open <i>… - Notes.logicx</i> (an audio track per channel, cut at the notes, + MIDI tracks) or <i>… - Instruments.logicx</i> (MIDI with instruments loaded).</p></div></div></li>
     </ol>
 
-    <h3>Check that it works</h3>
-    <p>The folder <i>Artist - Title - LogicPro</i> holds <i>Artist - Title - Notes.logicx</i>, <i>Artist - Title -
-      Instruments.logicx</i>, <i>Artist - Title.mid</i>, <i>00 Full mix.flac</i>, <i>README.txt</i>, <i>About these
-      files.txt</i> and <i>Source/</i>.</p>
-
-    <h3>If something is off</h3>
-    <ul>
-      <li><b>No Voices tab:</b> the format has no mixer — the Amiga player formats uade plays, MED 2–4 modules,
-        early DSIK modules, Imago Orpheus modules and modules longer than 30 minutes.</li>
-      <li><b>The tab asks you to play the tune:</b> press <b>Play</b> on the tab.</li>
-      <li><b>No Logic Pro project or MIDI file key:</b> <b>Offer Logic Pro and MIDI exports</b> is off. The Voices tab's <b>MIDI
-        file</b> is for tracker modules.</li>
-      <li><b>The browser blocked the download:</b> press <b>Download again</b> in the export line.</li>
-      <li><b>A channel has no file:</b> a channel that is silent all through the tune gets none.</li>
-      <li><b>An audio track per instrument:</b> set <b>Logic Pro export: audio tracks</b> to <b>Per channel and
-        instrument</b> (gear → <b>Playback</b>). It is saved in this browser.</li>
-    </ul>
-
-    <h3>Related</h3>
-    <p><a href="index.html#voices-save">Save audio and stems</a> · <a href="index.html#voices-logic">Logic Pro project and MIDI file</a> ·
-      <a href="index.html#settings-daw">Logic Pro and MIDI exports</a> · <a href="index.html#search-options">Search options</a></p>
+    <div class="h-result">
+      <h3><svg class="i" aria-hidden="true"><use href="icons.svg#check"/></svg>In the folder <i>Artist - Title - LogicPro</i></h3>
+      <ul class="h-files">
+        <li style="--c:#b48cff">Artist - Title - Notes.logicx</li>
+        <li style="--c:#b48cff">Artist - Title - Instruments.logicx</li>
+        <li style="--c:#50ff8c">Artist - Title.mid</li>
+        <li style="--c:#f0722a">00 Full mix.flac</li>
+        <li style="--c:#828a98">README.txt</li>
+        <li style="--c:#828a98">About these files.txt</li>
+        <li style="--c:#6bc8f0">Source/</li>
+      </ul>
+    </div>
+    <div class="more">
+      <a href="reference.html#ref-uc-stems"><svg class="i" aria-hidden="true"><use href="icons.svg#warn"/></svg>If something is off</a>
+      <a href="reference.html#ref-stems"><svg class="i" aria-hidden="true"><use href="icons.svg#book"/></svg>Every save key</a>
+      <a href="reference.html#ref-stems-zip"><svg class="i" aria-hidden="true"><use href="icons.svg#book"/></svg>What a ZIP holds</a>
+      <a href="reference.html#ref-logic"><svg class="i" aria-hidden="true"><use href="icons.svg#book"/></svg>The Logic Pro projects</a>
+      <a href="reference.html#ref-midi-file"><svg class="i" aria-hidden="true"><use href="icons.svg#book"/></svg>The MIDI file</a>
+    </div>
   </section>
 
   <section class="center" style="border-top:1px solid var(--border)">
@@ -344,6 +365,8 @@
   <span>SoniqBoom · <a href="https://github.com/SFCyris/SoniqBoom">github.com/SFCyris/SoniqBoom</a></span>
   <span class="muted">© 2026 S.F. Cyris · AGPL-3.0-or-later</span>
 </div></footer>
+<script src="kit.js"></script>
+<script src="kit-h.js"></script>
 <script src="electrons.js"></script>
 </body>
 </html>

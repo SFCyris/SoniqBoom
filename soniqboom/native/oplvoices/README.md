@@ -120,9 +120,11 @@ sh soniqboom/native/oplvoices/build.sh DEST_DIR
 One C++11 file linked against libadplug and libbinio, found with
 `pkg-config adplug` (or `ADPLUG_CFLAGS` / `ADPLUG_LIBS`): Homebrew `adplug`,
 Debian / Ubuntu `libadplug-dev`.  Nothing is downloaded.  `install.sh` and
-the Docker build run it.  (libadplug's Nuked OPL3 functions are C; AdPlug
-2.4's `nukedopl.h` says so, Debian's 2.3.3 doesn't — `oplvoices.cpp` includes
-it inside `extern "C"`, without which the Debian build fails to link.)
+the Docker build run it (the Docker build against the AdPlug 2.4 it builds
+from source — the libadplug its adplay uses).  (libadplug's Nuked OPL3
+functions are C; AdPlug 2.4's `nukedopl.h` says so, Debian's 2.3.3 doesn't —
+`oplvoices.cpp` includes it inside `extern "C"`, without which the Debian
+build fails to link.)
 
 ## Licence
 

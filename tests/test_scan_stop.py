@@ -582,7 +582,7 @@ async def _rated(tmp, store, name="song.wav"):
     root = _lib(tmp / "lib", [name])
     assert await scanner._run_scan([str(root)]) is True
     old = _id_of(store, name)
-    store.set_rating(old, 5)
+    store.set_rating(old, 5, uid="")
     store.record_play(old, uid="u1")
     store.update_track_fields(old, {"added_at": 1_000_000})     # (indexed long ago)
     return root, old
@@ -599,7 +599,7 @@ async def test_a_file_renamed_and_read_by_a_stopped_scan_takes_its_user_data_at_
     assert _names(store) == {"renamed.wav"}            # paired: the old row went
     new = _id_of(store, "renamed.wav")
     assert old not in store._tracks
-    assert store.get_rating(new) == 5
+    assert store.get_rating(new, uid="") == 5
     assert store.get_play_stats(new, uid="u1")["count"] == 1
     assert store._tracks[new].get("added_at") == 1_000_000     # (not new to the library)
     _assert_idle(store)
@@ -609,7 +609,7 @@ async def test_a_file_renamed_and_read_by_a_stopped_scan_takes_its_user_data_at_
     st["block"] = set()
     assert await scanner._run_scan([str(root)]) is True
     assert _names(store) == {"renamed.wav", "slow.wav"}
-    assert store.get_rating(new) == 5
+    assert store.get_rating(new, uid="") == 5
     assert store.get_play_stats(new, uid="u1")["count"] == 2
 
 
@@ -626,7 +626,7 @@ async def test_a_stopped_scan_pairs_a_move_in_a_root_it_read_whole_before_the_st
     st["block"] = {"b_slow.wav"}
     await _stop_mid_extraction(store, st, [ra, rb], queued=False)   # (A, then B)
     assert _names(store) == {"a_renamed.wav", "b1.wav"}
-    assert store.get_rating(_id_of(store, "a_renamed.wav")) == 5
+    assert store.get_rating(_id_of(store, "a_renamed.wav"), uid="") == 5
     _assert_idle(store)
 
 
@@ -646,8 +646,8 @@ async def test_a_stopped_scan_never_takes_a_copy_for_a_move(env):
     st["block"] = {"slow.wav"}
     await _stop_mid_extraction(store, st, [root])
     assert _names(store) == {"song.wav", "copy.wav", "gone.wav"}
-    assert old in store._tracks and store.get_rating(old) == 5
-    assert store.get_rating(_id_of(store, "copy.wav")) == 0
+    assert old in store._tracks and store.get_rating(old, uid="") == 5
+    assert store.get_rating(_id_of(store, "copy.wav"), uid="") == 0
     _assert_idle(store)
 
 
@@ -669,8 +669,8 @@ async def test_a_stopped_scan_never_pairs_a_look_alike_for_an_unread_move(env):
     assert os.path.getsize(root / "other.wav") == os.path.getsize(root / "zz" / "renamed.wav")
     st["block"] = {"renamed.wav"}
     await _stop_mid_extraction(store, st, [root])
-    assert old in store._tracks and store.get_rating(old) == 5
-    assert store.get_rating(_id_of(store, "other.wav")) == 0
+    assert old in store._tracks and store.get_rating(old, uid="") == 5
+    assert store.get_rating(_id_of(store, "other.wav"), uid="") == 0
     _assert_idle(store)
 
 # ── Stop × the background duplicate re-group (r1-fix-be #4) ────────────────

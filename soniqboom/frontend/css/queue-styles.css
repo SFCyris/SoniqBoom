@@ -88,7 +88,7 @@
 .qx-ann { display: none; }
 .qx-ann.on {
   display: inline-block;
-  font-size: 10px; font-weight: 700; letter-spacing: 0.04em; line-height: 14px;
+  font-size: var(--fs-10); font-weight: 700; letter-spacing: 0.04em; line-height: 14px;
   padding: 1px 6px; border-radius: 4px;
   color: var(--qx-on);
   border: 1px solid color-mix(in srgb, var(--qx-on) 50%, transparent);

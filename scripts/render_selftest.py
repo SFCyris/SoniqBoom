@@ -5,7 +5,7 @@
 MDX (mdxrender), GoatTracker (gt2reloc → sidplayfp), FamiTracker (Furnace),
 libxmp (xmprender), Sawteeth (sawteethrender), SoundMon 1.0 (soundmonrender)
 and MIDI (midirender: OPL3, OPN2 — and MT-32 compiled in; no ROMs, so not
-rendered) renderers.
+rendered; FluidSynth on a SoundFont) renderers.
 
 Synthesizes a three-second id-Software IMF tune (an OPL2 voice, twelve
 notes), a three-second MSX KSS (a Z80 init routine that starts one PSG
@@ -18,7 +18,8 @@ module (eight notes on a square-wave sample — xmprender's check: libxmp
 loads and mixes it), a Sawteeth song (two channels, eight sawtooth
 notes), a SoundMon 1.0 module (eight notes on a square-wave sample) and a
 Standard MIDI file plus the same song as a DMX MUS (eight
-piano notes — midirender plays each on OPL3 and OPN2), renders
+piano notes — midirender plays each on OPL3 and OPN2, FluidSynth the MIDI
+file on the General-MIDI SoundFont), renders
 each as the server does — AdLib at the OPL chip's own rate piped into
 ffmpeg's resampler when ffmpeg is found (``adlib_pipeline``, the same
 command as ``stream._adlib_cmd``; a test keeps them equal); a GoatTracker
@@ -30,8 +31,9 @@ Usage: ``python scripts/render_selftest.py [--adplay PATH] [--kssrender PATH]
 [--dsfrender PATH] [--milkyrender PATH] [--mlrender PATH] [--mdxrender PATH]
 [--gt2reloc PATH] [--sidplayfp PATH] [--sunvoxrender PATH] [--furnace PATH]
 [--xmprender PATH] [--sawteethrender PATH] [--soundmonrender PATH]
-[--midirender PATH] [--only NAME]
-[--examples DIR]`` (a renderer not given is looked up on PATH;
+[--midirender PATH] [--fluidsynth PATH] [--soundfont SF2] [--only NAME]
+[--examples DIR]`` (``--soundfont``: FluidSynth's SoundFont, by default
+``$SONIQBOOM_DEFAULT_SOUNDFONT`` or Debian's FluidR3_GM.sf2) (a renderer not given is looked up on PATH;
 one not found fails).
 
 sunvoxrender gets no synthesized project: without ``--examples`` it must
@@ -477,12 +479,13 @@ def goat_convert(gt2reloc: str, song: str, work: str) -> "tuple[str | None, str]
 def main() -> int:
     names = ("adplay", "kssrender", "dsfrender", "milkyrender", "mlrender", "mdxrender",
              "gt2reloc", "sunvoxrender", "furnace", "xmprender", "sawteethrender",
-             "soundmonrender", "midirender")
+             "soundmonrender", "midirender", "fluidsynth")
     ap = argparse.ArgumentParser()
     for name in names + ("sidplayfp",):
         ap.add_argument(f"--{name}")
     ap.add_argument("--only", choices=names)
     ap.add_argument("--examples", help="a folder of example songs to render")
+    ap.add_argument("--soundfont", help="the SoundFont FluidSynth plays the MIDI file on")
     a = ap.parse_args()
     found = {name: getattr(a, name) or shutil.which(name) for name in names + ("sidplayfp",)}
     found["furnace"] = a.furnace or shutil.which("furnace-headless") or shutil.which("furnace")
@@ -593,6 +596,21 @@ def main() -> int:
                 errors.append("midirender: built without MT-32 (libmt32emu)")
             else:
                 print("midirender: ok — MT-32 compiled in")
+        if wanted("fluidsynth"):          # (as the server: stream._render_midi)
+            sf = (a.soundfont or os.environ.get("SONIQBOOM_DEFAULT_SOUNDFONT")
+                  or "/usr/share/sounds/sf2/FluidR3_GM.sf2")
+            if not os.path.isfile(sf):
+                errors.append(f"fluidsynth: no SoundFont at {sf}")
+            else:
+                src = os.path.join(tmp, "selftest-fs.mid")
+                with open(src, "wb") as fh:
+                    fh.write(midi_tune())
+                out = os.path.join(tmp, "midi-fluidsynth.wav")
+                err = render("fluidsynth (MIDI on a SoundFont)",
+                             [found["fluidsynth"], "-ni", "-a", "file", "-T", "wav", "-F", out,
+                              sf, src], out, min_db=-45.0)
+                if err:
+                    errors.append(err)
         examples = sorted(os.listdir(a.examples)) if a.examples else []
 
         def goat(label: str, song: str) -> None:

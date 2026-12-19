@@ -192,7 +192,8 @@ function _dismissToast(el) {
 // under way: info's colour), 'ok' (done: the success green) or 'error' (the
 // error colour, read out at once — the assertive region); ``data-kind`` on
 // the toast (the Retro lamp).  ``hide: true`` — a second key, Hide, that
-// only removes the toast (what it follows goes on).
+// only removes the toast (what it follows goes on).  ``className``: a class
+// more on the toast (``sb-toast-tip``: a tip, css/app.css).
 function _emitActionToast(msg, label, onAction, ms = 15000, opts = {}) {
   if (!msg || !label) return;
   const closable = opts?.closable !== false;
@@ -203,7 +204,8 @@ function _emitActionToast(msg, label, onAction, ms = 15000, opts = {}) {
   const ae = document.activeElement;
   let returnTo = (ae && ae !== document.body) ? ae : null;
   const el = document.createElement('div');
-  el.className = 'sb-toast sb-toast-action';
+  const extraCls = typeof opts?.className === 'string' ? opts.className.trim() : '';
+  el.className = 'sb-toast sb-toast-action' + (extraCls ? ` ${extraCls}` : '');
   el.dataset.kind = kind;
   el._sbSeq = ++_toastSeq;
   if (!closable) el._sbSticky = true;

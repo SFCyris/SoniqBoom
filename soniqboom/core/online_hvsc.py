@@ -881,7 +881,7 @@ async def reconcile_user_data() -> dict:
     """Move user data to the HVSC copy that is in the library (see above).
     Returns ``{"moved": n, "conflicts": n}`` — tunes whose data moved: all
     of it ("moved"), or the part the copy in the library had none of
-    ("conflicts": both copies hold a rating, or one user's plays, of their
+    ("conflicts": both copies hold one user's rating or plays of their
     own).  A tune with nothing left to move is not counted (a later run
     finds nothing to do)."""
     from soniqboom.core import modland_catalog as mc
@@ -892,10 +892,11 @@ async def reconcile_user_data() -> dict:
     loop = asyncio.get_running_loop()
     rels = await loop.run_in_executor(None, _index_rels)
     # (Snapshots on the loop: the store's containers change only here.)
-    # Strong data is kept per container — the library-wide ratings, each
-    # user's plays — and never overwritten: where the target already has its
-    # own, both copies keep theirs (``remap_track_ids(keep_both=True)``).
-    rated = set(store._ratings)                                 # (a waveform is computed)
+    # Strong data is kept per container — each user's ratings and plays —
+    # and never overwritten: where the target already has its own, both
+    # copies keep theirs (``remap_track_ids(keep_both=True)``).  (A waveform
+    # is computed.)
+    rateds = [set(m) for m in store._ratings.values() if isinstance(m, dict) and m]
     # Per user: (the tunes played, the tunes in the history).
     users = [(set(store._play_stats.get(u) or ()),
               {e["track_id"] for e in store._history.get(u) or ()
@@ -924,13 +925,14 @@ async def reconcile_user_data() -> dict:
             # user's history entries (unless that user played both copies:
             # they stay with that user's plays), or an entry that only points
             # at the tune (a playlist's, Subsonic's: it always follows).
-            movable = (src in weak or (src in rated and dst not in rated)
+            movable = (src in weak or any(src in r and dst not in r for r in rateds)
                        or any((src in p and dst not in p)
                               or (src in h and not (src in p and dst in p))
                               for p, h in users))
             if not movable:
                 continue
-            if (src in rated and dst in rated) or any(src in p and dst in p for p, _h in users):
+            if (any(src in r and dst in r for r in rateds)
+                    or any(src in p and dst in p for p, _h in users)):
                 conflicts += 1
             mapping[src] = dst
         return mapping, conflicts

@@ -173,8 +173,10 @@ def test_the_scan_lists_the_songs_that_play_and_defaults_to_the_first_of_them():
 # ── Keys and the renderer's arguments ───────────────────────────────────────
 
 def _baseline_midi_key(track_id: str, variant: str) -> str:
-    """The MIDI key every render had before (conversion_cache._cache_key 2.4.0)."""
-    return f"{track_id}__sf{hashlib.sha256(variant.encode()).hexdigest()[:8]}"
+    """The MIDI key every render had before (conversion_cache._cache_key 2.4.0),
+    a FluidSynth render's with its revision after it (``FLUIDSYNTH_REV``)."""
+    key = f"{track_id}__sf{hashlib.sha256(variant.encode()).hexdigest()[:8]}"
+    return key if variant.startswith("midirender:") else f"{key}__fs{cc.FLUIDSYNTH_REV}"
 
 
 def test_single_song_and_other_midi_keys_are_byte_identical_and_tunes_are_keyed_apart():

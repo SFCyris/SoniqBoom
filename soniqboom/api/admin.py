@@ -1570,10 +1570,11 @@ async def admin_import(
         data = payload.get("data", {})
         if not (data.get("tracks") if isinstance(data, dict) else None) and store.track_count():
             raise HTTPException(400, "This backup holds no tracks — the library was left as it is.")
-        # Per-user data (plays, history) lands on this server's accounts by
-        # user name; a user with no account here keeps it aside until one
-        # exists (never given to the importing admin), and an older backup's
-        # shared data goes to this server's legacy owner.
+        # Per-user data (plays, history, ratings) lands on this server's
+        # accounts by user name; a user with no account here keeps it aside
+        # until one exists (never given to the importing admin), and an older
+        # backup's shared data goes to this server's legacy owner — its shared
+        # ratings to every account here.
         from soniqboom.core.user_data import claim_accounts
         from soniqboom.core.users import legacy_owner_id
         try:
@@ -1585,7 +1586,8 @@ async def admin_import(
         try:
             data = import_backup_state(payload, accounts=claim_accounts(users),
                                        legacy_owner=legacy_owner_id(users) or "",
-                                       favorites_out=favorites)
+                                       favorites_out=favorites,
+                                       account_ids=[u.id for u in users])
         except DatabaseVersionError as exc:
             raise HTTPException(400, str(exc))
         populate_store(data)

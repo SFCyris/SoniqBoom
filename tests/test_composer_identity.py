@@ -368,7 +368,7 @@ def test_cold_then_warm_then_a_write_with_another_input(lib):
         assert c is not a and len(calls) == 2
         assert {r["composer"]: r["count"] for r in s.aggregate_facet("composer")}["Rob Hubbard"] == 4
         # a write no identity reads (a rating) builds nothing
-        s.set_rating(next(iter(c.by_key["rob hubbard"].ids)), 5)
+        s.set_rating(next(iter(c.by_key["rob hubbard"].ids)), 5, uid="")
         assert s.composer_index() is c and len(calls) == 2
     finally:
         composers.build_from = real

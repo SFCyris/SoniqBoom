@@ -286,6 +286,25 @@ def test_a_pre_110_vgm_shares_the_ym2413_field(tmp_path):
     assert vgm_needs_other_engine(p) is False
 
 
+@pytest.mark.parametrize("gz", [False, True])
+@pytest.mark.parametrize("music,want", [
+    (b"\x50\x9f\x61\x10\x00\x62\x51\x10\x20", True),              # YM2413: libgme refuses it
+    (b"\x4f\xff\x67\x66\x00\x02\x00\x00\x00\x52\x52\x51\x0e\x00", True),  # (a data block is no command)
+    (b"\x50\x9f\x52\x28\x00\x51\x10\x20", False),                # YM2612: libgme plays it
+    (b"\x50\x51\x53\x28\x00", False),                           # (0x51 as a PSG value)
+    (b"\x54\x08\x00", True),                                    # YM2151
+    (b"\x50\x9f\x66\x51\x10\x20", False),                        # nothing after the end counts
+])
+def test_a_pre_110_vgm_tells_its_fm_chip_by_its_first_write(tmp_path, music, want, gz):
+    """Before 1.10 one clock field stands for the YM2413, YM2612 and YM2151:
+    the Master System "(FM)" rips of Out Run (VGM 1.01) went to libgme."""
+    from soniqboom.core.gme_render import vgm_needs_other_engine
+    raw = _vgm({SN: 3579540, YM2413: 3579540}, version=0x101, data_rel=0)[:0x40] + music + b"\x66"
+    p = tmp_path / "t.vgz"
+    p.write_bytes(gzip.compress(raw) if gz else raw)
+    assert vgm_needs_other_engine(p) is want
+
+
 def test_vgm_header_end_bounds_the_chip_fields(tmp_path):
     from soniqboom.core.gme_render import vgm_needs_other_engine
     p = tmp_path / "t.vgm"
@@ -310,7 +329,7 @@ async def test_render_gme_routes_by_chip(tmp_path, monkeypatch, clocks, engine):
     p.write_bytes(_vgm(clocks, gz=True))
     used = []
 
-    async def zx(path, *, kind):
+    async def zx(path, *, kind, stated_s=None):
         used.append("zxtune")
         out = tmp_path / "zx.wav"
         out.write_bytes(b"RIFF")
@@ -325,6 +344,66 @@ async def test_render_gme_routes_by_chip(tmp_path, monkeypatch, clocks, engine):
     out = await stream._render_gme(p)
     out.unlink(missing_ok=True)
     assert used == [engine]
+
+
+def _nes_tone(seconds: int, loop: bool = False) -> bytes:
+    """A VGM of one NES APU tone (pulse 1), ``seconds`` long."""
+    cmds = bytes([0xB4, 0x00, 0xBF, 0xB4, 0x02, 0xFD, 0xB4, 0x03, 0x00,
+                  0xB4, 0x15, 0x01]) + bytes([0x61, 0x44, 0xAC]) * seconds + b"\x66"
+    hdr = bytearray(_vgm({NES: 1789773})[:0x100])
+    struct.pack_into("<I", hdr, 0x04, 0x100 + len(cmds) - 4)
+    struct.pack_into("<I", hdr, 0x18, seconds * 44100)
+    if loop:
+        struct.pack_into("<II", hdr, 0x1C, 0x100 - 0x1C, seconds * 44100)
+    return bytes(hdr) + cmds
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("seconds,stated,want", [
+    (12, 12, 12.0),          # longer than the default length: to its own end
+    (3, 3, 3.0),             # shorter: its own end too
+    (12, 0, 5.0),            # no length stated: cut at the default
+])
+async def test_a_zxtune_vgm_plays_to_the_length_it_states(tmp_path, monkeypatch, seconds, stated, want):
+    if not shutil.which("zxtune123"):
+        pytest.skip("zxtune123 is missing")
+    from soniqboom.api import stream
+    from soniqboom.core import gme_render
+    monkeypatch.setattr(stream.settings, "sid_default_duration", 5)
+    raw = bytearray(_nes_tone(seconds))
+    struct.pack_into("<I", raw, 0x18, stated * 44100)
+    p = tmp_path / "t.vgm"
+    p.write_bytes(raw)
+    assert gme_render.vgm_seconds(bytes(raw)) == (stated or None)
+    out = await stream._render_gme(p)
+    try:
+        assert abs((out.stat().st_size - 44) / 176400 - want) < 0.1
+    finally:
+        out.unlink(missing_ok=True)
+
+
+@pytest.mark.parametrize("loop", [False, True])
+def test_the_scan_lists_a_zxtune_vgm_with_the_length_it_plays(tmp_path, monkeypatch, loop):
+    """Its header's whole length, once through and without a fade — not the
+    chiptune default (and not the loop twice, as libgme plays one)."""
+    from soniqboom.core import gme_render, metadata, repair
+    if not gme_render.is_available():
+        pytest.skip("libgme is missing")
+    data = _nes_tone(400, loop)
+    p = tmp_path / "t.vgz"
+    p.write_bytes(gzip.compress(data))
+    d = metadata._extract_gme(p, "v1")
+    assert (d["duration"], d["tune_lengths"], d["tune_fades"]) == (400.0, [400.0], [0.0])
+    assert repair._read_tune_lengths("gme1", data, 1) == {
+        "duration": 400.0, "tune_lengths": [400.0], "tune_fades": [0.0]}
+
+
+@pytest.mark.parametrize("default,stated,cap", [
+    (300, None, 300), (300, 323.23, 325), (300, 67.2, 300), (60, 166.5, 168), (300, 9000, 3600), (1, None, 5)])
+def test_where_a_zxtune_render_is_cut(monkeypatch, default, stated, cap):
+    from soniqboom.api import stream
+    monkeypatch.setattr(stream.settings, "sid_default_duration", default)
+    assert stream._zxtune_cap_s(stated) == cap
 
 
 @pytest.mark.asyncio

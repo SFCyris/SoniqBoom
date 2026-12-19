@@ -106,7 +106,7 @@
   display: inline-flex; align-items: center; gap: 5px;
   padding: 2px 8px 2px 7px; border-radius: 999px;
   background: var(--st-live); color: #fff;
-  font-size: 10.5px; font-weight: 800; letter-spacing: 0.08em;
+  font-size: var(--fs-10-5); font-weight: 800; letter-spacing: 0.08em;
   box-shadow: 0 2px 6px rgba(0,0,0,0.35);
 }
 .st-live-badge::before {
@@ -129,20 +129,20 @@
 .st-np-lamps { display: none; }
 #stations-view .st-now-title {
   margin: 0;
-  font-size: 26px; line-height: 1.2; font-weight: 700; color: var(--st-text);
+  font-size: var(--fs-26); line-height: 1.2; font-weight: 700; color: var(--st-text);
   white-space: normal;
   display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
 }
-.st-now-empty .st-now-title { font-size: 18px; font-weight: 600; color: var(--st-text-2); }
-.st-np-artist { font-size: 15px; color: var(--st-accent-text); font-weight: 600; min-height: 0; }
+.st-now-empty .st-now-title { font-size: var(--fs-18); font-weight: 600; color: var(--st-text-2); }
+.st-np-artist { font-size: var(--fs-15); color: var(--st-accent-text); font-weight: 600; min-height: 0; }
 .st-np-artist:empty, .st-np-extra:empty { display: none; }
-.st-np-extra { font-size: 12.5px; color: var(--st-text-3); }
+.st-np-extra { font-size: var(--fs-12-5); color: var(--st-text-3); }
 .st-np-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 8px; }
 .st-chip {
   display: inline-flex; align-items: center; gap: 4px;
   height: 22px; padding: 0 9px; border-radius: 999px;
   background: var(--st-chip-bg); border: 1px solid var(--st-chip-border);
-  font-size: 11.5px; font-weight: 600; color: var(--st-text-2); white-space: nowrap;
+  font-size: var(--fs-11-5); font-weight: 600; color: var(--st-text-2); white-space: nowrap;
 }
 .st-chip-q { color: var(--st-text); }
 a.st-chip-link { text-decoration: none; }
@@ -241,11 +241,11 @@ a.st-chip-link:focus-visible { outline: 2px solid var(--state-focus); outline-of
 }
 .st-dial-mhz {
   position: absolute; top: 100%; margin-top: 3px; transform: translateX(-50%);
-  font-size: 10.5px; font-weight: 600; font-variant-numeric: tabular-nums; color: var(--st-text-3);
+  font-size: var(--fs-10-5); font-weight: 600; font-variant-numeric: tabular-nums; color: var(--st-text-3);
 }
 .st-dial-unit {
   position: absolute; right: 100%; margin-right: 22px; top: 100%; margin-top: 3px;
-  font-size: 9.5px; font-weight: 700; letter-spacing: 0.06em; color: var(--st-text-3);
+  font-size: var(--fs-9-5); font-weight: 700; letter-spacing: 0.06em; color: var(--st-text-3);
 }
 .st-dial-names { position: absolute; inset: 0; z-index: 3; pointer-events: none; }   /* the printed names sit over the needle */
 .st-dial-name {
@@ -274,7 +274,7 @@ a.st-chip-link:focus-visible { outline: 2px solid var(--state-focus); outline-of
 .st-dial-needle.st-parked { opacity: 0.35; }
 .st-dial-empty {
   display: none; position: absolute; inset: 0; align-items: center; justify-content: center;
-  font-size: 12.5px; color: var(--st-text-3);
+  font-size: var(--fs-12-5); color: var(--st-text-3);
 }
 .st-dial-none .st-dial-empty { display: flex; }
 .st-dial-none .st-dial-track { display: none; }
@@ -306,13 +306,13 @@ a.st-chip-link:focus-visible { outline: 2px solid var(--state-focus); outline-of
 .st-card-art img { width: 100%; height: 100%; object-fit: cover; }
 .st-card-body { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1 1 auto; }
 .st-card-name {
-  font-size: 13.5px; font-weight: 600; line-height: 1.25; color: var(--st-text);
+  font-size: var(--fs-13-5); font-weight: 600; line-height: 1.25; color: var(--st-text);
   display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical;
   overflow: hidden; overflow-wrap: anywhere;
 }
 .st-card-fav { color: var(--st-fav); }
 .st-card-genre, .st-card-meta {
-  font-size: 11.5px; color: var(--st-text-3);
+  font-size: var(--fs-11-5); color: var(--st-text-3);
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
 .st-card-genre { color: var(--st-text-2); }
@@ -504,7 +504,7 @@ a.st-chip-link:focus-visible { outline: 2px solid var(--state-focus); outline-of
 .st-sig-arc { fill: none; stroke: #2a2116; stroke-width: 1.2; }
 .st-sig-red { fill: none; stroke: #c3120c; stroke-width: 3; }
 .st-sig-ticks line { stroke: #2a2116; stroke-width: 1.3; }
-.st-sig-face text { font: 700 9px var(--st-face, sans-serif); fill: #2a2116; }
+.st-sig-face text { font: 700 var(--fs-9) var(--st-face, sans-serif); fill: #2a2116; }
 :root[data-ui-style="retro"] .st-sig-needle {
   position: absolute; left: 50%; top: 14px; width: 2px; height: 58px; margin-left: -1px;
   background: linear-gradient(180deg, #c3120c, #2a0a06);
@@ -579,7 +579,7 @@ a.st-chip-link:focus-visible { outline: 2px solid var(--state-focus); outline-of
   padding: 6px 9px 7px; border-radius: 4px; cursor: pointer;
   background: var(--st-key-bg); border: 1px solid var(--st-plate-edge); color: var(--st-key-text);
   box-shadow: inset 0 1px 0 rgba(255,255,255,0.13), 0 1px 0 rgba(255,255,255,0.05), 0 3px 4px rgba(0,0,0,0.5);
-  font-size: 10.5px; font-weight: 700; text-align: left;
+  font-size: var(--fs-10-5); font-weight: 700; text-align: left;
 }
 .st-preset:hover:not(:disabled) { background: var(--st-key-bg-hover); }
 .st-preset:active:not(:disabled), .st-preset.on {
@@ -653,7 +653,7 @@ a.st-chip-link:focus-visible { outline: 2px solid var(--state-focus); outline-of
   #stations-view #st-now { gap: 16px; padding: 16px; }
   .st-np-img { width: 96px; height: 96px; font-size: 76px; }
   :root[data-ui-style="retro"] .st-np-img { width: 92px; height: 92px; font-size: 72px; }
-  #stations-view .st-now-title { font-size: 21px; }
+  #stations-view .st-now-title { font-size: var(--fs-21); }
 }
 /* Still one row (art · display · controls), tighter: the faceplate, the
    presets and the dial fit above the player bar of a phone-width window. */
@@ -662,7 +662,7 @@ a.st-chip-link:focus-visible { outline: 2px solid var(--state-focus); outline-of
   .st-np-img { width: 72px; height: 72px; font-size: 56px; }
   :root[data-ui-style="retro"] .st-np-img { width: 72px; height: 72px; font-size: 56px; }
   :root[data-ui-style="retro"] .st-np-main { padding: 9px 11px 8px; }
-  #stations-view .st-now-title { font-size: 18px; }
+  #stations-view .st-now-title { font-size: var(--fs-18); }
   .st-np-artist { font-size: 14px; }
   .st-np-meta { margin-top: 5px; }
   .st-scope, :root[data-ui-style="retro"] .st-scope { height: 40px; margin-top: 7px; }

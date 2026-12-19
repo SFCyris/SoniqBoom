@@ -9,8 +9,9 @@ Three roles gate what they can do:
 * ``admin``    — full access; manages users, settings, library config.
 * ``edit``     — can play, rate, build playlists, edit track metadata.
                   Cannot manage users or change global settings.
-* ``readonly`` — can play, rate, and build *personal* playlists; cannot
-                  edit metadata or settings.
+* ``readonly`` — can play, rate (each account's ratings are its own), and
+                  build *personal* playlists; cannot edit metadata or
+                  settings.
 
 Password storage uses stdlib ``hashlib.scrypt`` (memory-hard, NIST-recommended).
 The stored hash string is self-describing: ``scrypt$N$r$p$<salt_hex>$<key_hex>``.

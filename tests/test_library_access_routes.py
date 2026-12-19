@@ -72,7 +72,8 @@ def _offline_other(L):
 
 def _rate_and_play_hidden(L):
     for tid in L.ids["other"][:2]:
-        L.store.set_rating(tid, 5)
+        L.store.set_rating(tid, 5, uid=L.accts["res"].id)       # (ratings: each account's own)
+        L.store.set_rating(tid, 5, uid=L.accts["adm"].id)
         L.store.record_play(tid, uid=L.accts["res"].id)
         L.store.record_play(tid, uid=L.accts["adm"].id)
 

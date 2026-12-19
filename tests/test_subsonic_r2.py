@@ -548,7 +548,7 @@ def test_main_schedules_startup_enrichment(repo_root):
 def test_highest_album_list_uses_album_ratings(env):
     opera = sx.album_id("Queen", "A Night at the Opera")
     innuendo = sx.album_id("Queen", "Innuendo")
-    env.store.set_rating("m1", 5)                      # "Mixed" via track rating
+    env.store.set_rating("m1", 5, uid=env.user.id)             # "Mixed" via track rating
     env.ok("setRating.view", id=innuendo, rating=4)
     env.ok("setRating.view", id=opera, rating=5)
     ids = [a["id"] for a in env.ok("getAlbumList2.view", type="highest")["albumList2"]["album"]]
@@ -560,6 +560,10 @@ def test_highest_album_list_uses_album_ratings(env):
     env.user = types.SimpleNamespace(id="u9", username="zed", role="admin", enabled=True)
     ids = [a["id"] for a in env.ok("getAlbumList2.view", type="highest")["albumList2"]["album"]]
     assert innuendo not in ids                         # another user's rating
+    assert sx.album_id("mixed band", "mixed") not in ids   # (track ratings: each user's own)
+    env.store.set_rating("m1", 4, uid="u9")
+    ids = [a["id"] for a in env.ok("getAlbumList2.view", type="highest")["albumList2"]["album"]]
+    assert ids == [sx.album_id("mixed band", "mixed")]
 
 
 # ── r2-sub-14 / r2-sub-32: artist info universes and wait budget ─────────────

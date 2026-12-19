@@ -81,16 +81,19 @@ async def import_db(input_path: str) -> None:
     data = payload.get("data", {})
     print(f"Found {len(data.get('tracks', {}))} tracks in archive.")
 
-    # Per-user data (plays, history) lands on this data directory's accounts
-    # by user name; a user with no account here keeps it aside until one
-    # exists, and an older backup's shared data goes to the legacy owner (the
-    # oldest admin; no account yet: the first one).
+    # Per-user data (plays, history, ratings) lands on this data directory's
+    # accounts by user name; a user with no account here keeps it aside until
+    # one exists, and an older backup's shared data goes to the legacy owner
+    # (the oldest admin; no account yet: the first one) — its shared ratings
+    # to every account here.
     data_dir = get_data_dir()
     accounts = accounts_on_disk(data_dir)
     try:
         favorites: dict = {}
         data = import_backup_state(payload, legacy_owner=legacy_owner_id(accounts) or "",
-                                   accounts=claim_accounts(accounts), favorites_out=favorites)
+                                   accounts=claim_accounts(accounts), favorites_out=favorites,
+                                   account_ids=[a["id"] for a in accounts
+                                                if isinstance(a, dict) and a.get("id")])
     except DatabaseVersionError as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         sys.exit(1)

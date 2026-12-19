@@ -997,10 +997,19 @@ def _plays_of(store, uid: str) -> dict:
     return (view(uid) if callable(view) else None) or {}
 
 
+def _ratings_of(store, uid: str | None) -> dict:
+    """User ``uid``'s own track ratings (``store.ratings_view`` — live,
+    read-only) — empty for no user or a minimal stub store (tests) without
+    it."""
+    if not isinstance(uid, str):
+        return {}
+    view = getattr(store, "ratings_view", None)
+    return (view(uid) if callable(view) else None) or {}
+
+
 class _SongCtx:
     """Per-request context for song mapping: the folder-albums flag, the
-    (global) rating map, the caller's play counts, starred songs and
-    bookmarks, and the scan roots client paths are relative to — all O(1)
+    caller's own track ratings, play counts, starred songs and bookmarks, and the scan roots client paths are relative to — all O(1)
     lookups, so decorating a 5,000-song listing adds no per-item store work."""
 
     __slots__ = ("folder_on", "ratings", "starred", "store", "folder_names",
@@ -1022,10 +1031,10 @@ class _SongCtx:
         # with folder albums on) — a listing of tagged songs never pays for it.
         self.cat: _sx.Catalogue | None = None
         self.roots = _sx.scan_roots(store) if store is not None else ()
-        # Minimal stub stores (tests) may lack the private rating / play maps.
+        # Minimal stub stores (tests) may lack the rating / play maps.
         # Live references (never copied); read on the event loop only.
         uid = getattr(user, "id", None)
-        self.ratings = getattr(store, "_ratings", None) or {}
+        self.ratings = _ratings_of(store, uid)
         self.plays = _plays_of(store, uid or "")
         state = _get_state()
         self.starred = state.starred(uid, "song") if uid else {}
@@ -1298,7 +1307,7 @@ class _MemoSong(dict):
 
 
 # The keys ``_song_user`` writes — never part of a cached (shared) fragment.
-_SONG_USER_KEYS = frozenset(("userRating", "starred", "playCount", "played",
+_SONG_USER_KEYS = frozenset(("userRating", "averageRating", "starred", "playCount", "played",
                              "bookmarkPosition"))
 
 
@@ -1606,10 +1615,17 @@ def _composer_is_artist(fmt) -> bool:
 
 def _song_user(out: dict, tid: str, ctx: _SongCtx) -> None:
     """Add the caller's fields for track ``tid`` to ``out`` (in place): the
-    library-wide rating, the caller's play stats, star and bookmark."""
+    caller's own rating, the average of every account's (``averageRating``,
+    one decimal — absent until ``user_data.AVERAGE_MIN_RATERS`` accounts rated
+    it), the caller's play stats, star
+    and bookmark."""
     r = ctx.ratings.get(tid)
     if r:
         out["userRating"] = r
+    avg_of = getattr(ctx.store, "average_rating", None)
+    avg = avg_of(tid) if callable(avg_of) else None
+    if avg:
+        out["averageRating"] = avg[0]
     st = ctx.starred.get(tid)
     if st:
         out["starred"] = _iso(st)
@@ -3466,8 +3482,8 @@ async def get_album_list(
             base = [e for e in base if e.id in ids]
     elif type == "highest" and any(rated.values()):
         # The caller's own album ratings first (best first), then the albums
-        # ranked by their tracks' mean rating — each album once.  Nothing is
-        # added for a user without album ratings (the shared memo below).
+        # ranked by the mean of the caller's own track ratings — each album
+        # once.
         mine = [(r, e) for i, r in rated.items() if r
                 for e in (_resolve_album_entry(store, i, cat),) if e is not None]
         mine.sort(key=lambda x: (-x[0], x[1].name.lower(), x[1].id))
@@ -3599,13 +3615,13 @@ def _genre_ids(cat: _sx.Catalogue, genre: str) -> set[str]:
 
 def _ranked_albums(store, cat: _sx.Catalogue, kind: str, *, uid: str) -> list[_sx.AlbumEntry]:
     """``frequent`` (total plays), ``recent`` (last played) — user ``uid``'s
-    plays — and ``highest`` (mean track rating, library-wide — the shared
-    fallback getAlbumList puts after the caller's own album ratings) album
-    lists.  One pass over the PLAYED / RATED tracks only — not the library —
-    memoised on the snapshot + the store's play / rating sequence (with the
-    user for the play lists), which bump on every play / rating without
-    touching ``_mutation_seq``."""
-    who = "" if kind == "highest" else uid
+    plays — and ``highest`` (the mean of user ``uid``'s own track ratings —
+    what getAlbumList puts after the caller's own album ratings) album lists.
+    One pass over the user's PLAYED / RATED tracks only — not the library —
+    memoised on the snapshot + the store's play / rating sequence and the
+    user, which bump on every play / rating without touching
+    ``_mutation_seq``."""
+    who = uid
     seq = getattr(store, "_rating_seq" if kind == "highest" else "_play_seq", 0)
     key = ("ranked", kind, who, seq)
     hit = cat.memo.get(key)
@@ -3615,7 +3631,7 @@ def _ranked_albums(store, cat: _sx.Catalogue, kind: str, *, uid: str) -> list[_s
         del cat.memo[k]                              # drop superseded rankings
     agg: dict[str, list] = {}
     if kind == "highest":
-        for tid, r in store._ratings.items():
+        for tid, r in _ratings_of(store, uid).items():
             t = store.get_track(tid)
             e = cat.track_entry(t) if t else None
             if e is None or not r:
@@ -6396,9 +6412,10 @@ _SIMILAR_MAX_SEEDS = 5
 
 
 def _rank_key(store, *, uid: str):
-    """Top-songs order: user ``uid``'s play count desc, rating desc, title, id."""
+    """Top-songs order: user ``uid``'s play count desc, their own rating
+    desc, title, id."""
     plays = _plays_of(store, uid)
-    ratings = getattr(store, "_ratings", None) or {}
+    ratings = _ratings_of(store, uid)
 
     def _rank(tid: str):
         tr = store.get_track(tid) or {}
@@ -6455,7 +6472,7 @@ async def _similar_song_scored(raw_id: str, count: int, *,
     store = get_store()
     seeds = _similar_seeds(store, raw_id, uid=uid)
     k = max(1, min(count, 100))
-    ratings = await get_all_ratings()
+    ratings = await get_all_ratings(uid=uid)
     jobs = []
     for i, seed in enumerate(seeds):
         if i:
@@ -6597,7 +6614,7 @@ async def find_sonic_path(
     if not start or not end:
         raise _SubsonicError(70, "Song not found.")
     n = max(2, min(int(count or 25), _SONIC_PATH_MAX))
-    ratings = await get_all_ratings() or {}
+    ratings = await get_all_ratings(uid=user.id) or {}
     waves = store.waveforms_view()
 
     def _score(seed: dict, cands: list, sj, k: int) -> list[dict]:
@@ -7080,13 +7097,11 @@ async def set_rating(
     t: str | None = Query(default=None),
     f: str = Query(default="xml"),
 ):
-    """Song ids: the library-wide track rating the web UI edits (one value per
-    track, shared by all users).  Album / artist ids: the caller's own rating
-    of that album / artist (per user, shown as ``userRating``).  Rating 0
-    removes it.  Same edit-role gate as the web API for both."""
+    """The caller's own rating of a song, album or artist (per user, shown
+    as ``userRating``; a song's also counts in its ``averageRating``) — the
+    same song rating the web UI shows that account.  Rating 0 removes it.
+    Any account may rate, readonly too: a rating is the account's own."""
     user = _require_user_no_cookie(request, sb_session, u, p, s, t)
-    if user.role == "readonly":
-        raise _SubsonicError(50, "Your account is read-only. Ask an admin to upgrade you to 'edit' to rate.")
     if not 0 <= rating <= 5:
         raise _SubsonicError(10, "rating must be between 0 and 5 (0 removes the rating).")
     store = get_store()
@@ -7107,7 +7122,7 @@ async def set_rating(
         raise _SubsonicError(70, "Song not found.")
     # The store API ``core.data.set_rating`` wraps (AOF-journalled; bumps
     # ``_rating_seq`` so rating-ranked views refresh).  Rating 0 removes it.
-    store.set_rating(tid, rating)
+    store.set_rating(tid, rating, uid=user.id)
     return _ok(fmt=f)
 
 

@@ -10,7 +10,9 @@
    #vu-needles.  Loaded after app.css: the rules here override its player-bar
    rules by specificity.  Heights of the transport row (42 px), the icon row
    (36 px) and the volume row stay as in app.css, so the rows keep lining up
-   (.player-center gap 34 / margin-bottom 24, .player-right gap 33 / 16). */
+   (.player-center gap 34 / margin-bottom 24, .player-right gap 33 / 16;
+   Modern above 900 px: its 124 px bar's own spacing, app.css "Modern: the
+   bar's height, and the idle bar"). */
 
 /* ── Modern ─────────────────────────────────────────────────────────────── */
 #player-bar {
@@ -691,12 +693,11 @@
 }
 
 /* ── VU meter, Retro: per-voice LED columns (the needles: vu_needles.js) ──
-   The SAME --vu-level data as the Modern bars / circuit (app.js _drawVU):
+   The SAME --vu-level data as the Modern bars (app.js _drawVU):
    each column is a ladder of LED segments — green, amber over 58 %, red over
    82 % — lit up to the level, the rest unlit lenses.  LED columns read at any
    voice count (4 … 32) where a row of tiny needles would not. */
-:root[data-ui-style="retro"] .vu-meters,
-:root[data-ui-style="retro"] .vu-meters[data-style="circuit"] {
+:root[data-ui-style="retro"] .vu-meters {
   opacity: 0.55;
   gap: 3px;
   padding: 6px 10px 0;
@@ -704,8 +705,7 @@
   border-radius: 0;
 }
 :root[data-ui-style="retro"] .vu-meters.in-modal { opacity: 0.4; padding: 8px 10px 8px; }   /* over Track Info's cover: the art shows through */
-:root[data-ui-style="retro"] .vu-meters .vu-bar,
-:root[data-ui-style="retro"] .vu-meters[data-style="circuit"] .vu-bar {
+:root[data-ui-style="retro"] .vu-meters .vu-bar {
   width: auto;
   align-self: stretch;
   margin: 0;
@@ -726,8 +726,7 @@
 }
 :root[data-theme="light"][data-ui-style="retro"] .vu-meters { opacity: 0.75; }
 :root[data-theme="light"][data-ui-style="retro"] .vu-meters.in-modal { opacity: 0.375; }
-:root[data-ui-style="retro"] .vu-meters .vu-bar:not(.vu-animated),
-:root[data-ui-style="retro"] .vu-meters[data-style="circuit"] .vu-bar:not(.vu-animated) {
+:root[data-ui-style="retro"] .vu-meters .vu-bar:not(.vu-animated) {
   flex: 1 1 auto;
   height: auto !important;
   min-height: 0;
@@ -738,8 +737,6 @@
   -webkit-mask: repeating-linear-gradient(to top, #000 0 4px, transparent 4px 6px);
   mask: repeating-linear-gradient(to top, #000 0 4px, transparent 4px 6px);
 }
-:root[data-ui-style="retro"] .vu-meters[data-style="circuit"] .vu-bar::before,
-:root[data-ui-style="retro"] .vu-meters[data-style="circuit"] .vu-bar::after { content: none; }
 :root[data-ui-style="retro"] .vu-meters .vu-col-label {
   font-family: "DIN Alternate", "DIN Condensed", Bahnschrift, "Arial Narrow", sans-serif;
   letter-spacing: 0.08em;

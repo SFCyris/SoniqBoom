@@ -10,7 +10,7 @@
  * stage pulsing as a signal dot flows through.  Driven by the current
  * format + whether playback is active, via an accessor the caller passes.
  */
-import { registerViz, svgEl, clamp } from './engine.js';
+import { registerViz, svgEl, clamp, textPx } from './engine.js';
 import { TRACKER_FORMAT_NAMES, XMP_FORMAT_NAMES } from '../utils.js';
 
 const VB_W = 440, VB_H = 120;
@@ -99,7 +99,20 @@ export function mountSignalChain(host, getState) {
   let curFmt = null;
   let t = 0;
 
-  const keyOf = st => `${st.format || ''}|${st.renderer || ''}|${st.ext || ''}`;
+  // Retro hi-fi: the 440 × 120 drawing, scaled to the host.  Modern: drawn at
+  // the host's own size, so its names are 11 px on screen (Modern's floor),
+  // each box as wide as its name (up to the room it has).
+  const modern = () => textPx(1) !== 1;
+  // (its layout size — not getBoundingClientRect, which an opening panel's
+  // scale transition shrinks for a moment)
+  const box = () => [Math.round(svg.clientWidth || 0), Math.round(svg.clientHeight || 0)];
+  // (hidden — no box — keeps the drawing it has)
+  const sizeKey = () => {
+    if (!modern()) return 'r';
+    const [w, h] = box();
+    return w > 0 && h > 0 ? `m${w}x${h}` : (curFmt || '').split('|').pop();
+  };
+  const keyOf = st => `${st.format || ''}|${st.renderer || ''}|${st.ext || ''}|${sizeKey()}`;
 
   function render(st) {
     curFmt = keyOf(st);
@@ -107,13 +120,21 @@ export function mountSignalChain(host, getState) {
     ol.textContent = '';
     const steps = chainFor(st.format, st.renderer, st.ext);
     const n = steps.length;
-    const pad = 26, gapw = (VB_W - pad * 2) / n;
+    const [bw0, bh0] = box();
+    const m = modern() && bw0 > 0 && bh0 > 0;
+    const vbW = m ? Math.max(120, bw0) : VB_W;
+    const vbH = m ? Math.max(60, bh0) : VB_H;
+    svg.setAttribute('viewBox', `0 0 ${vbW} ${vbH}`);
+    // (Modern: the speaker takes only its circle's room, the names the rest)
+    const pad = m ? 6 : 26, outW = m ? 46 : 0;
+    const gapw = m ? (vbW - pad * 2 - outW) / Math.max(1, n - 1) : (vbW - pad * 2) / n;
+    const xOf = (i) => (m && i === n - 1 ? pad + gapw * i + outW / 2 : pad + gapw * i + gapw / 2);
     nodes = steps.map((label, i) => {
-      const cx = pad + gapw * i + gapw / 2;
-      const cy = VB_H / 2;
+      const cx = xOf(i);
+      const cy = vbH / 2;
       const isOut = i === n - 1;
       if (i < n - 1) {
-        const nx = pad + gapw * (i + 1) + gapw / 2;
+        const nx = xOf(i + 1);
         svg.appendChild(svgEl('line', {
           x1: cx + 24, y1: cy, x2: nx - 24, y2: cy,
           stroke: '#243043', 'stroke-width': 1.6,
@@ -129,9 +150,20 @@ export function mountSignalChain(host, getState) {
       });
       tx.textContent = isOut ? '🔊' : label;
       if (isOut) tx.setAttribute('style', 'font-size:17px');
+      else if (m) tx.setAttribute('style', 'font-size:11px');
       else if (label.length > 9) tx.setAttribute('style', 'font-size:9px');
       g.append(shape, tx);
       svg.appendChild(g);
+      if (m && !isOut) {
+        // the box fits its name; a name wider than the room is drawn narrower
+        const room = Math.max(24, gapw - 4), fit = room - 8;
+        let w = 0;
+        try { w = tx.getComputedTextLength(); } catch (_) { w = 0; }
+        if (w > fit) { tx.setAttribute('textLength', String(fit)); tx.setAttribute('lengthAdjust', 'spacingAndGlyphs'); w = fit; }
+        const bw = Math.min(room, Math.max(56, w + 14));
+        shape.setAttribute('x', String(cx - bw / 2));
+        shape.setAttribute('width', String(bw));
+      }
       const li = document.createElement('li');
       li.textContent = label;
       ol.appendChild(li);
@@ -141,6 +173,11 @@ export function mountSignalChain(host, getState) {
   }
 
   render(getState());
+  // (Modern draws at the box's own size: a new size, a new drawing)
+  const ro = typeof ResizeObserver === 'function'
+    ? new ResizeObserver(() => { const st = getState(); if (keyOf(st) !== curFmt) render(st); })
+    : null;
+  if (ro) ro.observe(svg);
 
   const ctl = registerViz({
     // trackinfo.js owns this embed's visibility: it hides the whole
@@ -186,7 +223,7 @@ export function mountSignalChain(host, getState) {
   });
 
   return {
-    unregister() { ctl.unregister(); },
+    unregister() { if (ro) ro.disconnect(); ctl.unregister(); },
     rebuild() { render(getState()); ctl.refresh(); },
   };
 }

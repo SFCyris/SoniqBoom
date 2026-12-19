@@ -625,10 +625,14 @@ def _gme_variant(ext: str) -> "str | None":
     lacks) is another render than libgme's, so a libgme render cached before
     is not reused.  A VGM / VGZ (one without a loop ends where its data ends,
     no fade over silence after it) and an NSFe (the fade its ``fade`` chunk
-    states — ``gme_render.tune_fade``) render otherwise since 2.3.0: "e1"."""
+    states — ``gme_render.tune_fade``) render otherwise since 2.3.0: "e1";
+    a VGM / VGZ since 2.5.1, when one ZXTune plays is no longer cut at the
+    chiptune default length: "e2"."""
     if ext == ".kss" and _find_renderer(settings.kssrender_path, "kssrender"):
         return "kss1"
-    if ext in (".vgm", ".vgz", ".nsfe"):
+    if ext in (".vgm", ".vgz"):
+        return "e2"
+    if ext == ".nsfe":
         return "e1"
     return None
 
@@ -755,12 +759,18 @@ _RENDER_SLOTS = _default_render_slots()
 # temp file deleted, nothing reaches the cache; its entry is marked
 # ``stopped`` at once, so a request arriving meanwhile starts a fresh render
 # instead of attaching to the dying one.  With a slot free, an abandoned
-# render still finishes into the cache.  (Progressive SID has its own pool
-# and eviction: ``_evict_oldest_detached``.)
+# render still finishes into the cache — unless it is still running
+# ``_IDLE_STOP_GRACE_S`` after its last listener left (``_reap_idle_renders``,
+# below).  (Progressive SID has its own pool and eviction:
+# ``_evict_oldest_detached``.)
 _ABANDON_GRACE_S = 12.0
 _PREEMPTIBLE: "dict[asyncio.Task, dict]" = {}
 # The background priority of the work in this context (``_PriorityGate``
 # sets it); None = a listener's request.
+# A prewarm a WebKit page asked for (its task inherits it): the play it prepares
+# needs the render's length known (``_sidplayer_measure``).
+_WEBKIT_PREWARM: "contextvars.ContextVar[bool]" = contextvars.ContextVar(
+    "sb_webkit_prewarm", default=False)
 _BG_PRIO: "contextvars.ContextVar[int | None]" = contextvars.ContextVar(
     "soniqboom_bg_render_priority", default=None)
 # The listener a request plays for (``stream_track``: an opaque tag of its
@@ -775,6 +785,12 @@ _CLIENT_PLAYS: "OrderedDict[str, tuple[str, float]]" = OrderedDict()
 # the old track was still being read, does not.
 _MOVED_ON_SLACK_S = 2.0
 _CLIENT_PLAYS_MAX = 4096
+# Listener tags of web player pages (a ``pg`` on their requests — the main
+# page, the phone page, multi-room members: player.js), bounded like
+# ``_CLIENT_PLAYS``.  Such a page says when it plays another track (its next
+# play start) and when it goes away (``page_gone``); while it does neither, a
+# render it left is its paused track (``_idle_left``).
+_PAGED_TAGS: "OrderedDict[str, None]" = OrderedDict()
 
 
 def _current_task_or_none():
@@ -811,7 +827,13 @@ def _client_tag(request, sb_session: "str | None", u: "str | None") -> str:
     raw = "|".join((f"s:{sb_session}" if sb_session else f"u:{u}" if u else "",
                     getattr(client, "host", "") or "", hdrs.get("user-agent", "") or "")
                    + ((f"pg:{page}",) if page else ()))
-    return hashlib.sha1(raw.encode("utf-8", "surrogatepass")).hexdigest()[:16]
+    tag = hashlib.sha1(raw.encode("utf-8", "surrogatepass")).hexdigest()[:16]
+    if page:
+        _PAGED_TAGS[tag] = None
+        _PAGED_TAGS.move_to_end(tag)
+        while len(_PAGED_TAGS) > _CLIENT_PLAYS_MAX:
+            _PAGED_TAGS.popitem(last=False)
+    return tag
 
 
 _FIRST_RANGE_RE = re.compile(r"bytes=0-(\d*)")
@@ -955,10 +977,12 @@ def _abandon_state(entry: dict, now: float, *, by_play: bool = False) -> "tuple[
     return False, left
 
 
-def _stop_render(task, entry: dict, why: str, *, for_play: bool = False) -> None:
+def _stop_render(task, entry: dict, why: str, *, for_play: bool = False,
+                 tag: str = "render slot") -> None:
     """Stop the render ``task`` runs (``entry``).  ``for_play``: a play
     needed its slot — the prewarms that wanted it are retired, so none
-    renders it again behind that play (``conversion_cache.retire_prewarm_wants``)."""
+    renders it again behind that play (``conversion_cache.retire_prewarm_wants``).
+    ``tag``: what the log line says stopped it."""
     entry["stopped"] = True
     if for_play:
         try:
@@ -971,8 +995,8 @@ def _stop_render(task, entry: dict, why: str, *, for_play: bool = False) -> None
             entry["on_stop"]()
         except Exception:                               # noqa: BLE001
             pass
-    log.info("render slot: stopping the %s render of %s — %s",
-             entry["kind"], entry["key"], why)
+    log.info("%s: stopping the %s render of %s — %s",
+             tag, entry["kind"], entry["key"], why)
     task.cancel()
 
 
@@ -1022,11 +1046,120 @@ def _preempt_abandoned_render(slots: "_RenderSlots", waiter: "dict | None" = Non
 
 
 def _poke_slot_waiters() -> None:
-    """A listener left, a client moved on: plays waiting for a slot look again."""
+    """A listener left, a client moved on, a waiter or prewarm stopped
+    wanting a render: plays waiting for a slot look again, and so does the
+    idle stop (``_reap_idle_renders``)."""
     sem = globals().get("_render_sem")
     poke = getattr(sem, "poke", None)
     if poke is not None:
         poke()
+    _schedule_idle_reap(0.0)
+
+
+# ── Renders nobody listens to any more stop (GitHub #52) ───────────────────
+# Above, an abandoned render is stopped only when a play needs its slot; with
+# a slot free it went on to its end — for a tune that never ends (or one
+# capped at 10 minutes) a renderer busy on a core, and its temp WAV growing,
+# long after the listener left.  So a render a LISTENER read (``last_read``
+# set: a stream body was open on it) and that, for ``_IDLE_STOP_GRACE_S``
+# since its last listener left, nobody reads (``listening``) and nobody waits
+# for (``conversion_cache.wanted`` — a prewarm, a blocking client, Track
+# Info, an export … all count) is stopped the same way (``_stop_render``:
+# its process group killed, temp file deleted, nothing cached).  A listener
+# coming back within the grace — a seek, a Range re-request, a reconnect, a
+# quick re-select of the track — attaches to it and keeps it.  A client that
+# moved on to another track does not shorten the grace (it may come straight
+# back): it counts from the later of the last read and the move.  A render
+# nobody ever read (a prewarm, a blocking client's) is never stopped here.
+#
+# A PAUSED web player holds no connection: Chromium closes a paused
+# ``<audio>``'s request ~15 s into the pause and resumes with
+# ``Range: bytes=N-``; WebKit reads in separate ranges with gaps of 10 s and
+# more even while playing.  So while a web player page that read the render
+# (``_PAGED_TAGS``) still has it as its latest play (``_CLIENT_PLAYS``) — it
+# hasn't started another track or gone away (``page_gone``) — the render is
+# kept up to ``_IDLE_PAUSED_BACKSTOP_S`` after the last read (a pause, or a
+# page that died without a word); the 20 s grace applies once every such page
+# has moved on.  Other clients (Subsonic, DLNA, cast, a bare GET) say neither:
+# for them the 20 s grace is all.
+_IDLE_STOP_GRACE_S = 20.0
+_IDLE_PAUSED_BACKSTOP_S = 600.0
+# The pending reap: ``(loop, TimerHandle, when on the loop's clock)``.
+_IDLE_REAP: "list" = [None, None, 0.0]
+
+
+def _idle_left(entry: dict, now: float) -> "float | None":
+    """Seconds until ``entry``'s render may be stopped as idle (<= 0: now);
+    None when it isn't a candidate: no listener ever read it, or someone
+    reads it or waits for it now."""
+    last = entry["state"].get("last_read")
+    if last is None:
+        return None
+    try:
+        if entry["listening"]() or _entry_wanted(entry, False):
+            return None
+    except Exception:                                   # noqa: BLE001
+        return None                                     # can't tell: keep it
+    since = last
+    for tag in list(entry["state"].get("owners") or ()):
+        rec = _CLIENT_PLAYS.get(tag)
+        if rec is None:
+            continue
+        if rec[0] == entry["track_id"]:
+            if tag in _PAGED_TAGS:                      # a page still on this track: paused
+                return _IDLE_PAUSED_BACKSTOP_S - (now - last)
+        else:
+            since = max(since, rec[1])                  # moved on then
+    return _IDLE_STOP_GRACE_S - (now - since)
+
+
+def _reap_idle_renders() -> None:
+    """Stop every render past its idle grace (see above); look again when
+    the next one may be — or, while a render a listener read is still read
+    or wanted by a waiter or prewarm, once a grace from now (a want may
+    lapse, a body may go, without a word).  Synchronous: checks and cancels
+    in one loop step."""
+    _IDLE_REAP[0] = _IDLE_REAP[1] = None
+    now = time.monotonic()
+    soonest = None
+    loop = asyncio.get_running_loop()
+    for task, entry in list(_PREEMPTIBLE.items()):
+        if task.done() or entry["stopped"] or task.get_loop() is not loop:
+            continue
+        left = _idle_left(entry, now)
+        if left is None:
+            if entry["state"].get("last_read") is None:
+                continue                           # no listener has left it yet
+            left = _IDLE_STOP_GRACE_S              # read or wanted: look again later
+        elif left <= 0:
+            try:
+                _stop_render(task, entry, f"no listener for {_IDLE_STOP_GRACE_S:g}s "
+                                          "and nobody waits for it", tag="idle render")
+            except Exception:                           # noqa: BLE001
+                log.warning("idle render: stopping %s failed", entry.get("key"),
+                            exc_info=True)
+            continue
+        soonest = left if soonest is None else min(soonest, left)
+    if soonest is not None:
+        _schedule_idle_reap(soonest)
+
+
+def _schedule_idle_reap(delay: float) -> None:
+    """Run ``_reap_idle_renders`` in ``delay`` s (or sooner, if one is due
+    sooner already).  On the running loop only (a no-op elsewhere)."""
+    if not _PREEMPTIBLE:
+        return
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        return
+    when = loop.time() + max(0.0, delay) + 0.05
+    old_loop, handle, at = _IDLE_REAP
+    if handle is not None and old_loop is loop and not handle.cancelled() and at <= when:
+        return
+    if handle is not None:
+        handle.cancel()
+    _IDLE_REAP[:] = [loop, loop.call_at(when, _reap_idle_renders), when]
 
 
 class _RenderSlots:
@@ -4438,7 +4571,9 @@ async def _render_gme(path: Path, subsong: int = 0, *,
     if (path.suffix.lower() in (".vgm", ".vgz")
             and await _pb(gme_render.vgm_needs_other_engine, path)):
         # A chip libgme can't play would render silence (GitHub #27).
-        return await _render_zxtune_capped(path, kind="VGM")
+        # (to the end its header states, however long)
+        stated = gme_render.vgm_seconds(await _pb(path.read_bytes))
+        return await _render_zxtune_capped(path, kind="VGM", stated_s=stated)
     data = None
     unpacked = False                  # ``data`` is an inflated GYMX, not the file
     if path.suffix.lower() == ".gym":
@@ -5030,6 +5165,13 @@ def _uade_name_routes(member: str, ext: str, track=None) -> bool:
     return (_uade_formats.owned_ext_can_be_amiga(ext)
             and _track_is_amiga_module(track))
 _ADLIB_DEFAULT_TIMEOUT_S = 8 * 60
+# The longest an AdLib render plays: a tune whose player never reports its end
+# (Debian AdPlug 2.3.3's Westwood ADL player loops Dune II forever) stops here,
+# its last ``_ADLIB_CAP_FADE_S`` faded out.  adplay renders ~50x real time, so
+# the cap — not the timeout — is what bounds an endless tune's CPU and temp
+# file (GitHub #52).  Real tunes end well before it.
+_ADLIB_MAX_S = 10 * 60.0
+_ADLIB_CAP_FADE_S = 8.0
 # The length the scan stores for every AdLib tune (it can't know one).
 from soniqboom.core.metadata import _ADLIB_DEFAULT_DURATION as _ADLIB_PLACEHOLDER_S
 # AdPlug OPL emulator core.  adplay defaults to "woody" (DOSBox WoodyOPL — fast
@@ -5152,9 +5294,11 @@ async def _render_adlib_one(binary: str, path: Path, subsong: int,
                             expected_seconds: float = 0.0,
                             min_audible_seconds: float = 0.0) -> Path:
     """Render a single AdLib/OPL subsong to a fresh temp WAV (no audio check),
-    at the chip's own rate resampled to 44.1 kHz (``_adlib_cmd``).
+    at the chip's own rate resampled to 44.1 kHz (``_adlib_cmd``), through
+    ``_tail_render`` whether or not anyone listens: a tune still playing at
+    ``_ADLIB_MAX_S`` is stopped there, its last ``_ADLIB_CAP_FADE_S`` faded.
     ``live_key``: as a live render, copied into a live WAV as it is written
-    (``_tail_render``, which takes ``expected_seconds`` / ``min_audible_seconds``)."""
+    (``expected_seconds`` / ``min_audible_seconds`` as ``_tail_render``'s)."""
     tmp_wav = tempfile.NamedTemporaryFile(dir=_rtmp(), suffix=".wav", delete=False)
     tmp_wav.close()
     if _SOXR_OK is None:
@@ -5162,19 +5306,14 @@ async def _render_adlib_one(binary: str, path: Path, subsong: int,
     cmd = _adlib_cmd(binary, path, subsong, tmp_wav.name)
     piped = cmd[0] == "/bin/sh"
     try:
-        if live_key:
-            return await _tail_render(cmd, Path(tmp_wav.name), live_key, kind="adlib",
-                                      timeout=_ADLIB_DEFAULT_TIMEOUT_S, require_audio=False,
-                                      expected_seconds=expected_seconds,
-                                      min_audible_seconds=min_audible_seconds,
-                                      new_session=piped)
-        await _await_renderer(
-            cmd, Path(tmp_wav.name),
-            timeout=_ADLIB_DEFAULT_TIMEOUT_S, kind="adlib",
-            require_audio=False,    # ``_render_adlib`` tells a missing bank from a corrupt file
-            new_session=piped,
-        )
-        return Path(tmp_wav.name)
+        return await _tail_render(cmd, Path(tmp_wav.name), live_key or None, kind="adlib",
+                                  timeout=_ADLIB_DEFAULT_TIMEOUT_S,
+                                  # ``_render_adlib`` tells a missing bank from a corrupt file
+                                  require_audio=False,
+                                  expected_seconds=expected_seconds if live_key else 0.0,
+                                  min_audible_seconds=min_audible_seconds if live_key else 0.0,
+                                  stop_after_s=_ADLIB_MAX_S, fade_s=_ADLIB_CAP_FADE_S,
+                                  new_session=piped)
     except HTTPException as exc:
         # Through the resampler, a tune adplay decoded nothing of (a missing
         # bank, an unsupported variant) fails in ffmpeg instead of leaving a
@@ -5376,8 +5515,8 @@ async def _render_adlib(path: Path, subsong: int = 0, *,
 
     Output: 44.1 kHz / stereo / 16-bit signed LE — matches the other rendered
     formats so the cache + cast pipeline treat them uniformly.  adplay renders
-    the tune once (AdPlug reports the song's end) then exits; the timeout bounds
-    any endless / looping tune.
+    the tune once (AdPlug reports the song's end) then exits; a tune whose
+    player never reports an end is stopped at ``_ADLIB_MAX_S`` with a fade.
 
     Multi-song AdLib formats (notably Westwood ``.adl`` — Dune II, Kyrandia)
     have an EMPTY subsong 0, with the music in a later subsong.  When the caller
@@ -5397,8 +5536,9 @@ async def _render_adlib(path: Path, subsong: int = 0, *,
         raise HTTPException(
             501,
             "adplay (AdPlug) not installed — AdLib/OPL formats (id IMF, ROL, "
-            "CMF, D00, RAD, …) require it.  Install via 'brew install adplay' "
-            "(macOS) or 'apt install adplug-utils' (Debian/Ubuntu).",
+            "CMF, D00, RAD, …) require it.  Run SoniqBoom's install.sh, which "
+            "installs AdPlug 2.4 (or 'brew install adplay' on macOS, 'apt install "
+            "adplay' on Debian/Ubuntu).",
         )
 
     # DOSBox Raw OPL: adplay's auto-detect only handles DRO v2; the older DRO v1
@@ -5569,6 +5709,9 @@ async def _backfill_rendered_duration(track_id: str, track, wav_path,
             else:
                 from soniqboom.core.store import get_store
                 get_store().update_track_fields(track_id, fields)
+                if "duration" in fields and stored > 0:
+                    # (a stored scrubber waveform is that of the old length)
+                    get_store().forget_waveforms([track_id])
             if "duration" in fields:
                 log.debug("Rendered duration backfilled: %s -> %.2fs", track_id, real)
         return real
@@ -6905,7 +7048,8 @@ async def _render_tracker(path: Path, subsong: int = 0, *,
 # old MED module it renders as 1:03:40 of looping, written at ~360 MB/s):
 # the render is cut at the chiptune default length (``sid_default_duration``)
 # with an 8 s fade, like libgme's capped tunes.  A module that ends earlier
-# keeps its own end.
+# keeps its own end, and one that states a longer length (a VGM) is played to
+# that (``_zxtune_cap_s``).
 _ZXTUNE_POLL_S = 0.02
 _ZXTUNE_FADE_S = 8
 _ZXTUNE_WALL_S = 120.0
@@ -7033,9 +7177,21 @@ async def _run_zxtune_to_cap(cmd: list[str], out: Path, cap_bytes: int, *,
     return capped
 
 
-async def _render_zxtune_capped(path: Path, *, kind: str) -> Path:
+def _zxtune_cap_s(stated_s: "float | None" = None) -> int:
+    """Where a zxtune123 render is cut, in seconds: the chiptune default
+    length, or just past the length the file states when that is longer (the
+    tune then ends by itself)."""
+    cap = max(5, int(settings.sid_default_duration))
+    if stated_s:
+        cap = max(cap, math.ceil(stated_s) + 1)
+    return min(cap, 3600)
+
+
+async def _render_zxtune_capped(path: Path, *, kind: str,
+                                stated_s: "float | None" = None) -> Path:
     """Render ``path`` with zxtune123 to a temp WAV, cut at
-    ``sid_default_duration`` seconds (see above).  zxtune writes the file
+    ``sid_default_duration`` seconds (see above) or at the longer length
+    ``stated_s`` the file states.  zxtune writes the file
     itself (it refuses an existing one, so the temp name is freed before each
     run); the size is watched and the process killed once the cap is reached.
     A run that ends with no audio is tried again (``_ZXTUNE_TRIES``)."""
@@ -7043,8 +7199,9 @@ async def _render_zxtune_capped(path: Path, *, kind: str) -> Path:
     if not binary:
         raise HTTPException(501, f"zxtune123 not installed — {kind} modules require it. "
                                  "Re-run install.sh, or set renderers.zxtune123_path.")
-    cap_s = max(5, min(int(settings.sid_default_duration), 3600))
+    cap_s = _zxtune_cap_s(stated_s)
     cap_bytes = cap_s * 44100 * 4
+    wall_s = _ZXTUNE_WALL_S * max(1.0, cap_s / 600)      # (a long one gets longer)
     tmp_wav = tempfile.NamedTemporaryFile(dir=_rtmp(), suffix=".wav", delete=False)
     tmp_wav.close()
     out = Path(tmp_wav.name)
@@ -7056,7 +7213,7 @@ async def _render_zxtune_capped(path: Path, *, kind: str) -> Path:
                 out.unlink(missing_ok=True)
                 capped = await _run_zxtune_to_cap(
                     [binary, "--silent", "--wav", f"filename={out}", str(path)], out, cap_bytes,
-                    kind=kind, wall_s=_ZXTUNE_WALL_S, slot=False)
+                    kind=kind, wall_s=wall_s, slot=False)
                 if capped or _render_has_audio(out):
                     if attempt > 1:
                         log.debug("zxtune123 rendered %s on try %d", path.name, attempt)
@@ -7219,8 +7376,8 @@ class _LiveWav:
     the file is registered in ``_UADE_LIVE`` and ``audible`` is set once the
     PCM holds sound (``core.silence``) — a listener is attached only then, so
     a tune that plays only silence ends as the cache's 422, never streamed.
-    ``finish`` aligns a render that lands within a second of a promised
-    length to it exactly — so the cached file is byte for byte the resource
+    ``finish`` aligns a render that lands within a second (``align_s``) of a
+    promised length to it exactly — so the cached file is byte for byte the resource
     a live reader was told about — and writes the real header; ``close``
     settles the live entry and, unless the render finished, deletes the
     file."""
@@ -7228,8 +7385,12 @@ class _LiveWav:
     def __init__(self, live_key: "str | None", *, rate: int = 44100,
                  channels: int = 2, expected_seconds: float = 0.0,
                  exact: bool = False, min_audible_seconds: float = 0.0,
-                 max_expected_s: "float | None" = None, float_: bool = False) -> None:
+                 max_expected_s: "float | None" = None, float_: bool = False,
+                 align_s: float = 1.0) -> None:
         self.key = live_key
+        # How far from a promised length a finished render may land and still
+        # be aligned to it (``finish``).
+        self._align_s = max(0.0, float(align_s))
         self.rate, self.channels = int(rate), int(channels)
         # ``float_``: 32-bit IEEE float samples (the tracker renders keep
         # libopenmpt's float output: no clipping, as it mixes) — else 16-bit.
@@ -7352,13 +7513,13 @@ class _LiveWav:
 
     def finish(self) -> Path:
         """The render ended cleanly: align it to a promised length it lands
-        within a second of, write the real header, and return the file."""
+        within ``align_s`` of, write the real header, and return the file."""
         self._fh.close()
         written = self.written
         fb = self.frame_bytes
         if self.exp_frames:
             exp_bytes = self.exp_frames * fb
-            if 0 < abs(written - exp_bytes) <= self.bytes_per_sec:
+            if 0 < abs(written - exp_bytes) <= self._align_s * self.bytes_per_sec:
                 with open(self.path, "r+b") as hf:
                     if written > exp_bytes:
                         hf.truncate(_WAV_HEADER_LEN + exp_bytes)
@@ -7458,7 +7619,8 @@ async def _tail_render(cmd: list[str], src: Path, live_key: "str | None", *, kin
                        stop_after_s: float = 0.0, fade_s: float = 0.0,
                        max_expected_s: "float | None" = None,
                        float_out: bool = False, rate: int = 44100,
-                       new_session: bool = False, stop_on_silence_s: float = 0.0) -> Path:
+                       new_session: bool = False, stop_on_silence_s: float = 0.0,
+                       align_s: float = 1.0) -> Path:
     """Run renderer ``cmd``, which writes a WAV (16-bit PCM, or 32-bit float
     with ``float_out``) to ``src`` as it
     renders, and copy its audio into a live WAV (``_LiveWav`` registered
@@ -7606,7 +7768,8 @@ async def _tail_render(cmd: list[str], src: Path, live_key: "str | None", *, kin
     try:
         live = _LiveWav(live_key, expected_seconds=expected_seconds, exact=exact,
                         min_audible_seconds=min_audible_seconds,
-                        max_expected_s=max_expected_s, float_=float_out, rate=rate)
+                        max_expected_s=max_expected_s, float_=float_out, rate=rate,
+                        align_s=align_s)
         async with _render_sem:
             proc = await _spawn_render(
                 cmd, new_session=new_session,
@@ -7999,8 +8162,14 @@ async def _render_uade_tune(src: Path, *args, **kwargs) -> Path:
         if secs:
             kwargs["stop_after_s"] = secs
             # uade stops on a whole second: the exact length lets the
-            # finished render be trimmed to the song end (``_LiveWav``).
-            if not kwargs.get("expected_seconds"):
+            # finished render be trimmed to the song end (``_LiveWav``).  A
+            # song with a long silence in it ends there instead: only a length
+            # an earlier render had (shorter than the song) is declared.
+            known = float(kwargs.get("expected_seconds") or 0.0)
+            if (not known or known > secs - 1.0) and \
+                    await _ahx_ends_in_silence(src, tune, secs):
+                kwargs["expected_seconds"] = 0.0
+            elif not known:
                 kwargs["expected_seconds"] = secs
         else:
             from soniqboom.core import dm2_length as _dm2
@@ -8120,6 +8289,54 @@ def _hvl_length(binary: str, path: Path, tune: int, hz: float = _AHX_UADE_HZ) ->
         return None
     finally:
         shutil.rmtree(tmpd, ignore_errors=True)
+
+
+# uade ends a render after 20 s of silence (its default ``silence_timeout``)
+# and judges it by the sample: an AHX song whose last pattern stays quiet for
+# minutes before it loops ends there, well before its song end.  The check
+# below looks for less quiet than that and calls more of it quiet: it errs
+# towards finding one, which only leaves the first play's length unknown.
+_AHX_QUIET_S = 15.0
+_AHX_QUIET_PEAK = 656                # 2 % of full scale (uade: 1 %)
+
+
+def _ahx_has_long_silence(binary: str, path: Path, tune: int) -> bool:
+    """Does AHX tune ``tune`` stay quiet for ``_AHX_QUIET_S`` seconds before
+    it loops?  Read from a small ``hvl2wav`` render (8 kHz, to the song end:
+    ~0.1 s for six minutes).  True when it can't be told.  Blocking."""
+    import subprocess as _sp
+    import wave as _wave
+    tmpd = tempfile.mkdtemp(dir=_rtmp(), prefix="sq_hvl_quiet_")
+    try:
+        out = os.path.join(tmpd, "x.wav")
+        forksafe.run([binary, "-f8000", f"-s{max(0, int(tune))}", f"-o{out}",
+                      str(Path(path).absolute())], capture_output=True, timeout=20)
+        with _wave.open(out, "rb") as wf:
+            block = wf.getframerate() // 4            # a quarter of a second
+            need, quiet = math.ceil(_AHX_QUIET_S * 4), 0
+            while buf := wf.readframes(block):
+                a = array.array("h", buf)
+                if sys.byteorder == "big":
+                    a.byteswap()
+                quiet = quiet + 1 if max(a) < _AHX_QUIET_PEAK > -min(a) else 0
+                if quiet >= need:
+                    return True
+        return False
+    except (_sp.TimeoutExpired, OSError, ValueError, EOFError, _wave.Error):
+        return True
+    finally:
+        shutil.rmtree(tmpd, ignore_errors=True)
+
+
+async def _ahx_ends_in_silence(path: Path, tune: int, seconds: float) -> bool:
+    """May uade end its render of AHX tune ``tune`` (``seconds`` long) before
+    the song end, on silence (``_ahx_has_long_silence``)?"""
+    if seconds < _AHX_QUIET_S:
+        return False
+    binary = await _hvl2wav_with_length()
+    if not binary:
+        return True
+    return await _pb_at(path, _ahx_has_long_silence, binary, path, tune)
 
 
 async def _ahx_play_seconds(path: Path, tune: int = 0) -> float | None:
@@ -9582,12 +9799,6 @@ def _zxtune_kind(path: Path) -> str:
     return {".s98": "S98", ".v2m": "V2M"}.get(Path(path).suffix.lower(), "PSF")
 
 
-def _mdx_variant() -> str:
-    """The cache variant of an MDX render: the SID-duration cap it was cut at
-    (``_render_mdx``), so a changed setting renders the song again."""
-    return f"mdx{max(5, min(int(settings.sid_default_duration), 3600))}"
-
-
 def _sid_fidelity_tag() -> str:
     """The SID fidelity settings a GoatTracker render is made with
     (``_sid_render_cmd``: chip model, filter, filter curve, digiboost), as the
@@ -9610,14 +9821,16 @@ def _sid_fidelity_tag() -> str:
 def _own_variant(kind: str) -> str:
     """The cache variant of a render by a PSF-route file's own renderer
     (``_own_engine``): a looping song's cap (MDX, MGSDRV, GoatTracker — the
-    SID duration setting: a changed setting renders the song again; for
+    SID duration setting, which a longer song is played past since 2.5.1: "l";
+    a changed setting renders the song again; for
     GoatTracker also the SID fidelity settings it plays with,
     ``_sid_fidelity_tag``), else the renderer's revision (SunVox, FamiTracker
     play to their end)."""
     cap = max(5, min(int(settings.sid_default_duration), 3600))
-    return {"mdx": f"mdx{cap}", "mgs": f"mgs{cap}", "goat": f"gt{cap}{_sid_fidelity_tag()}",
+    return {"mdx": f"mdx{cap}l", "mgs": f"mgs{cap}l",
+            "goat": f"gt{cap}l{_sid_fidelity_tag()}",
             "sunvox": "sv1", "fami": "ft1", "xmp": "xm1", "sawteeth": "sw1",
-            "sidplayer": f"mu1{_sid_fidelity_tag()}"}[kind]
+            "sidplayer": f"mu2{_sid_fidelity_tag()}"}[kind]
 
 
 def _route_variant(path: Path) -> "str | None":
@@ -9753,6 +9966,21 @@ def _psf_render_seconds(path: Path) -> float:
     return _psf_render_plan(path)[0]
 
 
+def _sidplayer_seconds(track) -> float:
+    """A C64 Sidplayer song's length when an earlier render stored it (the
+    scan stores 0); 0 = unknown, or another kind of track.  A few seconds
+    count as unknown: renders before 2.5.1 could end there, on a quiet intro
+    (``_silence_end``), and the length declared is where the play ends."""
+    from soniqboom.core.metadata import C64_SIDPLAYER_FORMAT
+    if track is None or _tfield(track, "format") != C64_SIDPLAYER_FORMAT:
+        return 0.0
+    try:
+        secs = float(_tfield(track, "duration") or 0.0)
+    except (TypeError, ValueError):
+        return 0.0
+    return secs if secs > 5.0 else 0.0
+
+
 async def _render_psf(path: Path, subsong: int = 0, *,
                       live_key: str | None = None,
                       expected_seconds: float = 0.0,
@@ -9803,6 +10031,8 @@ async def _render_psf(path: Path, subsong: int = 0, *,
               "sawteeth": _render_sawteeth}[own[0]]
         if own[0] in _TUNED_KINDS:          # (their tunes: ``_psf_tuned``)
             return await fn(Path(path), subsong=max(0, int(subsong or 0)), live_key=live_key)
+        if own[0] == "sidplayer":           # (its length is known from a render only)
+            return await fn(Path(path), live_key=live_key, expected_seconds=expected_seconds)
         return await fn(Path(path), live_key=live_key)
     binary = _find_renderer(settings.zxtune123_path, "zxtune123")
     dsf = None if dsf_key is False else await _pb(_dsf.binary_for, Path(path))
@@ -9887,15 +10117,15 @@ async def _render_psf(path: Path, subsong: int = 0, *,
             out.unlink(missing_ok=True)
 
 
-_MDX_FADE_MS = 8000          # the fade of an MDX song cut at the SID duration
+_MDX_FADE_MS = 8000          # the fade of an endless MDX song, cut at the SID duration
 
 
 async def _render_mdx(path: Path, *, live_key: "str | None" = None) -> Path:
     """Render the MDX song ``path`` with ``mdxrender`` (portable_mdx: MXDRV
     + X68Sound — soniqboom/native/mdxrender) to a temp WAV, 44.1 kHz stereo:
     ``metadata.MDX_LOOPS`` loops, then MXDRV's fade-out (a song that doesn't
-    loop to its end), 2 s for the release; cut at the SID duration setting
-    with an 8 s fade.  The length is measured first (``mdxrender -i``), so a
+    loop to its end), 2 s for the release; one that never ends is cut at the
+    SID duration setting with an 8 s fade (``metadata.mdx_cap``).  The length is measured first (``mdxrender -i``), so a
     live render (``live_key``) declares its exact length.  A PDX sample file
     the song names that isn't beside it is a 422 naming it; no mdxrender a
     501."""
@@ -9908,7 +10138,7 @@ async def _render_mdx(path: Path, *, live_key: "str | None" = None) -> Path:
     if info.get("pdx") and info.get("pdx_found") == "0":
         raise HTTPException(422, f"This MDX song needs {info['pdx']} next to it, "
                                  "and it is missing.")
-    cap_s = max(5, min(int(settings.sid_default_duration), 3600))
+    cap_s = _md.mdx_cap(info)
     # (the frames mdxrender writes: its measure in whole ms, floored to frames)
     frames = int(round(_md.mdx_seconds(info) * 1000)) * 44100 // 1000
     secs = frames / 44100
@@ -9983,23 +10213,23 @@ def _kss_plays_mgs(binary: str) -> bool:
 async def _render_mgs(path: Path, *, live_key: "str | None" = None) -> Path:
     """Render the MGSDRV song ``path`` with ``kssrender`` (libkss and its
     MGSDRV driver) to a temp WAV, 44.1 kHz stereo: ``metadata.MGS_LOOPS``
-    loops then an 8 s fade, cut at the SID duration setting
-    (``metadata.mgs_render_args`` — measured first with the same options, so
-    a live render declares its exact length).  No kssrender: a 501."""
+    loops then an 8 s fade; one that never ends is cut at the SID duration
+    setting (``metadata.mgs_render_args`` — measured first, so a live render
+    declares its exact length).  No kssrender: a 501."""
     from soniqboom.core import metadata as _md
     binary = _renderer_or_501("kssrender_path", "kssrender", "MGSDRV songs")
     if not await asyncio.to_thread(_kss_plays_mgs, binary):
         raise HTTPException(501, "This kssrender is older than 1.2 and can't play MGSDRV "
                                  "songs. Re-run install.sh, or set renderers.kssrender_path.")
-    args = _md.mgs_render_args()
     secs = _md._info_seconds(await _pb(_md.mgs_info, path, binary))
+    args = _md.mgs_render_args(secs)
     frames = int(round(secs * 44100))
     tmp_wav = tempfile.NamedTemporaryFile(dir=_rtmp(), suffix=".wav", delete=False)
     tmp_wav.close()
     cmd = [binary, *args, str(path), tmp_wav.name]
     _unplayable.renderer_ran("kssrender", "psf")
     return await _tail_render(cmd, Path(tmp_wav.name), live_key, kind="MGSDRV",
-                              timeout=_md._one_tune_cap() + 60,
+                              timeout=_md._song_cap(secs) + 60,
                               expected_seconds=frames / 44100, exact=frames > 0)
 
 
@@ -10008,7 +10238,6 @@ async def _render_mgs(path: Path, *, live_key: "str | None" = None) -> Path:
 # folder of their own under a short base, the song named "s.sng".
 _GOAT_NAME_MAX = 59
 _GOAT_TMP_BASES = ("/tmp",)
-_GOAT_FADE_S = 8.0                   # the fade before the SID duration cap
 
 
 _GOAT_STALE_S = 3600.0
@@ -10061,8 +10290,9 @@ async def _render_goattracker(path: Path, *, subsong: int = 0,
     converts it to a C64 PSID holding every subtune (its start song the
     first), and ``sidplayfp`` plays the subtune (``-o``) with
     the SID settings every SID play uses (``_sid_render_cmd``), in stereo,
-    for the SID duration setting — a GoatTracker song loops — its last 8 s
-    faded out (``_tail_render``'s cut and fade).  A song without a note
+    for the SID duration setting — a GoatTracker song loops — or the whole
+    song once when that is longer (``metadata.goattracker_play_s``), its last
+    8 s faded out (``_tail_render``'s cut and fade).  A song without a note
     (``metadata.goattracker_has_notes`` — gt2reloc would pack it into a SID
     tune of near-silence) and a song gt2reloc can't convert are refusals
     (422, under gt2reloc's name: the song is refused at its conversion); no
@@ -10071,7 +10301,6 @@ async def _render_goattracker(path: Path, *, subsong: int = 0,
     from soniqboom.core import metadata as _md
     gt = _renderer_or_501("gt2reloc_path", "gt2reloc", "GoatTracker songs")
     sid = _renderer_or_501("sidplayfp_path", "sidplayfp", "GoatTracker songs")
-    cap = _md._one_tune_cap()
     try:
         work = await asyncio.to_thread(_goat_workdir)
     except OSError as exc:
@@ -10090,6 +10319,7 @@ async def _render_goattracker(path: Path, *, subsong: int = 0,
                 422, "This GoatTracker song has no notes to play.",
                 renderer="gt2reloc", why="finds nothing to play in this song",
                 diagnosed=True)
+        cap = await asyncio.to_thread(_md.goattracker_play_s, raw, max(0, int(subsong)))
         try:
             r = await asyncio.to_thread(
                 functools.partial(forksafe.run, [gt, str(song), str(out_sid)],
@@ -10115,7 +10345,7 @@ async def _render_goattracker(path: Path, *, subsong: int = 0,
                                         tmp_wav.name, start=1)]
         return await _tail_render(cmd, Path(tmp_wav.name), live_key, kind="GoatTracker",
                                   timeout=cap + 90, expected_seconds=float(cap),
-                                  exact=True, stop_after_s=float(cap), fade_s=_GOAT_FADE_S)
+                                  exact=True, stop_after_s=float(cap), fade_s=_md.GOAT_FADE_S)
     finally:
         await asyncio.to_thread(shutil.rmtree, work, True)
 
@@ -10226,9 +10456,13 @@ async def _render_sawteeth(path: Path, *, live_key: "str | None" = None) -> Path
 
 
 _SIDPLAYER_SILENCE_S = 3.0           # a Sidplayer song has ended after this much silence
+# A render this close to its declared length is cut or padded to it: less than
+# the silence it ends in, so no music is lost (``_sidplayer_measure``).
+_SIDPLAYER_ALIGN_S = 2.5
 
 
-async def _render_sidplayer(path: Path, *, live_key: "str | None" = None) -> Path:
+async def _render_sidplayer(path: Path, *, live_key: "str | None" = None,
+                            expected_seconds: float = 0.0) -> Path:
     """Render the C64 Sidplayer song ``path`` (``.mus``) with ``sidplayfp``,
     which reads the Sidplayer format itself — with the SID settings every SID
     play uses (``_sid_render_cmd``), in stereo, to the song's end: the player
@@ -10236,13 +10470,32 @@ async def _render_sidplayer(path: Path, *, live_key: "str | None" = None) -> Pat
     ``_SIDPLAYER_SILENCE_S`` of silence (``_tail_render``'s
     ``stop_on_silence_s``) — at most ``metadata.SIDPLAYER_MAX_S``, its last
     8 s faded out.  The render's length is the song's (the scan stores 0;
-    the play backfills it).  The song is copied into a temp folder with its
+    the play backfills it): a live render declares ``expected_seconds``, the
+    length an earlier render had or the one ``_sidplayer_measure`` found,
+    else none.  The song is copied into a temp folder with its
     ``.str`` (a Stereo Sidplayer song's second SID: the same name beside it,
     any case), which sidplayfp loads with it.  No sidplayfp: a 501; an
     unreadable song a 503."""
     from soniqboom.core import metadata as _md
     sid = _renderer_or_501("sidplayfp_path", "sidplayfp", "C64 Sidplayer songs")
     cap = _md.SIDPLAYER_MAX_S
+    async with _sidplayer_staged(path) as song:
+        tmp_wav = tempfile.NamedTemporaryFile(dir=_rtmp(), suffix=".wav", delete=False)
+        tmp_wav.close()
+        cmd = [("-s" if a == "-m" else a)
+               for a in _sid_render_cmd(sid, song, 0, cap + 1, tmp_wav.name)]
+        _unplayable.renderer_ran("sidplayfp", "psf")
+        return await _tail_render(cmd, Path(tmp_wav.name), live_key, kind="C64 Sidplayer",
+                                  timeout=cap + 90, expected_seconds=expected_seconds,
+                                  exact=False, stop_after_s=float(cap), fade_s=_md.GOAT_FADE_S,
+                                  stop_on_silence_s=_SIDPLAYER_SILENCE_S,
+                                  align_s=_SIDPLAYER_ALIGN_S)
+
+
+@contextlib.asynccontextmanager
+async def _sidplayer_staged(path: Path):
+    """The C64 Sidplayer song ``path`` copied into a temp folder with its
+    ``.str``, under a plain name; an unreadable song is a 503."""
     work = Path(await asyncio.to_thread(tempfile.mkdtemp, "", "sbmus", str(_rtmp())))
     try:
         song = work / "s.mus"
@@ -10253,17 +10506,52 @@ async def _render_sidplayer(path: Path, *, live_key: "str | None" = None) -> Pat
                 await _pb_at(path, shutil.copyfile, stereo, work / "s.str")
         except OSError as exc:
             raise HTTPException(503, f"The C64 Sidplayer song couldn't be read: {exc}")
-        tmp_wav = tempfile.NamedTemporaryFile(dir=_rtmp(), suffix=".wav", delete=False)
-        tmp_wav.close()
-        cmd = [("-s" if a == "-m" else a)
-               for a in _sid_render_cmd(sid, song, 0, cap + 1, tmp_wav.name)]
-        _unplayable.renderer_ran("sidplayfp", "psf")
-        return await _tail_render(cmd, Path(tmp_wav.name), live_key, kind="C64 Sidplayer",
-                                  timeout=cap + 90, expected_seconds=float(cap),
-                                  exact=False, stop_after_s=float(cap), fade_s=_GOAT_FADE_S,
-                                  stop_on_silence_s=_SIDPLAYER_SILENCE_S)
+        yield song
     finally:
         await asyncio.to_thread(shutil.rmtree, work, True)
+
+
+# How long finding a Sidplayer song's end beforehand may take, and the output
+# rate it renders at (the lowest sidplayfp has).
+_SIDPLAYER_MEASURE_TIMEOUT_S = 8.0
+_SIDPLAYER_MEASURE_HZ = 8000
+
+
+async def _sidplayer_measure(path: Path) -> float:
+    """The length C64 Sidplayer song ``path`` will render to, found with
+    sidplayfp's light sidlite engine (``sidlite_ok``) — ~2 s for four
+    minutes, where the render itself takes 12–24 s; 0 = not found.  It ends a
+    song up to 1.8 s before the render does (the release of the last notes),
+    which the render makes good (``_SIDPLAYER_ALIGN_S``)."""
+    from soniqboom.core import metadata as _md
+    import wave as _wave
+    sid = _find_renderer(settings.sidplayfp_path, "sidplayfp")
+    if not sid or not await asyncio.to_thread(sidlite_ok, sid):
+        return 0.0
+    out = None
+    try:
+        async with _sidplayer_staged(path) as song:
+            tmp_wav = tempfile.NamedTemporaryFile(dir=_rtmp(), suffix=".wav", delete=False)
+            tmp_wav.close()
+            cmd = [{"-m": "-s", f"-f{_SID_WAV_RATE}": f"-f{_SIDPLAYER_MEASURE_HZ}"}.get(a, a)
+                   for a in _sid_render_cmd(sid, song, 0, _md.SIDPLAYER_MAX_S + 1, tmp_wav.name)]
+            cmd.insert(1, "--sidlite")
+            out = await _tail_render(cmd, Path(tmp_wav.name), None, kind="C64 Sidplayer",
+                                     timeout=_SIDPLAYER_MEASURE_TIMEOUT_S,
+                                     rate=_SIDPLAYER_MEASURE_HZ,
+                                     stop_after_s=float(_md.SIDPLAYER_MAX_S),
+                                     stop_on_silence_s=_SIDPLAYER_SILENCE_S)
+
+        def _secs() -> float:
+            with _wave.open(str(out), "rb") as wf:
+                return wf.getnframes() / wf.getframerate()
+        return await asyncio.to_thread(_secs)
+    except (HTTPException, OSError, EOFError, _wave.Error) as exc:
+        log.debug("measuring the Sidplayer song %s failed: %s", path, exc)
+        return 0.0
+    finally:
+        if out is not None:
+            await asyncio.to_thread(Path(out).unlink, True)
 
 
 # A block swinging this little (16-bit, per channel) is silence: above
@@ -10274,20 +10562,27 @@ _SILENCE_PEAK = 64
 _SILENCE_BLOCK = 1024                # frames judged together
 
 
+# Less sound than this so far may be no music yet — the chip's start-up click and
+# the DC offset it settles from (an 8580's, before a quiet intro): the song then
+# ends only after this many times the silence.
+_SILENCE_MIN_SOUND_S = 1.0
+_SILENCE_EARLY_FACTOR = 4
+
+
 def _silence_end(buf: bytes, state: dict, channels: int, rate: int, need_s: float) -> "int | None":
     """For ``_tail_render``'s ``stop_on_silence_s``: walk the 16-bit PCM
     ``buf`` in blocks; a block is silent when no channel swings more than
     ``_SILENCE_PEAK`` in it (a constant level — a second SID's DC offset —
     is silence too).  Once audio was heard (``state["heard"]``), count the
     silent frames that follow (``state["quiet"]``, across calls).  Returns
-    the byte offset in ``buf`` where the run reaches ``need_s`` seconds (the
-    copy ends there), else None."""
+    the byte offset in ``buf`` where the run reaches ``need_s`` seconds —
+    ``_SILENCE_EARLY_FACTOR`` times that before ``_SILENCE_MIN_SOUND_S`` of
+    sound (``state["loud"]``) was heard — (the copy ends there), else None."""
     frame = 2 * channels
     a = array.array("h")
     a.frombytes(buf[:len(buf) - len(buf) % frame])
     if sys.byteorder == "big":
         a.byteswap()
-    need = int(need_s * rate)
     step = _SILENCE_BLOCK * channels
     for i in range(0, len(a), step):
         block = a[i:i + step]
@@ -10295,9 +10590,11 @@ def _silence_end(buf: bytes, state: dict, channels: int, rate: int, need_s: floa
                    for c in (block[k::channels] for k in range(channels)) if c)
         if loud:
             state["heard"], state["quiet"] = True, 0
+            state["loud"] = state.get("loud", 0) + len(block) // channels
         elif state["heard"]:
             state["quiet"] += len(block) // channels
-            if state["quiet"] >= need:
+            early = state.get("loud", 0) < _SILENCE_MIN_SOUND_S * rate
+            if state["quiet"] >= int(need_s * rate) * (_SILENCE_EARLY_FACTOR if early else 1):
                 return (i + len(block)) * 2
     return None
 
@@ -10333,11 +10630,13 @@ async def _serve_psf(request: Request, track_id: str, track, path: Path, subsong
     the rip to zxtune123) is served again at once, rendered by zxtune123
     under its key — the failure of dsfrender's key is forgotten (a play that
     already received dsfrender audio before it failed keeps that error)."""
-    from soniqboom.core.conversion_cache import _clear_render_failure
+    from soniqboom.core.conversion_cache import _clear_render_failure, get_cached
+    own = (_own_engine(path) or ("",))[0]
     exp = await _pb(_psf_render_seconds, path)
     if not exp and Path(path).suffix.lower() in _ZX_RENDER_EXTS:
         # (a ZX module's: the scan's — zxtune123's, the render's own length)
         exp = float(_tfield(track, "duration") or 0.0)
+    exp = exp or _sidplayer_seconds(track)
 
     async def _after(cached_path):
         # Duration normally comes from the length/fade tags at scan; rips
@@ -10345,7 +10644,7 @@ async def _serve_psf(request: Request, track_id: str, track, path: Path, subsong
         # MDX render is the length (its cap may differ from the scan's).
         await _backfill_rendered_duration(
             track_id, track, cached_path, 0.0, subsong=subsong,
-            authoritative=_own_engine(path) is not None)
+            authoritative=bool(own))
         if tuned:
             # (each tune's own length — the render's — for the tune lists)
             await _backfill_tune_length(track_id, tune, cached_path)
@@ -10359,9 +10658,18 @@ async def _serve_psf(request: Request, track_id: str, track, path: Path, subsong
         _who = _route_renderer(path, bool(var))
         _note_rendered_by(track_id, _who)
         ckw = {**({"variant": var} if var else {}), **({"tuned": True} if tuned else {})}
+        play_s = exp
+        if (not exp and web_session and request.method == "GET" and own == "sidplayer"
+                and (_is_safari(request) or request.headers.get("range") == "bytes=0-1")
+                and _UADE_LIVE.get(key) is None
+                and not (xf is not None and xf.active) and await get_cached(key) is None):
+            # WebKit plays a growing render only under a known length
+            # (``_serve_live_body``), and this one takes 12–24 s: find the
+            # song's end first.
+            play_s = await _sidplayer_measure(path)
         return await _serve_live(
             request, track_id=track_id, format_type="psf", subsong=tune, key=key,
-            render_fn=lambda: _render_psf(path, tune, live_key=key, expected_seconds=exp,
+            render_fn=lambda: _render_psf(path, tune, live_key=key, expected_seconds=play_s,
                                           dsf_key=bool(var)),
             cache_kw=ckw or None,
             web_session=web_session, background=background, xf=xf,
@@ -13572,7 +13880,14 @@ async def _chunked_growing_file_response(
     # it wasn't seekable — even after the cache populates, the audio
     # element refuses to issue further range requests for that URL.
     # (Verified 2026-05-23 against the user's DSD playback regression.)
-    extra["Accept-Ranges"] = "bytes"
+    # Not while the length is unknown: a range of such a render is answered
+    # only once it is complete (``_serve_live_body``), and a browser told
+    # "bytes" counts on getting one at once.  Firefox closes the connection
+    # when it has buffered enough (after the first 128 KB of a start) and asks
+    # for the rest with ``bytes=N-``: the tune stopped at 0.74 s until its
+    # render was done.  With "none" it keeps the connection and reads on; the
+    # player moves to the finished file under another URL, which seeks.
+    extra["Accept-Ranges"] = "bytes" if expected_size > 0 else "none"
     extra["X-Stream-Mode"] = "chunked-inflight"
 
     _release_pin_once = _pin_releaser(unpin_key)
@@ -14869,9 +15184,10 @@ async def render_chip_family(family: str, track_id: str, file_path: Path, ext: s
     renders: a play arriving meanwhile attaches to the growing file.  Raises
     what the render raises (``HTTPException`` 501 for a missing replayer, a
     render failure)."""
-    from soniqboom.core.conversion_cache import get_or_render
+    from soniqboom.core.conversion_cache import get_cached, get_or_render
     if family == "psf":
-        _exp = await asyncio.to_thread(_psf_render_seconds, file_path)
+        _exp = (await asyncio.to_thread(_psf_render_seconds, file_path)
+                or _sidplayer_seconds(track))
         # (a rip dsfrender fails on is rendered again by zxtune123 under its
         # own key — ``_serve_psf``)
         _tuned = _psf_tuned(ext, track)
@@ -14879,6 +15195,11 @@ async def render_chip_family(family: str, track_id: str, file_path: Path, ext: s
         for _try in range(2):
             _var = await asyncio.to_thread(_route_variant, file_path)
             _key = _ck(track_id, "psf", subsong=_tune, variant=_var, tuned=_tuned)
+            if (not _exp and _WEBKIT_PREWARM.get()
+                    and (_own_engine(ext) or ("",))[0] == "sidplayer"
+                    and _UADE_LIVE.get(_key) is None and await get_cached(_key) is None):
+                # (a WebKit play attaches only to a length it knows — ``_serve_psf``)
+                _exp = await _sidplayer_measure(file_path)
             try:
                 path, _hit = await get_or_render(
                     track_id=track_id, format_type="psf", subsong=_tune, variant=_var,
@@ -15300,6 +15621,7 @@ async def prewarm(
 
     prio = PRIO_NEXT if priority == "next" else PRIO_AHEAD
     who = _prewarm_requester(request, sb_session, u, pw)
+    _WEBKIT_PREWARM.set(request is not None and _is_webkit(request))
     from soniqboom.core import catalogue
     if catalogue.is_catalogue_path(track.path) and not catalogue.is_cached(track.path):
         # A catalogue tune is fetched for ONE next-track prewarm per listener
@@ -15506,11 +15828,17 @@ async def page_gone(
     player.js sends this on ``pagehide`` with its ``pg``): the renders it was
     reading count as moved on at once, as a skip in that page would — a
     reloaded page gets a new page id, and its old render must not hold a slot
-    for the grace period.  204 always (a beacon reads no answer)."""
+    for the grace period — and its prewarms are retired (the player sends the
+    same id as ``pw``).  204 always (a beacon reads no answer)."""
     await _require_stream_auth(request, sb_session, u, p, s, t)
     page = request.query_params.get("pg") or ""
     if _PAGE_ID_RE.fullmatch(page):
         _note_client_play(_client_tag(request, sb_session, u), _PAGE_GONE)
+        # Nobody in that page wants its look-ahead any more — nor the prewarm
+        # that started the track it was playing (kept while it played): a
+        # render it read stops once nobody reads it (``_reap_idle_renders``).
+        if _retire_prewarms(_prewarm_requester(request, sb_session, u, page), set()):
+            _poke_slot_waiters()
     return Response(status_code=204)
 
 

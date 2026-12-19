@@ -297,7 +297,7 @@ const HELPS = [
 ];
 
 test('no help starts with a default, a value legend or a bare pointer', () => {
-  assert.ok(HELPS.length >= 75, `${HELPS.length} help texts`);
+  assert.ok(HELPS.length >= 70, `${HELPS.length} help texts`);
   const bad = /^(?:Dark is the default|Default \d|Default:|Find under|One line per|Off: |Off by default|Use [\w.]+'s|For a proxy|Off hides|On: |\d|SoundFont:|Auto follows|Bars:|Lower uses|A tune's number|Tracks that don’t play|When a drive or share|The audio tracks of|Scan-pipeline|Decode )/;
   const firsts = HELPS.map((h) => splitHelp(h).first);
   assert.deepEqual(firsts.filter((f) => bad.test(f)), []);
@@ -329,7 +329,8 @@ test('Modern rail headings: dimmer, smaller, lighter, spaced, ≥ 4.5:1 on the r
   const lab = rule(':root:not([data-ui-style="retro"]) .settings-rail-label');
   const ent = rule('.settings-rail .admin-tab');
   const px = (b, p) => Number((b.match(new RegExp(`${p}:\\s*([\\d.]+)px`)) || [])[1]);
-  assert.ok(px(lab, 'font-size') < px(ent, 'font-size') - 2, 'smaller than an entry');
+  // (2 px smaller at least: Modern's 11 px floor — css/app.css --fs-* — against a 13 px entry)
+  assert.ok(px(lab, 'font-size') <= px(ent, 'font-size') - 2 && px(lab, 'font-size') >= 11, 'smaller than an entry');
   assert.match(lab, /font-weight: 400;/);
   assert.match(ent, /font-weight: 500;/);
   assert.match(lab, /letter-spacing: 0\.1\d?em;/);

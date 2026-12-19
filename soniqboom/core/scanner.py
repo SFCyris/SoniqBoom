@@ -4522,7 +4522,8 @@ def _move_rows(tracks: dict, old_ids, new_rows: dict, recent, ratings=None,
     """(may run in a thread: reads only) ``_find_moves``' matching.  A stored
     row from ``recent`` takes an old row's place only when it was added after
     it (a copy indexed with it is a duplicate, not where it went) and holds
-    no rating or plays of its own (nothing of its own is overwritten)."""
+    no rating or plays of its own (nothing of its own is overwritten).
+    ``ratings``: the ids any user rated."""
     from soniqboom.core import catalogue, track_moves
     olds = {t: tracks[t] for t in old_ids if t in tracks}
     news = dict(new_rows)
@@ -4558,7 +4559,7 @@ async def _find_moves(store, old_ids, new_rows: dict, recent=()) -> tuple:
     stored rows ``old_ids`` against ``new_rows`` (not stored yet) and the
     stored rows ``recent`` — off the loop when they are many."""
     args = (store._tracks, list(old_ids), dict(new_rows), list(recent),
-            store._ratings, store._play_stats)
+            store.rated_track_ids(), store._play_stats)
     if len(old_ids) + len(new_rows) + len(recent) > 5000:
         return await asyncio.to_thread(_move_rows, *args)
     return _move_rows(*args)
@@ -4772,13 +4773,13 @@ async def _rerooted_moves(store, root: str, new_rows: dict) -> int:
 
 
 def _ids_with_user_data(store, counts: bool = False):
-    """The track ids anything of a user's names: a rating, any user's plays
+    """The track ids anything of a user's names: any user's rating or plays
     or history, a playlist entry, a Subsonic star / queue entry / bookmark.
     ``counts``: ``(those ids, ({id: plays of every user}, the ids given
     something on purpose — a rating, a playlist entry, a Subsonic
     reference))``."""
     from soniqboom.core.store import _entry_tid
-    given = set(store._ratings)
+    given = store.rated_track_ids()
     for pl in (store._playlists or {}).values():
         if isinstance(pl, dict):
             given.update(_entry_tid(e) for e in (pl.get("track_ids") or ()))

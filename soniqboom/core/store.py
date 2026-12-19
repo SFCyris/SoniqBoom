@@ -49,6 +49,9 @@ from soniqboom.core.skip_rules import cant_play as _cant_play
 from soniqboom.core.user_data import (
     NO_USER, OWNER_CONFIG_KEY, add_history, add_play, drop_user_data, merge_user_data,
 )
+from soniqboom.core import user_data as _user_data_mod
+from soniqboom.core.user_data import average as _rating_average
+from soniqboom.core.user_data import set_rating as _set_user_rating
 from soniqboom.models.track import Track, TrackMeta
 
 log = logging.getLogger(__name__)
@@ -1769,17 +1772,18 @@ class TrackStore:
         # ── Primary data ─────────────────────────────────────────────────
         self._tracks: dict[str, dict] = {}
         self._waveforms: dict[str, list[float]] = {}
-        self._ratings: dict[str, int] = {}
-        # Per user (``core/user_data``): ``{user id: {track id: {count,
-        # last_played}}}`` and ``{user id: [history entries]}``; "" = plays
-        # made while no account existed.  Ratings are library-wide.
+        # Per user (``core/user_data``): ``{user id: {track id: stars}}``,
+        # ``{user id: {track id: {count, last_played}}}`` and ``{user id:
+        # [history entries]}``; "" = what was rated / played while no account
+        # existed.
+        self._ratings: dict[str, dict[str, int]] = {}
         self._play_stats: dict[str, dict[str, dict]] = {}
         # Bumped on every rating / play change so the /smart/top-rated and
         # /smart/most-played ranked-list memos invalidate WITHOUT touching the
         # library-wide _mutation_seq (which play/rating writes deliberately
         # don't bump — they're far hotter than structural mutations).  One
-        # play sequence for all users: a memo of one user's plays keys on the
-        # user id too.
+        # rating and one play sequence for all users: a memo of one user's
+        # ratings or plays keys on the user id too.
         self._rating_seq: int = 0
         self._play_seq: int = 0
         self._playlists: dict[str, dict] = {}
@@ -3164,7 +3168,7 @@ class TrackStore:
         self,
         tracks: dict[str, dict],
         waveforms: dict[str, list[float]],
-        ratings: dict[str, int],
+        ratings: dict[str, dict[str, int]],
         play_stats: dict[str, dict[str, dict]],
         playlists: dict[str, dict],
         history: dict[str, list[dict]],
@@ -3172,8 +3176,8 @@ class TrackStore:
         hash_lookups: dict[str, str],
         config: dict[str, Any],
     ) -> None:
-        """Load all data from a snapshot (database ``DB_VERSION``: ``play_stats``
-        and ``history`` per user).  Call rebuild_indexes() afterwards.
+        """Load all data from a snapshot (database ``DB_VERSION``: ``ratings``,
+        ``play_stats`` and ``history`` per user).  Call rebuild_indexes() afterwards.
 
         Every track's game is brought in step with its game album on the way
         in (``game_follow``) — a library saved before the ``game`` field
@@ -4868,11 +4872,11 @@ class TrackStore:
         ``added`` / ``played``: a time spec (``search_values.when_range``,
         resolved against the clock now) — when the track was added / when user
         ``uid`` last played it; a track without ``added_at`` never matches
-        ``added``.  ``rating_min`` / ``rating_max``: the global star rating in
-        that inclusive range, an unrated track counting as 0.  ``plays_min`` /
-        ``plays_max``: how often user ``uid`` played the track (never: 0).
-        Without a ``uid`` (no user) every play count is 0 and ``played``
-        matches nothing.
+        ``added``.  ``rating_min`` / ``rating_max``: user ``uid``'s star rating
+        in that inclusive range, an unrated track counting as 0.  ``plays_min``
+        / ``plays_max``: how often user ``uid`` played the track (never: 0).
+        Without a ``uid`` (no user) every rating and play count is 0 and
+        ``played`` matches nothing.
         ``negate``: exclusions — a tuple of entries, each a tuple of
         ``(predicate, value)`` pairs resolved like these predicates (with this
         ``uid``); every track any entry matches is left out.  Exclusions only
@@ -5010,7 +5014,7 @@ class TrackStore:
         if added is not None:
             sets.append(self._added_ids(added))
         if rating_min is not None or rating_max is not None:
-            sets.append(self._rating_ids(rating_min, rating_max))
+            sets.append(self._rating_ids(uid, rating_min, rating_max))
         if plays_min is not None or plays_max is not None:
             sets.append(self._plays_ids(uid, plays_min, plays_max))
         if played is not None:
@@ -5179,13 +5183,15 @@ class TrackStore:
         j = len(lst) if hi is None else bisect.bisect_left(lst, (hi,))
         return {tid for _, tid in lst[i:j]}
 
-    def _rating_ids(self, lo: int | None, hi: int | None) -> set[str]:
-        """Ids whose global star rating lies in ``lo..hi`` (inclusive; None:
-        open), an unrated track counting as 0 — a pass over the rated tracks,
-        plus every unrated one when the range holds 0."""
+    def _rating_ids(self, uid: str | None, lo: int | None, hi: int | None) -> set[str]:
+        """Ids whose star rating by user ``uid`` lies in ``lo..hi``
+        (inclusive; None: open), an unrated track counting as 0 — a pass over
+        the user's rated tracks, plus every unrated one when the range holds
+        0.  No user (``uid`` None): every track is unrated."""
         lo = -math.inf if lo is None else lo
         hi = math.inf if hi is None else hi
-        return self._count_hits(self._ratings, lambda r: r, lo, hi)
+        mine = self.ratings_view(uid) if isinstance(uid, str) else {}
+        return self._count_hits(mine, lambda r: r, lo, hi)
 
     def _plays_ids(self, uid: str | None, lo: int | None, hi: int | None) -> set[str]:
         """Ids user ``uid`` played ``lo..hi`` times (inclusive; None: open;
@@ -5644,8 +5650,8 @@ class TrackStore:
         predicate that reads a search index (``_SX_PREDICATES``: health marks,
         defects, technical fields … change without a browse write) and the
         catalogue registry (``catalogue.generation``) for ``source``; None for
-        each the predicates don't read.  (The user, ``uid``, is a
-        predicate.)  The entries of ``anyof`` groups count like ``negate``'s."""
+        each the predicates don't read.  (The user, ``uid``, whose ratings and
+        plays are read, is a predicate.)  The entries of ``anyof`` groups count like ``negate``'s."""
         from soniqboom.core import search_values
         items = [preds, *(dict(e) for e in (preds.get("negate") or ()))]
         for group in preds.get("anyof") or ():
@@ -7056,20 +7062,27 @@ class TrackStore:
 
     # ── Ratings ──────────────────────────────────────────────────────────
 
-    def get_rating(self, track_id: str) -> int:
-        return self._ratings.get(track_id, 0)
+    def get_rating(self, track_id: str, *, uid: str) -> int:
+        """User ``uid``'s rating of ``track_id`` (0: none)."""
+        return (self._ratings.get(uid) or {}).get(track_id, 0)
 
-    def set_rating(self, track_id: str, rating: int) -> None:
-        if rating <= 0:
-            self._ratings.pop(track_id, None)
-        else:
-            self._ratings[track_id] = rating
+    def set_rating(self, track_id: str, rating: int, *, uid: str) -> None:
+        """Set user ``uid``'s own rating of ``track_id`` (``""``: no account
+        yet); 0 removes it.  One AOF record (op ``set_rating``, with ``uid``).
+        A rating of an account deleted in this run (``_deleted_uids``) is not
+        stored."""
+        if not isinstance(uid, str):
+            raise TypeError("set_rating: uid must be a str")
+        if uid in self._deleted_uids:
+            log.info("A rating of a deleted account was not stored")
+            return
+        _set_user_rating(self._ratings, uid, track_id, rating)
         self._rating_seq += 1
-        self._aof("set_rating", id=track_id, rating=rating)
+        self._aof("set_rating", id=track_id, rating=rating, uid=uid)
 
     def remap_track_ids(self, mapping: dict[str, str], *, keep_both: bool = False) -> dict:
         """Move user data from old track ids to new ones (a moved / renamed
-        file: ``core/id_remap.remap_user_data`` — ratings, every user's play
+        file: ``core/id_remap.remap_user_data`` — every user's ratings, play
         stats and history, playlist entries, waveforms; ``keep_both``: where
         the new id has its own, both keep theirs).  One AOF record (op
         ``remap_track_ids``).  Returns the per-container counts."""
@@ -7091,11 +7104,37 @@ class TrackStore:
             self._aof("remap_track_ids", mapping=mapping)
         return counts
 
-    def get_ratings_batch(self, track_ids: list[str]) -> dict[str, int]:
-        return {tid: self._ratings[tid] for tid in track_ids if tid in self._ratings}
+    def get_ratings_batch(self, track_ids: list[str], *, uid: str) -> dict[str, int]:
+        mine = self._ratings.get(uid) or {}
+        return {tid: mine[tid] for tid in track_ids if tid in mine}
 
-    def get_all_ratings(self) -> dict[str, int]:
-        return dict(self._ratings)
+    def get_all_ratings(self, *, uid: str) -> dict[str, int]:
+        return dict(self._ratings.get(uid) or {})
+
+    def ratings_view(self, uid: str) -> dict[str, int]:
+        """User ``uid``'s ratings map itself (live, not copied — read it on
+        the event loop and never change it); empty for a user without
+        ratings."""
+        return self._ratings.get(uid) or {}
+
+    def average_rating(self, track_id: str, *,
+                       min_raters: "int | None" = None) -> tuple[float, int] | None:
+        """``(mean to one decimal, how many users)`` of every user's rating
+        of ``track_id`` — None when fewer than ``min_raters`` users rated it
+        (``user_data.AVERAGE_MIN_RATERS``: with two, the average and one's own
+        rating would give away the other's; ``user_data.average``)."""
+        if min_raters is None:
+            min_raters = _user_data_mod.AVERAGE_MIN_RATERS
+        avg = _rating_average(self._ratings, track_id)
+        return avg if avg and avg[1] >= min_raters else None
+
+    def rated_track_ids(self) -> set[str]:
+        """The ids any user rated."""
+        out: set[str] = set()
+        for m in self._ratings.values():
+            if isinstance(m, dict):
+                out.update(m)
+        return out
 
     # ── Play stats ───────────────────────────────────────────────────────
 
@@ -7148,15 +7187,18 @@ class TrackStore:
         return owner if isinstance(owner, str) else NO_USER
 
     def move_user_data(self, src: str, dst: str) -> bool:
-        """Move user ``src``'s play stats and history to ``dst`` (merged with
-        what ``dst`` has — ``user_data.merge_user_data``).  One AOF record (op
-        ``move_user_data``) when anything moved; True then."""
+        """Move user ``src``'s play stats, history and track ratings to
+        ``dst`` (merged with what ``dst`` has — ``user_data.merge_user_data``).
+        One AOF record (op ``move_user_data``) when anything moved; True
+        then."""
         if not isinstance(src, str) or not isinstance(dst, str) or src == dst:
             return False
-        if not self._play_stats.get(src) and not self._history.get(src):
+        if (not self._play_stats.get(src) and not self._history.get(src)
+                and not self._ratings.get(src)):
             return False
-        merge_user_data(self._play_stats, self._history, src, dst)
+        merge_user_data(self._play_stats, self._history, src, dst, self._ratings)
         self._play_seq += 1
+        self._rating_seq += 1
         self._aof("move_user_data", src=src, dst=dst)
         return True
 
@@ -7177,16 +7219,18 @@ class TrackStore:
         return uid in self._deleted_uids
 
     def delete_user_data(self, uid: str) -> dict:
-        """Drop user ``uid``'s play stats and history (a deleted account) —
-        and record nothing more for it in this run (``_deleted_uids``).  One
-        AOF record (op ``delete_user_data``) when there was any.  Returns how
-        many tracks / history entries went."""
+        """Drop user ``uid``'s play stats, history and track ratings (a
+        deleted account) — and record nothing more for it in this run
+        (``_deleted_uids``).  One AOF record (op ``delete_user_data``) when
+        there was any.  Returns how many tracks / history entries / ratings
+        went."""
         if uid:
             self._deleted_uids.add(uid)
-        if uid not in self._play_stats and uid not in self._history:
-            return {"play_stats": 0, "history": 0}
-        counts = drop_user_data(self._play_stats, self._history, uid)
+        if uid not in self._play_stats and uid not in self._history and uid not in self._ratings:
+            return {"play_stats": 0, "history": 0, "ratings": 0}
+        counts = drop_user_data(self._play_stats, self._history, uid, self._ratings)
         self._play_seq += 1
+        self._rating_seq += 1
         self._aof("delete_user_data", uid=uid)
         return counts
 

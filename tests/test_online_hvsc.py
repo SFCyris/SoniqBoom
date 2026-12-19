@@ -435,23 +435,23 @@ async def test_user_data_follows_the_hvsc_copy_in_the_library(env):
     rel = "MUSICIANS/H/Hubbard_Rob/Commando.sid"
     mid, oid = mc.track_id("HVSC/" + rel), cat.track_id(rel)
     # Rated and played as Modland's copy (now left out of the library).
-    store.set_rating(mid, 5)
+    store.set_rating(mid, 5, uid="")
     store.record_play(mid, uid="")
     store.create_playlist("pl", "mine", track_ids=[mid])
     store.store_waveform(oid, [0.5, 0.25])          # (computed for the copy: no user data)
     other = "MUSICIANS/H/Hubbard_Rob/Monty_on_the_Run.sid"
-    store.set_rating(mc.track_id("HVSC/" + other), 2)
-    store.set_rating(cat.track_id(other), 4)                       # both copies rated
+    store.set_rating(mc.track_id("HVSC/" + other), 2, uid="")
+    store.set_rating(cat.track_id(other), 4, uid="")                       # both copies rated
     store.create_playlist("pl2", "both", track_ids=[mc.track_id("HVSC/" + other)])
     res = await online_hvsc.reconcile_user_data()
     assert res["moved"] == 1 and res["conflicts"] == 1
-    assert store.get_rating(oid) == 5 and store.get_play_stats(oid, uid="").get("count") == 1
-    assert not store.get_rating(mid)
+    assert store.get_rating(oid, uid="") == 5 and store.get_play_stats(oid, uid="").get("count") == 1
+    assert not store.get_rating(mid, uid="")
     pl = next(p for p in store.list_playlists() if p.get("id") == "pl")
     ids = [e.get("id") if isinstance(e, dict) else e for e in pl["track_ids"]]
     assert ids == [oid]
-    assert store.get_rating(cat.track_id(other)) == 4                # nothing overwritten
-    assert store.get_rating(mc.track_id("HVSC/" + other)) == 2
+    assert store.get_rating(cat.track_id(other), uid="") == 4                # nothing overwritten
+    assert store.get_rating(mc.track_id("HVSC/" + other), uid="") == 2
     pl2 = next(p for p in store.list_playlists() if p.get("id") == "pl2")
     assert [e.get("id") if isinstance(e, dict) else e
             for e in pl2["track_ids"]] == [cat.track_id(other)]     # its entry follows still
@@ -464,7 +464,7 @@ async def test_user_data_follows_the_hvsc_copy_in_the_library(env):
     await online_hvsc.reconcile_user_data()
     if online_hvsc._reconcile_task is not None:
         await online_hvsc._reconcile_task
-    assert store.get_rating(mid) == 5 and not store.get_rating(oid)
+    assert store.get_rating(mid, uid="") == 5 and not store.get_rating(oid, uid="")
     assert store.get_play_stats(mid, uid="").get("count") == 1
 
 

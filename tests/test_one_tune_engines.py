@@ -426,11 +426,11 @@ def test_cache_variants(monkeypatch):
     from soniqboom.config import settings
     monkeypatch.setattr(settings, "sid_default_duration", 180)
     got = {e: stream._route_variant(Path(f"x{e}")) for e in (".sng", ".mgs", ".sunvox", ".ftm")}
-    assert got == {".sng": "gt180", ".mgs": "mgs180", ".sunvox": "sv1", ".ftm": "ft1"}
+    assert got == {".sng": "gt180l", ".mgs": "mgs180l", ".sunvox": "sv1", ".ftm": "ft1"}
     monkeypatch.setattr(settings, "sid_default_duration", 240)
-    assert stream._route_variant(Path("x.sng")) == "gt240"
-    assert stream._route_variant(Path("x.mgs")) == "mgs240"
-    assert asyncio.run(stream._psf_variants_known(stream._GOAT_ROUTE, "/m/x.sng", True)) == ("gt240",)
+    assert stream._route_variant(Path("x.sng")) == "gt240l"
+    assert stream._route_variant(Path("x.mgs")) == "mgs240l"
+    assert asyncio.run(stream._psf_variants_known(stream._GOAT_ROUTE, "/m/x.sng", True)) == ("gt240l",)
     assert {stream._route_renderer(Path(f"x{e}")) for e in (".sng", ".mgs", ".sunvox", ".ftm")} == {
         "gt2reloc", "kssrender", "sunvoxrender", "furnace"}
     assert stream._psf_render_plan(Path("x.sunvox")) == (0.0, 0.0)
@@ -470,11 +470,11 @@ def test_a_goattracker_render_follows_the_sid_fidelity_settings(monkeypatch):
     for attr, val in (("sid_model", "auto"), ("sid_model_force", False), ("sid_filter", True),
                       ("sid_filter_curve", -1.0), ("sid_digiboost", False)):
         monkeypatch.setattr(settings, attr, val)
-    assert stream._route_variant(Path("x.sng")) == "gt180"
+    assert stream._route_variant(Path("x.sng")) == "gt180l"
     monkeypatch.setattr(settings, "sid_model", "8580")
     monkeypatch.setattr(settings, "sid_filter", False)
-    assert stream._route_variant(Path("x.sng")) == "gt180m8580nf"
-    assert stream._route_variant(Path("x.mgs")) == "mgs180"      # (not a SID render)
+    assert stream._route_variant(Path("x.sng")) == "gt180lm8580nf"
+    assert stream._route_variant(Path("x.mgs")) == "mgs180l"      # (not a SID render)
 
 
 @pytest.mark.asyncio
@@ -564,8 +564,8 @@ def test_cast_routes_the_one_tune_formats_like_a_play(monkeypatch):
     assert route("a", "/m/a.sng", {"format": "Richard Joseph", "genre": ["Amiga", "Module"]}) is None
     assert route("a", "/m/a.sunvox", {"format": "SunVox"}) == ".sunvox"
     assert route("a", "/m/a.mgs", {"format": "MGSDRV"}) == ".mgs"
-    for e, variant in ((".famitracker", "ft1"), (".goattracker", "gt180"), (".sunvox", "sv1"),
-                       (".mgs", "mgs180"), (".mdx", "mdx180")):
+    for e, variant in ((".famitracker", "ft1"), (".goattracker", "gt180l"), (".sunvox", "sv1"),
+                       (".mgs", "mgs180l"), (".mdx", "mdx180l")):
         assert cast_render.is_rendered_format(e)
         assert cast_render.rendered_cache_key("t1", e) == _cache_key("t1", "psf", subsong=0,
                                                                      variant=variant)
@@ -826,13 +826,14 @@ async def test_goattracker_plays_cold_then_warm_and_follows_the_cap(monkeypatch,
               for t, f in (("san", "sanction.sng"), ("unl", "unleash.sng"))}
     got, _fs = await _play_three(monkeypatch, tmp_path, tracks, ("san", "unl", "san"))
     _expect_cold_cold_warm(got, "gt2reloc")
-    assert all(g[2] == pytest.approx(180.0) for g in got)
+    # (sanction, 124 s, starts over until 180 s; unleash is 268 s: once, and the fade)
+    assert [g[2] for g in got] == [pytest.approx(180.0), pytest.approx(277.0), pytest.approx(180.0)]
     assert _pcm(got[0][3]) != _pcm(got[1][3])
     monkeypatch.setattr(settings, "sid_default_duration", 60)
     got2, fs = await _play_three(monkeypatch, tmp_path, tracks, ("san", "san", "san"))
-    assert got2[0][1].startswith("miss") and got2[0][2] == pytest.approx(60.0)
+    assert got2[0][1].startswith("miss") and got2[0][2] == pytest.approx(133.0)
     assert sorted(p.stem for p in (tmp_path / "conv" / "psf").rglob("san*.wav")) == [
-        "san__r1__vgt180", "san__r1__vgt60"]
+        "san__r1__vgt180l", "san__r1__vgt60l"]
 
 
 @needs_furnace
@@ -876,3 +877,118 @@ async def test_mgs_plays_cold_then_warm(monkeypatch, tmp_path, renderers):
     got, _fs = await _play_three(monkeypatch, tmp_path, tracks, ("sc", "ma", "sc"))
     _expect_cold_cold_warm(got, "kssrender")
     assert got[0][2] == pytest.approx(64.1, abs=0.01) and got[1][2] == pytest.approx(133.1, abs=0.01)
+
+
+# ── A song longer than the SID duration plays to its own length ─────────────
+
+def _goat_song(orders, patterns, *, ident=b"GTS5", insts=(), speed=()) -> bytes:
+    """A GoatTracker song: ``orders`` the three order lists (loop target
+    last), ``patterns`` lists of ``(command, value)`` rows, ``insts``
+    25-byte instruments, ``speed`` the speed table's (left, right) pairs."""
+    out = bytearray(ident + b"\0" * 96 + b"\x01")
+    for o in orders:
+        out += bytes([len(o)]) + bytes(o[:-1]) + b"\xff" + bytes(o[-1:])
+    if ident == b"GTS!":
+        out += (b"\0" * 7 + b"\0" + b"\0" * 16) * 31
+    else:
+        out += bytes([len(insts)]) + b"".join(insts) + b"\0" * 3
+        if ident != b"GTS2":
+            out += bytes([len(speed)]) + bytes(a for a, _ in speed) + bytes(b for _, b in speed)
+    out += bytes([len(patterns)])
+    for rows in patterns:
+        if ident == b"GTS!":
+            body = b"".join(bytes([0x1A, c, v]) for c, v in rows) + b"\xff\0\0"
+            out += bytes([len(body)]) + body
+        else:
+            out += bytes([len(rows) + 1]) + b"".join(bytes([0x70, 1, c, v]) for c, v in rows)
+            out += b"\xff\0\0\0"
+    return bytes(out)
+
+
+_ROWS = [(0, 0)] * 32
+
+
+@pytest.mark.parametrize("song,frames", [
+    (_goat_song([[0, 0], [0, 0], [0, 0]], [_ROWS]), 32 * 6),
+    (_goat_song([[0, 0, 0, 1], [0, 0], [0, 0]], [_ROWS]), 3 * 32 * 6),             # the longest voice
+    (_goat_song([[0xF3, 0xD2, 0, 0], [0, 0], [0, 0]], [_ROWS]), 3 * 32 * 6),       # transpose, repeat
+    (_goat_song([[0, 0]] * 3, [[(0, 0)] * 8 + [(0xF, 4)] + [(0, 0)] * 23]), 8 * 6 + 24 * 4),
+    (_goat_song([[0, 0], [1, 0], [1, 0]], [[(0xF, 0x83)] + _ROWS[1:], _ROWS]), 32 * 6),  # one voice's tempo
+    (_goat_song([[0, 0]] * 3, [[(0xE, 1)] + _ROWS[1:]], speed=[(8, 3)]), 16 * 11),        # funk tempo
+    (_goat_song([[0, 0]] * 3, [[(0xE, 0x94)] + _ROWS[1:]], ident=b"GTS2"), 16 * 13),
+    (_goat_song([[0, 0]] * 3, [_ROWS], insts=[b"\x08" + b"\0" * 24] * 63), 32 * 8),       # instrument 63
+    (_goat_song([[0, 0]] * 3, [[(7, 9)] + _ROWS[1:]], ident=b"GTS!"), 32 * 9),            # 1.x
+    (_goat_song([[0, 0]] * 3, [[(0xE, 0)] + _ROWS[1:]]), None),                            # (not told)
+    (_goat_song([[9, 0]] * 3, [_ROWS]), None),                                              # no such pattern
+    (_goat_song([[0, 0]] * 3, [_ROWS])[:-40], None), (b"GTS5", None), (b"", None),
+])
+def test_a_goattracker_songs_length_is_walked_from_its_order_lists(song, frames):
+    """(The rules checked 2026-12-18 against gt2reloc + sidmix on real songs
+    with these commands patched in: the notes repeat one length later.)"""
+    got = md.goattracker_seconds(song)
+    assert got == (None if frames is None else pytest.approx(frames * 19656 / 985248, abs=0.011))
+
+
+@pytest.mark.parametrize("name,secs", [
+    ("sanction", [124.33]), ("unleash", [268.13]), ("everlasting", [91.93]),
+    ("dojo-example", [160.88, 30.64, 7.56, 20.43]), ("nintendo-style", [34.47])])
+def test_real_goattracker_songs_lengths(monkeypatch, name, secs):
+    path = GOAT / f"{name}.sng"
+    if not path.is_file():
+        pytest.skip(f"no {path.name} in internal/testdata/goattracker")
+    from soniqboom.config import settings
+    raw = path.read_bytes()
+    assert [md.goattracker_seconds(raw, i) for i in range(raw[100])] == pytest.approx(secs, abs=0.01)
+    assert md.goattracker_seconds(raw, raw[100]) is None
+    monkeypatch.setattr(settings, "sid_default_duration", 180)
+    want = 277.0 if name == "unleash" else 180.0
+    d = md.extract(path, "g").model_dump()
+    assert md.goattracker_play_s(raw) == want == d["duration"]
+    assert (d.get("tune_lengths") or None) == ([180.0] * 4 if len(secs) == 4 else None)
+
+
+def test_an_mgsdrv_song_is_measured_past_the_sid_duration(monkeypatch, tmp_path):
+    """Its measure goes on to ``MGS_MEASURE_S``; a song still playing there,
+    or one too slow to measure that far, has the SID duration."""
+    from soniqboom.config import settings
+    monkeypatch.setattr(settings, "sid_default_duration", 180)
+    asked = []
+
+    def run(answers):
+        def info(cmd, timeout):
+            asked.append(int(cmd[cmd.index("-m") + 1]))
+            return answers[asked[-1]]
+        return info
+    for k, (answers, secs, measured, cut) in enumerate((
+            ({1200: {"seconds": "195.700"}}, 195.7, [1200], "197"),
+            ({1200: {"seconds": "630.000"}}, 630.0, [1200], "631"),
+            ({1200: {"seconds": "64.100"}}, 64.1, [1200], "180"),
+            ({1200: {"seconds": "1200.000"}}, 180.0, [1200], "180"),
+            ({1200: {}, 180: {"seconds": "180.000"}}, 180.0, [1200, 180], "180"))):
+        asked.clear()
+        song = tmp_path / f"{k}.mgs"
+        song.write_bytes(b"MGS" + bytes([k]))
+        monkeypatch.setattr(md, "_MGS_MEASURED", {})
+        monkeypatch.setattr(md, "_run_info", run(answers))
+        got = md._info_seconds(md.mgs_info(song, "kssrender"))
+        args = md.mgs_render_args(got)
+        assert (got, asked, args[args.index("-m") + 1]) == (secs, measured, cut)
+        # (measured once: the play after the scan asks nothing more)
+        assert md._info_seconds(md.mgs_info(song, "kssrender")) == secs
+        assert asked == (measured if len(measured) == 1 else measured * 2)
+
+
+@pytest.mark.asyncio
+async def test_a_long_mgsdrv_song_plays_to_its_end(monkeypatch, renderers):
+    path = MGS / "Star.MGS"
+    if not path.is_file():
+        pytest.skip("no Star.MGS in internal/testdata/mgsdrv")
+    from soniqboom.api import stream
+    from soniqboom.config import settings
+    monkeypatch.setattr(settings, "sid_default_duration", 60)
+    out = await stream._render_psf(path)
+    try:
+        assert _stats(out)[0] == pytest.approx(195.7, abs=0.01)
+    finally:
+        out.unlink(missing_ok=True)
+    assert md.extract(path, "m").duration == pytest.approx(195.7)

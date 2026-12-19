@@ -96,6 +96,8 @@ import { parseVUMR, createVumrFetcher, vuEligible, vuKeyOf, vuLabelStep,
          vuRetryDelay,
          SID_VU_RETRY_MS, AMIGA_VU_RETRY_MS, AMIGA_VU_SETTLE_S,
          AMIGA_VU_SETTLE_POLL_MS, AMIGA_VU_SETTLE_MAX_WAITS } from './vu/vumr.js';
+// Modern's meter, Pulse: mirrored capsules on a canvas (Retro: LED columns, needles).
+import { createPulseMeter } from './vu/pulse.js';
 // The shared Modern / Retro hi-fi look: the waveform's colours follow it, and
 // the Retro player bar adds twin needle meters to the VU meter.
 import { getUiStyle, setUiStyle, onUiStyleChange } from './ui_style.js';
@@ -106,6 +108,7 @@ import { upgradeSettingsPaths } from './settings_open.js';
 import { introWanted, armIntroDismiss } from './startup_intro.js';
 import { multiroomOn, paintMultiroomEntries } from './multiroom_entry.js';
 import { castOn, paintCastEntries } from './cast_entry.js';
+import { initSidebarFades } from './sidebar_fade.js';
 import { createVuNeedles } from './player/vu_needles.js';
 import { bindWaveSeek } from './player/wave_seek.js';
 import { createBarMedium } from './player/bar_medium.js';
@@ -833,32 +836,25 @@ const _vuNeedles = createVuNeedles({
   },
 });
 window.SoniqBoom.vuNeedles = _vuNeedles;   // debug / verification handle
+// (the Pulse meter's state: layout, shown levels, whether its loop runs)
+window.SoniqBoom.vuMeter = () => (_vuPulse ? _vuPulse.state : null);
 let _vuAnalyser = null;
 let _vuBars = [];
+// Modern: the Pulse canvas meter (vu/pulse.js) instead of the DOM columns — a
+// tune's voices, or the L / R levels of ordinary audio (_vuStereo) — null
+// otherwise.
+let _vuPulse = null;
+let _vuStereo = false;
 let _vuAnimFrame = null;
 let _vuChannelCount = 0;
-
-// Read the opt-in VU render style ('bars' | 'circuit') from the shared viz
-// settings.  Read directly from localStorage to avoid an import cycle with
-// the viz engine module — the key/shape is the engine's ``sb_viz_settings``.
-function _readVuStyle() {
-  try {
-    const s = JSON.parse(localStorage.getItem('sb_viz_settings') || '{}');
-    // Circuit only when the master + now-playing groups are on AND the user
-    // picked the circuit style.  Otherwise fall back to bars.
-    if (s.enabled === false || s.nowPlaying === false) return 'bars';
-    return s.vuStyle === 'circuit' ? 'circuit' : 'bars';
-  } catch {
-    return 'bars';
-  }
-}
 
 // Whether the now-playing viz group (which the VU meter belongs to) is ON.
 // The player-bar VU meter is a now-playing visualization, so the "Enable
 // visualizations" master switch and the "Now-playing" group toggle must gate
-// whether it renders at ALL — not just its bars/circuit STYLE (the bug: the
-// meter kept dancing with every toggle off).  Read straight from localStorage
-// to avoid an import cycle with the viz engine (mirrors _readVuStyle).
+// whether it renders at ALL (the meter once kept dancing with every toggle
+// off).  Read straight from localStorage
+// to avoid an import cycle with the viz engine module — the key / shape is the
+// engine's ``sb_viz_settings``.
 function _nowPlayingVizOn() {
   try {
     const s = JSON.parse(localStorage.getItem('sb_viz_settings') || '{}');
@@ -866,6 +862,60 @@ function _nowPlayingVizOn() {
   } catch {
     return true;   // default-on: never let a parse error hide the meter
   }
+}
+
+// The Modern look draws a tune's per-voice meter as the Pulse canvas; Retro
+// (LED columns) and the FFT spectrum keep the DOM bars.
+let _vuPulseFailed = false;   // (the canvas couldn't be made: DOM columns from then on)
+function _wantPulse(useVUMR) {
+  return !!useVUMR && !_vuPulseFailed && getUiStyle() !== 'retro';
+}
+
+// Modern: ordinary audio (MP3, FLAC, MIDI …) gets Pulse in stereo, the tracks
+// Retro's needles show for.
+let _vuStereoFailed = false;    // (no Web Audio: nothing to read, on this page)
+function _wantStereoPulse(t) {
+  return !!t && !t.station && !_vuEligible(t) && _nowPlayingVizOn()
+    && !_vuPulseFailed && !_vuStereoFailed && getUiStyle() !== 'retro';
+}
+
+/** Start the stereo Pulse for ``track`` (false: none for it, or it runs). */
+function _startStereoPulse(track) {
+  if (!vuContainer || _vuStereo || !_wantStereoPulse(track)) return false;
+  _stopVU();
+  vuContainer.hidden = false;
+  vuContainer.dataset.source = 'stereo';
+  vuContainer.dataset.render = 'pulse';
+  try {
+    _vuPulse = createPulseMeter({
+      host: vuContainer,
+      stereo: {
+        taps: () => Player.vuTaps('pulse'),
+        release: () => Player.releaseVuTaps('pulse'),
+        volume: () => parseFloat(volBar.value),
+        unavailable: () => { _vuStereoFailed = true; _stopVU(); _placeVUContainer(); },
+      },
+      playing: () => !!(Player && Player.playing),
+      reducedMotion: _vuRM,
+      onScreen: () => _vuOnScreen,
+    });
+  } catch (e) {
+    console.warn('VU: Pulse meter unavailable', e);
+    _vuPulseFailed = true;
+    _stopVU();
+    return false;
+  }
+  _vuStereo = true;
+  _vuChannelCount = 2;
+  _placeVUContainer();
+  return true;
+}
+
+// What the Pulse calls a voice the sidecar gives no name: a SID's are
+// voices (V1 V2 V3, as the Voices tab's "Voice 1"), everything else's channels.
+function _vuUnnamedKind(track) {
+  return String((track && track.format) || '').split('/')[0].trim()
+    .replace(/^PSID$/, 'SID') === 'SID' ? 'voice' : 'channel';
 }
 
 // Last track handed to _handleVU — so a live settings change can re-init the
@@ -921,18 +971,14 @@ function _initVU(channelCount, opts) {
   // We read it from the actual parent at init time; _placeVUContainer
   // will trigger a rebuild if the destination changes mid-life.
   const _tiArtNow      = document.getElementById('ti-art');
-  const isInModalNow   = vuContainer.parentNode === _tiArtNow;
+  // (Retro: on the cover, #ti-art; Modern: under it, in .ti-left)
+  const isInModalNow   = !!_tiArtNow && (vuContainer.parentNode === _tiArtNow
+                         || vuContainer.parentNode === _tiArtNow.parentNode);
   const hostWidth      = vuContainer.clientWidth
                          || (isInModalNow ? 260 : window.innerWidth || 800);
   const preset = _layoutPreset(_vuChannelCount, hostWidth, isInModalNow);
   vuContainer.dataset.preset = preset;
   vuContainer.dataset.source = useVUMR ? 'vumr' : 'fft';
-  // VU render style — opt-in "circuit board" (PCB) skin driven by the same
-  // ``--vu-level`` per-channel data as the bars.  Only applied for real
-  // VUMR sidecars (tracker formats); the FFT-fallback path always stays on
-  // honest bars.  Read from the viz settings (localStorage); default bars.
-  vuContainer.dataset.style = (useVUMR && _readVuStyle() === 'circuit')
-    ? 'circuit' : 'bars';
 
   // Channel numbers that don't fit their column (many channels, a narrow
   // meter) thin out to every 2nd / 4th / 8th / 16th channel, the others
@@ -941,7 +987,36 @@ function _initVU(channelCount, opts) {
   const labelStep = vuLabelStep(_vuChannelCount, hostWidth);
   vuContainer.dataset.labelStep = String(labelStep);
 
-  for (let i = 0; i < _vuChannelCount; i++) {
+  // Modern: the Pulse canvas meter (vu/pulse.js) — no DOM columns.  Its
+  // own loop draws at display rate with meter ballistics; the 15 Hz chain
+  // below still feeds the pattern-grid wash (__sbVuTap).
+  let pulse = _wantPulse(useVUMR) && !!_vumr;
+  if (pulse) {
+    vuContainer.dataset.render = 'pulse';
+    try {
+      _vuPulse = createPulseMeter({
+        host: vuContainer,
+        vumr: _vumr,
+        channels: _vuChannelCount,
+        now: () => ((Player && typeof Player.currentTime === 'number') ? Player.currentTime : 0),
+        playing: () => !!(Player && Player.playing),
+        reducedMotion: _vuRM,
+        onScreen: () => _vuOnScreen,
+        // (a SID's three unnamed voices: V1 V2 V3, "Voice 1" — a tracker's
+        // channels keep their numbers, "Channel 1")
+        unnamed: _vuUnnamedKind(Player && Player.currentTrack),
+      });
+    } catch (e) {
+      // (no 2D canvas): the DOM columns, for this page — not a retry per placement
+      console.warn('VU: Pulse meter unavailable, using bars', e);
+      _vuPulseFailed = true;
+      _vuPulse = null;
+      pulse = false;
+    }
+  }
+  if (!pulse) delete vuContainer.dataset.render;
+
+  for (let i = 0; i < (pulse ? 0 : _vuChannelCount); i++) {
     const col = document.createElement('div');
     col.className = 'vu-col';
 
@@ -985,6 +1060,9 @@ function _initVU(channelCount, opts) {
     vuContainer.appendChild(col);
     _vuBars.push(bar);
   }
+  // (Modern: the spectrum's caption lives in this well — the rebuild above
+  // dropped it; Retro's is under the seek row and untouched)
+  if (!useVUMR && _vuFallbackLabel) _mountFallbackLabel();
 
   // If the track-info modal is already open when a new tracker/SID
   // track starts playing, the meters need to be re-parented onto the
@@ -1041,6 +1119,9 @@ function _scheduleNextVU() {
     _vuDrawTimer = null;
     return;
   }
+  // (one chain only: a nested _initVU — _placeVUContainer rebuilding the meter
+  // in its new parent — has already scheduled one when the outer call ends)
+  if (_vuDrawTimer) clearTimeout(_vuDrawTimer);
   _vuDrawTimer = setTimeout(() => {
     _drawVU();
     _scheduleNextVU();
@@ -1070,7 +1151,7 @@ function _vuTapEmit() {
 }
 
 function _drawVU() {
-  if (!_vuBars.length) return;
+  if (!_vuBars.length && !_vuPulse) return;
   if (document.hidden || !_vuOnScreen) return;
   if (!_vuTapBuf || _vuTapBuf.length < _vuChannelCount) {
     _vuTapBuf = new Float32Array(Math.max(1, _vuChannelCount));
@@ -1088,7 +1169,7 @@ function _drawVU() {
     _vuAnalyser.getByteFrequencyData(_vuBuffer);
     fftColumnLevels(_vuBuffer, _vuChannelCount, _vuTapBuf);
   }
-  for (let ch = 0; ch < _vuChannelCount; ch++) {
+  for (let ch = 0; ch < _vuBars.length; ch++) {
     _vuBars[ch].style.setProperty('--vu-level', _vuTapBuf[ch].toFixed(3));
   }
   _vuTapEmit();
@@ -1099,7 +1180,11 @@ function _drawVU() {
 // _initVU set and _stopVU clears.
 document.addEventListener('visibilitychange', () => {
   if (!document.hidden && _vuRunning && !_vuDrawTimer) _scheduleNextVU();
+  if (!document.hidden && _vuPulse) _vuPulse.kick();
 });
+// The Pulse meter falls to rest on pause (its loop then stops) and starts
+// again on play.
+Player.on('statechange', () => { if (_vuPulse) _vuPulse.kick(); });
 
 // Off-screen gate (opt 1.8): pause the 15 Hz draw when the VU meter isn't
 // visible — a meter you can't see is pure waste.  Mirrors the
@@ -1111,6 +1196,7 @@ if (vuContainer && 'IntersectionObserver' in window) {
     _vuOnScreen = on;
     if (on) {
       if (_vuRunning && !document.hidden && !_vuDrawTimer) _scheduleNextVU();
+      if (_vuPulse) _vuPulse.kick();
     } else if (_vuDrawTimer) {
       clearTimeout(_vuDrawTimer);
       _vuDrawTimer = null;
@@ -1135,7 +1221,7 @@ if (_vuRM) {
 // viz engine).  Turning the master/now-playing group OFF stops + hides the
 // meter immediately; turning it back ON re-inits it for the current track —
 // without either, the meter kept dancing until the next track change.  Only
-// act when the now-playing gate actually FLIPPED — a Library/Admin/VU-style
+// act when the now-playing gate actually FLIPPED — a Library/Admin
 // change fires the same event but must not churn (re-fetch + rebuild) the meter.
 let _vuVizWasOn = _nowPlayingVizOn();
 window.addEventListener('sb:viz-settings', () => {
@@ -1145,6 +1231,7 @@ window.addEventListener('sb:viz-settings', () => {
   if (!on) {
     _stopVU();
     _removeFallbackLabel();
+    _syncTiVuSlot(false);              // (no meter now: Track Info's empty well goes too)
   } else if (_vuLastTrack) {
     _handleVU(_vuLastTrack);
   }
@@ -1164,9 +1251,17 @@ function _stopVU() {
       && _vuAnalyser !== Player.analyser) {
     try { _vuAnalyser.disconnect(); } catch (_) {}
   }
+  if (_vuPulse) {
+    _vuPulse.destroy();
+    _vuPulse = null;
+  }
+  _vuStereo = false;
   if (vuContainer) {
     vuContainer.hidden = true;
     vuContainer.innerHTML = '';
+    delete vuContainer.dataset.render;
+    delete vuContainer.dataset.caption;          // (its caption went with innerHTML)
+    vuContainer.style.removeProperty('--vu-n');
     syncVoicesButton(vuContainer, null);
   }
   // Clear the pattern-grid VU wash (trackinfo's __sbVuTap) — otherwise the
@@ -1196,7 +1291,7 @@ function _stopVU() {
 // with the phone's Now Playing).
 
 let _vumr = null;   // { channels, rateHz, frames, samples (Uint8Array), pan (Uint8Array) }
-let _vuFallbackLabel = null;   // <div> appended below bars when in FFT mode
+let _vuFallbackLabel = null;   // the spectrum's caption <div> (_mountFallbackLabel places it)
 
 // FFT fallback bar count (vu/vumr.js).  32 bars hit the sweet spot: visually
 // rich, fits even narrow player widths at ~25 px per bar on a 800-px-wide player.
@@ -1261,53 +1356,81 @@ function _vuFallbackText(format, reason) {
 // polling for it) — say it is loading, not that there is none.  ``reason``:
 // the server's ``X-VU-Unavailable`` value, when it said none is coming.
 function _addFallbackLabel(format, pending = false, reason = '') {
-  // The label lives inside ``.player-progress`` and is positioned
-  // ABSOLUTELY below the seek-bar / waveform row.  ``.player-progress``
-  // is already ``position: relative`` (see ``css/app.css`` "Seek bar
-  // sits above the waveform"), so ``top: 100%`` lands the label just
-  // under the waveform without taking flex-flow space — the seek bar
-  // and waveform keep their original geometry, only the label rides
-  // below.  Earlier revisions parented this to ``.player-meta`` (next
-  // to the title), which the user reported as visually disconnected
-  // from the spectrum it describes.  Visual flow now:
-  //
-  //   ┌─────────┐  Title
-  //   │  cover  │  meta tags
-  //   │   art   │  path crumb     [ ▒▒▒▒ waveform/seek bar ▒▒▒▒ ]
-  //   └─────────┘                 Spectrum — per-voice meters not yet…
-  //
-  const host = document.querySelector('.player-progress');
-  if (!host) return;
   _vuFallbackFormat = format;
   const msg = pending ? 'Spectrum — per-voice meters loading…' : _vuFallbackText(format, reason);
-  if (_vuFallbackLabel && _vuFallbackLabel.parentNode === host) {
-    _vuFallbackLabel.textContent = msg;
+  if (!_vuFallbackLabel) {
+    _vuFallbackLabel = document.createElement('div');
+    _vuFallbackLabel.className = 'vu-fallback-label';
+  }
+  _vuFallbackLabel.textContent = msg;
+  _mountFallbackLabel();
+}
+
+// Where the spectrum's caption goes.  Modern: inside the meter's own well,
+// above the spectrum it names (css/app.css "The spectrum (no per-voice data") —
+// the well under the title, or Track Info's under the cover.  Retro hi-fi:
+// inside ``.player-progress``, positioned ABSOLUTELY below the seek-bar /
+// waveform row (``.player-progress`` is ``position: relative``, so
+// ``top: 100%`` lands it just under the waveform without taking flex-flow
+// space — the seek bar and waveform keep their geometry):
+//
+//   ┌─────────┐  Title
+//   │  cover  │  meta tags
+//   │   art   │  path crumb     [ ▒▒▒▒ waveform/seek bar ▒▒▒▒ ]
+//   └─────────┘                 Spectrum — per-voice meters not yet…
+//
+// (Modern's bar is 124 px tall: there that line fell below the window — with
+// no well up, Modern keeps the caption unseen.)
+function _mountFallbackLabel() {
+  const label = _vuFallbackLabel;
+  if (!label) return;
+  const inWell = getUiStyle() !== 'retro' && !!vuContainer && !vuContainer.hidden
+    && vuContainer.dataset.source === 'fft';
+  const host = inWell ? vuContainer : document.querySelector('.player-progress');
+  if (!host) return;
+  if (inWell) {
+    label.style.cssText = '';                     // (css/app.css styles it in the well)
+    label.title = label.textContent;              // (two lines at most: the whole of it here)
+    vuContainer.dataset.caption = '';
+    vuContainer.style.setProperty('--vu-n', String(Math.max(1, _vuChannelCount)));
+    if (label.parentNode !== host || host.firstElementChild !== label) host.prepend(label);
     return;
   }
-  _vuFallbackLabel = document.createElement('div');
-  _vuFallbackLabel.className = 'vu-fallback-label';
-  _vuFallbackLabel.textContent = msg;
-  // Absolute positioning keeps the label out of the flex row so the
-  // seek-bar + waveform layout is unchanged.  ``top: 100%`` anchors
-  // at the bottom of ``.player-progress`` (which is the seek-bar
+  if (vuContainer && label.parentNode === vuContainer) {
+    delete vuContainer.dataset.caption;
+    vuContainer.style.removeProperty('--vu-n');
+  }
+  label.removeAttribute('title');
+  if (getUiStyle() !== 'retro') {
+    // Modern with no spectrum well up (the meter off, hidden): kept, unseen —
+    // never Retro's line under the seek bar, which falls below Modern's bar.
+    label.style.cssText = 'display:none';
+    if (label.parentNode !== host) host.appendChild(label);
+    return;
+  }
+  // ``top: 100%`` anchors at the bottom of ``.player-progress`` (the seek-bar
   // row); the waveform canvas is centred on the seek-bar and extends
-  // ~(WAVE_H/2 - seek_h/2) ≈ 20 px BELOW that bottom.  Margin-top
-  // pushes the label past the waveform's bottom edge so the spectrum
-  // and label never collide.  ``pointer-events: none`` so the label
-  // never intercepts seek-bar clicks.
-  _vuFallbackLabel.style.cssText = (
+  // ~(WAVE_H/2 - seek_h/2) ≈ 20 px BELOW that bottom.  Margin-top pushes the
+  // label past the waveform's bottom edge so the spectrum and label never
+  // collide.  ``pointer-events: none`` so the label never intercepts
+  // seek-bar clicks.
+  label.style.cssText = (
     'position:absolute;top:100%;left:0;right:0;'
     + `margin-top:${Math.round(WAVE_H / 2 - 1)}px;text-align:center;`
-    + 'font-size:10px;line-height:1.2;color:var(--text2,#888);'
+    + 'font-size:var(--fs-10, 10px);line-height:1.2;color:var(--text2,#888);'
     + 'opacity:0.65;font-style:italic;'
     + 'overflow:hidden;text-overflow:ellipsis;white-space:nowrap;'
     + 'pointer-events:none;'
   );
-  host.appendChild(_vuFallbackLabel);
+  if (label.parentNode !== host) host.appendChild(label);
 }
 
 function _removeFallbackLabel() {
   if (_vuFallbackLabel) {
+    if (vuContainer && _vuFallbackLabel.parentNode === vuContainer) {
+      delete vuContainer.dataset.caption;
+      vuContainer.style.removeProperty('--vu-n');
+    }
     _vuFallbackLabel.remove();
     _vuFallbackLabel = null;
   }
@@ -1324,14 +1447,13 @@ function _settleFallbackLabel(reason = '') {
 
 // ── VU container placement (player bar vs track-info modal) ──────────
 //
-// When the track-info modal opens, the FFT/VU bars are dramatically
-// more useful as an overlay on the 260×260 cover-art box than buried
-// behind the modal in the player bar (the modal occludes the player
-// bar at typical desktop sizes).  We move the SAME ``#vu-meters``
-// element between the two parents — the ``_vuBars`` references inside
-// it survive the reparent, so the draw loop keeps animating without
-// re-init.  On close we put it back in front of ``.player-art-info``
-// to match the original DOM order.
+// When the track-info modal opens on the playing track, the meter is far
+// more useful there than behind the modal in the player bar (the modal
+// occludes the bar at typical desktop sizes): Retro lays it over the
+// 260×260 cover-art box, Modern in a well of its own under the cover.  We
+// move the SAME ``#vu-meters`` element between the parents and rebuild it
+// for the new size (_initVU via the parent check below).  On close it goes
+// back under the bar's title lines (.player-meta).
 const _tiOverlayEl  = document.getElementById('ti-overlay');
 const _tiArtEl      = document.getElementById('ti-art');
 const _playerBarEl  = document.getElementById('player-bar');
@@ -1343,6 +1465,23 @@ const _playerBarEl  = document.getElementById('player-bar');
 // would carry the playing SID's FFT spectrum, which is a visual lie
 // (user-reported D12).
 let _modalDisplayedTrackId = null;
+
+// Modern Track Info, browsing to a track other than the playing one: an empty
+// well where the meter was (css/app.css .vu-meters-slot), so the format card
+// under it doesn't jump up and back.  Only while a meter is up — a track with
+// no meter has no well on either side.
+let _tiVuSlot = null;
+function _syncTiVuSlot(show) {
+  if (!_tiArtEl) return;
+  if (show && !_tiVuSlot) {
+    _tiVuSlot = document.createElement('div');
+    _tiVuSlot.className = 'vu-meters-slot';
+    _tiVuSlot.setAttribute('aria-hidden', 'true');
+  }
+  if (!_tiVuSlot) return;
+  if (show && _tiVuSlot.previousElementSibling !== _tiArtEl) _tiArtEl.after(_tiVuSlot);
+  _tiVuSlot.hidden = !show;
+}
 
 function _placeVUContainer() {
   if (!vuContainer) return;
@@ -1358,9 +1497,17 @@ function _placeVUContainer() {
   const oldParent = vuContainer.parentNode;
   let parentChanged = false;
 
+  const retro = getUiStyle() === 'retro';
   if (modalShowsPlaying && _tiArtEl) {
-    if (vuContainer.parentNode !== _tiArtEl) {
-      _tiArtEl.appendChild(vuContainer);
+    // Retro: over the cover (its LED columns let the art show through);
+    // Modern: a well of its own under the cover, before the format card.
+    if (retro) {
+      if (vuContainer.parentNode !== _tiArtEl) {
+        _tiArtEl.appendChild(vuContainer);
+        parentChanged = true;
+      }
+    } else if (vuContainer.previousElementSibling !== _tiArtEl) {
+      _tiArtEl.after(vuContainer);
       parentChanged = true;
     }
     // ALWAYS sync the class with the modal state — even if the
@@ -1377,10 +1524,10 @@ function _placeVUContainer() {
     // circuits, the class is in a consistent state with the
     // container's actual position.
     vuContainer.classList.remove('in-modal');
-    // Retro hi-fi: the meter is a level display inside the title's VFD
-    // (player-styles.css); Modern: behind the whole bar.
-    const meta = getUiStyle() === 'retro' && _playerBarEl
-      ? _playerBarEl.querySelector('.player-meta') : null;
+    // The meter sits under the title lines: Retro hi-fi as a level display
+    // inside the title's VFD (player-styles.css), Modern in a well of its own
+    // (app.css) — no longer painted behind the whole bar.
+    const meta = _playerBarEl ? _playerBarEl.querySelector('.player-meta') : null;
     if (meta) {
       if (vuContainer.parentNode !== meta) {
         meta.appendChild(vuContainer);
@@ -1404,7 +1551,12 @@ function _placeVUContainer() {
   // that started in the player bar (preset=numeric due to width)
   // shows up in the modal without the CH:N labels the user expects
   // for ≤4 channels.
-  if (parentChanged && oldParent && !vuContainer.hidden && _vuChannelCount > 0) {
+  // (also when the look changed under it: Retro's LED columns ↔ Modern's
+  // Pulse canvas share the title block).  The stereo Pulse needs no rebuild:
+  // it follows its size, and starts / stops with the look below.
+  const lookChanged = !_vuStereo && !vuContainer.hidden && _vuChannelCount > 0
+    && _wantPulse(!!_vumr) !== !!_vuPulse;
+  if (!_vuStereo && (parentChanged && oldParent || lookChanged) && !vuContainer.hidden && _vuChannelCount > 0) {
     const useVUMR = !!_vumr;
     _initVU(_vuChannelCount, { useVUMR, vumr: _vumr });
   }
@@ -1412,6 +1564,9 @@ function _placeVUContainer() {
   _vuNeedles.sync();
   // In the player bar, for a tune with voices, the meter is the Voices key.
   syncVoicesButton(vuContainer, Player.currentTrack);
+  // (a look switch: the spectrum's caption changes place — app.js above)
+  if (_vuFallbackLabel) _mountFallbackLabel();
+  _syncTiVuSlot(!!modalOpen && !modalShowsPlaying && !retro && !vuContainer.hidden && _vuChannelCount > 0);
 }
 
 // Listen for modal open / close / render — dispatched from
@@ -1431,7 +1586,12 @@ if (_tiOverlayEl) {
   });
 }
 // A look switch moves the meter between the bar and the title's VFD.
-onUiStyleChange(() => _placeVUContainer());
+// (ordinary audio: Retro's needles ↔ Modern's stereo Pulse)
+onUiStyleChange(() => {
+  if (_vuStereo && getUiStyle() === 'retro') _stopVU();
+  else _startStereoPulse(Player.currentTrack);
+  _placeVUContainer();
+});
 
 /** Init the VU meters for tracker / SID formats; tear down otherwise. */
 // Which "<trackId>:<subsong>" the VU meter is currently showing/retrying.  The
@@ -1841,17 +2001,21 @@ async function _handleVU(track) {
   const key = _vuKeyOf(track);
   const keyChanged = (key !== _vuKey);           // real track/subsong change?
   _vuKey = key;
-  if (!track) { _stopVU(); _removeFallbackLabel(); return; }
+  if (!track) { _stopVU(); _removeFallbackLabel(); _syncTiVuSlot(false); return; }
   // Now-playing viz gate — bail BEFORE the FFT-fallback branch so a disabled
-  // meter doesn't leave an orphan "Spectrum — …" label under the seek bar or
+  // meter doesn't leave an orphan "Spectrum — …" caption (in the well, or Retro's under the seek bar) or
   // kick off the background SID WASM render/poll for a meter that's hidden.
   // (_initVU is also gated, but that's only the meter BUILD; the label + SID
   // work are _handleVU's own siblings of that call.)
-  if (!_nowPlayingVizOn()) { _stopVU(); _removeFallbackLabel(); return; }
+  if (!_nowPlayingVizOn()) { _stopVU(); _removeFallbackLabel(); _syncTiVuSlot(false); return; }
   const primary = String(track.format || '').split('/')[0].trim();
   if (!_vuEligible(track)) {
-    _stopVU();
     _removeFallbackLabel();
+    // (one ordinary track after another — a crossfade, a gapless album: the
+    // stereo meter runs on, as what is heard does)
+    if (_vuStereo && _wantStereoPulse(track)) { _placeVUContainer(); return; }
+    _stopVU();
+    if (!_startStereoPulse(track)) _syncTiVuSlot(false);   // (no meter now: Track Info's empty well goes too)
     return;
   }
   const fmtLabel = primary || 'this format';
@@ -1870,6 +2034,7 @@ async function _handleVU(track) {
   const fetched0 = await _fetchVUMR(track.id, track.subsong,
                                     { start: !serverPassTrack(track), voices: vuExpectedVoices(track) });
   // "None is coming" paints the spectrum like a miss, but arms no re-ask ladder.
+  if (key !== _vuKey) return;          // (another track started meanwhile: its meter stands)
   const vuUnavailable = !!(fetched0 && fetched0.unavailable);
   const fetched = vuUnavailable ? null : fetched0;
   if (fetched) {
@@ -1942,6 +2107,13 @@ async function _handleVU(track) {
 // render, a conversion, a slow share) — ❚❚ with a turning ring (after a
 // moment, so a quick start shows none) and "Starting…".  Play / Space leave
 // such a start alone (Player.playPause).
+// Two legends, as the other keys (index.html, css/app.css "one icon style"):
+// the glyph in .key-gl (Retro hi-fi) and the .key-ico SVG (Modern) — the
+// whole key is rewritten, so both always say the same.
+const _PLAY_KEY_HTML = {
+  play: '<span class="key-gl">&#9654;</span><svg class="key-ico" width="20" height="20" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path class="f" d="M8.5 5.5v13l10-6.5z"/></svg>',
+  pause: '<span class="key-gl">&#9646;&#9646;</span><svg class="key-ico" width="20" height="20" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path class="f" d="M7.5 5.5h2.5v13H7.5zM14 5.5h2.5v13H14z"/></svg>',
+};
 // Optimistic Play: a click on ▶ turns the key to ❚❚ at once — Card et al.
 // 1983: <100 ms gives the "I caused this" perception, and play() often takes
 // longer; 'statechange' / 'startingchange' set it right when they come.  A
@@ -1955,7 +2127,7 @@ function _paintPlayKey(playing) {
   const on = starting || _keyPlaying;
   const glyph = on ? '❚❚' : '▶';
   if (btnPlay.dataset.glyph !== glyph) {
-    btnPlay.innerHTML = on ? '&#9646;&#9646;' : '&#9654;';
+    btnPlay.innerHTML = on ? _PLAY_KEY_HTML.pause : _PLAY_KEY_HTML.play;
     btnPlay.dataset.glyph = glyph;
   }
   btnPlay.title = starting ? 'Starting…' : (_keyPlaying ? 'Pause' : 'Play');
@@ -2001,7 +2173,7 @@ Player.on('startingchange', () => _paintPlayKey(!!Player.playing && !!Player.aud
 btnPlay.addEventListener('click', () => {
   // Pre-paint ❚❚ for a press on ▶ (not while starting: the press changes nothing then).
   if (!Player.isStarting && !_keyPlaying) {
-    btnPlay.innerHTML = '&#9646;&#9646;';
+    btnPlay.innerHTML = _PLAY_KEY_HTML.pause;
     btnPlay.dataset.glyph = '❚❚';
     btnPlay.title = 'Pause';
   }
@@ -2109,6 +2281,10 @@ document.addEventListener('soniqboom:availability-changed', (e) => {
   try { Library.refreshBadges(); } catch (_) {}
 });
 _paintShuffleBtn();
+// A key's own glyph (Retro hi-fi's legend): its .key-gl span — Modern draws
+// the key's .key-ico SVG beside it instead (index.html, css/app.css "Modern:
+// one icon style for the keys") — or the key itself when it has no span.
+const _keyGlyph = (el) => el.querySelector(':scope > .key-gl') || el;
 // Per-mode glyph + label so the user can read the repeat state at a
 // glance.  Previously the icon stayed identical for all three modes and
 // only the tooltip differed (UX/UI #1 #4).
@@ -2119,7 +2295,8 @@ const _REPEAT_GLYPHS = {
 };
 function _renderRepeatBtn(mode) {
   btnRepeat.classList.toggle('on', mode !== 'none');
-  btnRepeat.textContent = _REPEAT_GLYPHS[mode] || _REPEAT_GLYPHS.none;
+  _keyGlyph(btnRepeat).textContent = _REPEAT_GLYPHS[mode] || _REPEAT_GLYPHS.none;
+  btnRepeat.dataset.mode = _REPEAT_GLYPHS[mode] ? mode : 'none';   // (Modern's icon: the "1" for repeat one)
   btnRepeat.title = { none: 'Repeat off', all: 'Repeat all', one: 'Repeat one' }[mode];
   btnRepeat.setAttribute('aria-label',
     { none: 'Toggle repeat (currently off)',
@@ -2518,7 +2695,7 @@ if (playerTitle) {
 
 Player.on('trackchange', (track) => {
   _cuedShownKey = null;                          // a real track owns the bar now
-  if (_playerBarEl) _playerBarEl.classList.remove('is-cued');
+  if (_playerBarEl) _playerBarEl.classList.remove('is-cued', 'is-idle');
   playerTitle.textContent  = _barTitle(track);
   playerTitle.removeAttribute('title');
   document.title = `${track.title || 'SoniqBoom'} — SoniqBoom`;
@@ -2556,6 +2733,8 @@ function _paintCued() {
   const had = _cuedShownKey !== null;
   _cuedShownKey = key;
   if (_playerBarEl) _playerBarEl.classList.toggle('is-cued', !!t);
+  // (.is-idle: the bar shows "—", nothing to play — set in index.html until a track shows)
+  if (_playerBarEl) _playerBarEl.classList.toggle('is-idle', !t);
   if (!t) {
     if (!had) return;                            // never painted one: leave the bar as it is
     playerTitle.textContent = '—';
@@ -2773,7 +2952,8 @@ if (vuContainer) {
     // (the column under the pointer is that voice — Modern's click lands on
     // the meter's foot, not a column; the FFT fallback's columns are bands)
     let voice = -1;
-    if (vuContainer.dataset.source === 'vumr') {
+    if (_vuPulse) voice = _vuPulse.voiceAt(e.clientX, e.clientY);
+    else if (vuContainer.dataset.source === 'vumr') {
       voice = _vuBars.findIndex((bar) => {
         const r = bar.parentElement.getBoundingClientRect();
         return e.clientX >= r.left && e.clientX < r.right;
@@ -2793,7 +2973,7 @@ function _maybeVoicesHint() {
   if (!Player.playing || Player.stationMode) return;
   let ls = null;
   try { ls = localStorage; } catch (_) { return; }
-  if (takeVoicesHint(Player.currentTrack, ls)) Toast.action(VOICES_HINT_TEXT, 'Voices', () => _openVoices(), 9000);
+  if (takeVoicesHint(Player.currentTrack, ls)) Toast.action(VOICES_HINT_TEXT, 'Voices', () => _openVoices(), 9000, { className: 'sb-toast-tip' });
 }
 Player.on('statechange', ({ playing } = {}) => { if (playing) _maybeVoicesHint(); });
 // The server's word on the playing tune came in: the meter's key follows it.
@@ -2997,8 +3177,9 @@ function _setVolumeUi(v) {
   if (_volGlyph) {
     // Only swap glyph when it's a speaker icon we recognise — preserves any
     // custom styled icon the CSS may have added.
+    // (Modern draws its own speaker beside the glyph: the bar's .is-muted picks its wave or ×)
     if (_volGlyph.textContent === '🔉' || _volGlyph.textContent === '🔇') {
-      _volGlyph.textContent = muted ? '🔇' : '🔉';
+      (_volGlyph.querySelector?.(':scope > .key-gl') || _volGlyph).textContent = muted ? '🔇' : '🔉';
     }
     _volGlyph.title = muted ? `Unmute (${Math.round((_prevVolume > 0 ? _prevVolume : 0.8) * 100)}%)`
                             : `Mute (currently ${Math.round(vol * 100)}%)`;
@@ -3365,7 +3546,8 @@ if (scanBadge) {
 // transform and the scrim opacity toggle off the same flag.
 // Compact layout (≤900 px): the player bar wraps into rows and grows (auto
 // height), but the queue / playlist panels, the sidebar drawer and its scrim
-// and the update prompt stand on ``--player-h`` (152 px, ``auto`` ≤600 px) —
+// and the update prompt stand on ``--player-h`` (152 px — Modern 124 px above
+// 900 px, css/app.css — ``auto`` ≤600 px) —
 // they lay over the bar's title row.  There it carries the bar's real height;
 // above it the stylesheet's value is back (the bar's own height is set from it).
 (() => {
@@ -3941,6 +4123,9 @@ function setSectionFolded(root, store, name, folded) {
   }
   paint();
 })();
+// A section that scrolls inside fades at an edge with more beyond it
+// (js/sidebar_fade.js; the fade: css/app.css, Modern).
+initSidebarFades(document);
 
 // ── Scan-badge stuck-at-99% watchdog ─────────────────────────────────────────
 //
@@ -4927,7 +5112,7 @@ function _bindFoldMenu(btn, menu, { beforeOpen, place, onItem, onKey } = {}) {
     if (!btn || !Sleep) return;
     const w = Sleep.status();
     btn.classList.toggle('on', w.on);
-    btn.textContent = w.on ? '\u263E' : '\u22EF';
+    _keyGlyph(btn).textContent = w.on ? '\u263E' : '\u22EF';   // (Modern: the .on class swaps its ⋯ / moon icons)
     btn.title = w.on ? `More \u2014 ${w.long}` : 'More';
     btn.setAttribute('aria-label', w.on ? `More player keys \u2014 ${w.long}` : 'More player keys');
     paintValues();

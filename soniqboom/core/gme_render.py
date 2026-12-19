@@ -34,7 +34,7 @@ _SR = 44100  # libgme renders 16-bit stereo at the rate we request
 
 def _load_libgme():
     """Locate and load libgme, or return ``None`` if unavailable."""
-    # A libgme built into /usr/local (the Docker image's 0.6.5) before the
+    # A libgme built into /usr/local (the Docker image's 0.6.6) before the
     # distribution's copy another package depends on (Debian: 0.6.3 for ffmpeg).
     candidates: list[str] = ["/usr/local/lib/libgme.so.0"] if sys.platform.startswith("linux") else []
     for name in ("gme",):
@@ -152,9 +152,13 @@ def play_seconds(data: bytes, subsong: int = 0) -> float | None:
     """How long track ``subsong`` of GME ``data`` plays before its fade, from
     the lengths the file states (libgme ``gme_track_info``): its own length
     (SPC ID666, NSFe, an M3U-tagged rip), else intro + the loop played twice
-    (VGM, as libgme's own ``play_length``).  None when the file states none
+    (VGM, as libgme's own ``play_length``).  A VGM ZXTune plays
+    (``vgm_bytes_need_other_engine``): its header's whole length, once
+    through, as ZXTune plays it.  None when the file states none
     (most NSF / GBS / AY) — the caller keeps the default.  Never raises;
     blocking."""
+    if vgm_loops(data) is not None and vgm_bytes_need_other_engine(data):
+        return vgm_seconds(data)
     if data[:4] == b"SAP\r":
         # (libgme reads no SAP TIME: the header states each tune's length)
         times = sap_header(data)["times"]
@@ -331,25 +335,63 @@ def vgm_needs_other_engine(path) -> bool:
     file goes to another engine.  False when the header can't be read."""
     try:
         with open(path, "rb") as fh:
-            head = fh.read(64 * 1024)
+            head = fh.read(_VGM_SCAN_BYTES)
     except OSError:
         return False
     return vgm_bytes_need_other_engine(head)
 
 
+# How much of a VGM (unpacked) is looked at for its chips.
+_VGM_SCAN_BYTES = 256 * 1024
+
+
+def _vgm_operands(cmd: int) -> int:
+    """Bytes after VGM command ``cmd`` (the ranges the format reserves for
+    later commands included); 0x66 and 0x67 are the caller's."""
+    if 0x30 <= cmd <= 0x3F or cmd in (0x4F, 0x50):
+        return 1
+    if 0x40 <= cmd <= 0x5F or cmd == 0x61 or 0xA0 <= cmd <= 0xBF:
+        return 2
+    if 0xC0 <= cmd <= 0xDF:
+        return 3
+    if 0xE0 <= cmd <= 0xFF:
+        return 4
+    return 0
+
+
+def _vgm_old_fm_chip(vgm: bytes) -> "int | None":
+    """The first FM chip command in the data of a VGM before 1.10 — 0x51
+    YM2413, 0x52 / 0x53 YM2612, 0x54 YM2151 — or None.  Its header has one
+    clock field (0x10) for all three, so only the data tells (libgme decides
+    it the same way)."""
+    i, n = 0x40, len(vgm)
+    while i < n:
+        cmd = vgm[i]
+        if cmd in (0x51, 0x52, 0x53, 0x54):
+            return cmd
+        if cmd == 0x66:                   # end of the data
+            return None
+        if cmd == 0x67:                   # data block: 0x66, type, size
+            if i + 7 > n:
+                return None
+            i += 7 + struct.unpack_from("<I", vgm, i + 3)[0]
+            continue
+        i += 1 + _vgm_operands(cmd)
+    return None
+
+
 def vgm_bytes_need_other_engine(data: bytes) -> bool:
     """``vgm_needs_other_engine`` of a VGM / VGZ file's bytes (its start is
-    enough: the header is in the first 256 bytes, unpacked)."""
-    import gzip
-    import io
+    enough: the header is in the first 256 bytes, unpacked, and a tune's
+    first FM write — all a file before 1.10 tells its chip by — soon after)."""
     try:
         if data[:2] == b"\x1f\x8b":
-            with gzip.GzipFile(fileobj=io.BytesIO(data)) as gz:
-                hdr = gz.read(0x100)
+            vgm = zlib.decompressobj(31).decompress(data, _VGM_SCAN_BYTES)
         else:
-            hdr = data[:0x100]
-    except (OSError, EOFError, zlib.error):
+            vgm = data[:_VGM_SCAN_BYTES]
+    except zlib.error:
         return False
+    hdr = vgm[:0x100]
     if len(hdr) < 0x40 or hdr[:4] != b"Vgm ":
         return False
     version = struct.unpack_from("<I", hdr, 0x08)[0]
@@ -358,8 +400,10 @@ def vgm_bytes_need_other_engine(data: bytes) -> bool:
         rel = struct.unpack_from("<I", hdr, 0x34)[0]
         if rel:
             end = 0x34 + rel
-    if version >= 0x110 and struct.unpack_from("<I", hdr, 0x10)[0] & 0x3FFFFFFF:
-        return True                       # YM2413 (before 1.10 the field was shared)
+    if struct.unpack_from("<I", hdr, 0x10)[0] & 0x3FFFFFFF:
+        # The YM2413's clock — before 1.10 also the YM2612's and YM2151's.
+        if version >= 0x110 or _vgm_old_fm_chip(vgm) in (0x51, 0x54):
+            return True
     end = min(end, len(hdr), _VGM_LAST_CLOCK + 4)
     for off in range(0x30, end - 3, 4):
         if off not in _VGM_NOT_CLOCKS and struct.unpack_from("<I", hdr, off)[0] & 0x3FFFFFFF:
@@ -489,13 +533,25 @@ def vgm_loops(data: bytes) -> "bool | None":
     return int.from_bytes(head[0x1C:0x20], "little") != 0
 
 
+def vgm_seconds(data: bytes) -> "float | None":
+    """The length the header of VGM / VGZ ``data`` states: all its samples
+    (44.1 kHz) — the intro and the loop once.  None when it states none (or
+    an implausible one), and for another format.  Pure."""
+    head = _vgm_head(data)
+    if len(head) < 0x20 or head[:4] != b"Vgm ":
+        return None
+    secs = round(int.from_bytes(head[0x18:0x1C], "little") / 44100, 2)
+    return secs if _MIN_STATED_S <= secs <= _MAX_STATED_S else None
+
+
 def tune_fade(data: bytes, subsong: int) -> float:
     """Seconds of fade-out played after track ``subsong``'s stated length:
     the fade set (``render_options.chip_fade_s``, ``FADE_S`` by default);
     the NSFe ``fade`` chunk's for its tune, when it states one; 0 for a tune
     that ends there — a SAP tune whose TIME isn't marked ``LOOP`` (what
-    follows is silence, then the tune again) and a VGM without a loop (its
-    data ends: what follows is silence).  Pure."""
+    follows is silence, then the tune again), a VGM without a loop (its
+    data ends: what follows is silence) and one ZXTune plays (once through,
+    to its end).  Pure."""
     k = subsong if subsong and subsong > 0 else 0
     if data[:4] == b"SAP\r":
         loops = sap_header(data)["loops"]
@@ -505,7 +561,8 @@ def tune_fade(data: bytes, subsong: int) -> float:
         fades = nsfe_fades(data)
         if fades and k < len(fades) and fades[k] >= 0:
             return float(fades[k])
-    elif vgm_loops(data) is False:
+    elif vgm_loops(data) is False or (
+            vgm_loops(data) and vgm_bytes_need_other_engine(data)):
         return 0.0
     from soniqboom.core import render_options
     return float(render_options.chip_fade_s())

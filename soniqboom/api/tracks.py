@@ -2024,16 +2024,20 @@ async def shuffled_tracks(
 # ── Ratings (batch endpoints — must be before /{track_id} to avoid capture) ──
 
 @router.get("/meta/ratings")
-async def all_ratings():
-    """Return all ratings as {track_id: rating}."""
-    return await get_all_ratings()
+async def all_ratings(uid: str | None = _Depends(_optional_listener_uid)):
+    """The signed-in user's own ratings as {track_id: rating} (nobody signed
+    in while accounts exist: none)."""
+    return await get_all_ratings(uid=uid if isinstance(uid, str) else None)
 
 
 @router.post("/meta/ratings/batch")
-async def batch_ratings(body: dict):
-    """Return ratings for a list of track IDs."""
+async def batch_ratings(body: dict, uid: str | None = _Depends(_optional_listener_uid)):
+    """The signed-in user's own ratings of a list of track IDs."""
     ids = body.get("ids", [])
-    return await get_ratings_batch(ids)
+    if not isinstance(ids, list):
+        raise HTTPException(400, "ids must be a list")
+    return await get_ratings_batch([i for i in ids if isinstance(i, str)],
+                                   uid=uid if isinstance(uid, str) else None)
 
 
 @router.get("/meta/playstats")
@@ -4425,22 +4429,41 @@ async def get_track_waveform(track_id: str, response: Response,
 
 # ── Ratings ──────────────────────────────────────────────────────────────────
 
+def _rating_doc(track_id: str, rating: int) -> dict:
+    """A rating reply: the caller's own ``rating`` and the ``average`` of every
+    account's rating of the track (one decimal) with how many rated it
+    (``ratings``) — None and 0 until ``user_data.AVERAGE_MIN_RATERS``
+    accounts did (``store.average_rating``)."""
+    from soniqboom.core.store import get_store
+    avg = get_store().average_rating(track_id)
+    return {"id": track_id, "rating": rating,
+            "average": avg[0] if avg else None, "ratings": avg[1] if avg else 0}
+
+
 @router.put("/{track_id}/rating")
-async def update_rating(track_id: str, body: dict, _user=_Depends(_require_edit)):
-    """Set or remove a track rating (0-5). Pass {"rating": 0} to remove."""
+async def update_rating(track_id: str, body: dict, uid: str = _Depends(_listener_uid)):
+    """Set or remove the signed-in user's own rating of a track (0-5; any
+    role, readonly too — a rating is the account's own).  Pass {"rating": 0}
+    to remove."""
     rating = body.get("rating", 0)
-    if not isinstance(rating, int) or rating < 0 or rating > 5:
+    if not isinstance(rating, int) or isinstance(rating, bool) or rating < 0 or rating > 5:
         raise HTTPException(400, "Rating must be 0-5")
     track = await get_track(track_id)
     if not track:
         raise HTTPException(404, "Track not found")
-    await set_rating(track_id, rating)
-    return {"id": track_id, "rating": rating}
+    await set_rating(track_id, rating, uid=uid)
+    return _rating_doc(track_id, rating)
 
 
 @router.get("/{track_id}/rating")
-async def read_rating(track_id: str):
-    return {"id": track_id, "rating": await get_rating(track_id)}
+async def read_rating(track_id: str, uid: str | None = _Depends(_optional_listener_uid)):
+    """The signed-in user's own rating of a track and the average of
+    everyone's (``_rating_doc``)."""
+    from soniqboom.core import access
+    if not access.allows_id(track_id):
+        raise HTTPException(404, "Track not found")
+    mine = await get_rating(track_id, uid=uid) if isinstance(uid, str) else 0
+    return _rating_doc(track_id, mine)
 
 
 # ── Play stats (per-track endpoints) ─────────────────────────────────────────

@@ -87,7 +87,7 @@ async def test_an_unmounted_folder_keeps_its_tracks_and_a_playlist_edit_keeps_th
     await scanner._run_scan([str(root)])
     ids = _ids(store)
     c = ids["c.wav"]
-    store.set_rating(c, 5)
+    store.set_rating(c, 5, uid="")
     store.record_play(c, uid="u1")
     store.update_track_fields(c, {"title": "My own title", "user_edited": ["title"]})
     added_c = store.get_track(c)["added_at"]
@@ -115,7 +115,7 @@ async def test_an_unmounted_folder_keeps_its_tracks_and_a_playlist_edit_keeps_th
     assert now["c.wav"] == c and not store._absent_ids
     assert not availability.snapshot(store)
     t = store.get_track(c)
-    assert store.get_rating(c) == 5 and store.get_play_stats(c, uid="u1")["count"] == 1
+    assert store.get_rating(c, uid="") == 5 and store.get_play_stats(c, uid="u1")["count"] == 1
     assert t["title"] == "My own title" and t["user_edited"] == ["title"]
     assert t["added_at"] == added_c and not t.get("absent_since")
     assert [Path(store.get_track(x)["path"]).name for x in store.get_playlist("p1")["track_ids"]] \

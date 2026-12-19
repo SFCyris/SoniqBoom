@@ -470,7 +470,7 @@ async def test_queued_remote_prewarm_waits_per_share_and_retain_cancels_it(
     async def get_track(tid):
         return tracks.get(tid)
     monkeypatch.setattr(stream, "get_track", get_track)
-    req = types.SimpleNamespace(client=None, cookies={})
+    req = types.SimpleNamespace(headers={}, client=None, cookies={})
     kw = dict(subsong=0, priority="next", file_path=None, pw="p1", sb_session="s",
               u=None, p=None, s=None, t=None, request=req)
     try:
@@ -515,7 +515,7 @@ async def test_remote_lookahead_beyond_next_is_skipped_unless_already_local(
     async def fake_do(*a, **k):
         started.append(a)
     monkeypatch.setattr(stream, "_do_prewarm", fake_do)
-    req = types.SimpleNamespace(client=None, cookies={})
+    req = types.SimpleNamespace(headers={}, client=None, cookies={})
     kw = dict(subsong=0, file_path=None, pw=None, sb_session="s", u=None, p=None,
               s=None, t=None, request=req)
     r = await stream.prewarm("rz", priority="ahead", **kw)
@@ -924,7 +924,7 @@ async def test_serve_uses_the_base_in_the_key_and_the_render(monkeypatch, tmp_pa
 @pytest.mark.asyncio
 async def test_retain_from_one_tab_keeps_the_other_tabs_prewarms(monkeypatch):
     monkeypatch.setattr(stream, "_require_stream_auth", _noauth)
-    req = types.SimpleNamespace(client=None, cookies={})
+    req = types.SimpleNamespace(headers={}, client=None, cookies={})
     a = stream._prewarm_requester(req, "sess", None, "tabA")
     b = stream._prewarm_requester(req, "sess", None, "tabB")
     assert a != b and stream._prewarm_requester(req, "sess", None) not in (a, b)

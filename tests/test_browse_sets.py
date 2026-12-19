@@ -849,7 +849,7 @@ def test_importing_an_a_only_backup_over_a_and_b_shows_a_only(monkeypatch, via):
     s.upsert_tracks_batch(copy.deepcopy(a_rows + b_rows))
     for t in b_rows[:20]:
         s.record_play(t["id"], uid="")
-        s.set_rating(t["id"], 5)
+        s.set_rating(t["id"], 5, uid="")
     un = frozenset(s._tag_scan_root_hash.get("r1", set()))          # (kept: the same object)
     _warm_everything(s, un)
     seqs = (s._mutation_seq, s._catalog_seq, s._duration_seq, s._play_seq, s._rating_seq,

@@ -44,6 +44,7 @@ import { cssAlpha } from './eq/engine.js';
 // phone's Now Playing display.
 import { AN_THIRDS, AN_OCTAVES, bandBins, readBands, stepBands } from './viz/bands.js';
 import { createPhosphor } from './viz/phosphor.js';
+import { contentBottom } from './viz/free_room.js';
 import { VIS_MODES, RETRO_VIS_MODES, VIS_MODE_KEY, VIS_OFF_KEY, stepMode, visLabel }
   from './viz/vis_modes.js';
 
@@ -84,12 +85,45 @@ function _getFreqBuf(analyser) {
 
 // Cached oscilloscope stroke gradient — invalidated on resize (see resize()).
 let _oscStrokeGrad = null;
-function _rebuildOscGradients() {
+function _rebuildOscGradients(top = 0) {
   const H = canvas.height;
-  _oscStrokeGrad = ctx2d.createLinearGradient(0, 0, 0, H);
+  _oscGradTop = top;
+  _oscStrokeGrad = ctx2d.createLinearGradient(0, top, 0, H);
   _oscStrokeGrad.addColorStop(0,   'rgba(240,114,42,0.55)');
   _oscStrokeGrad.addColorStop(0.5, 'rgba(240,114,42,0.22)');
   _oscStrokeGrad.addColorStop(1,   'rgba(240,114,42,0.04)');
+}
+
+let _oscGradTop = 0;
+
+// The Modern oscilloscope draws only in the empty part of #content — below the
+// last thing shown (a short list, an empty view) — never behind the rows being
+// read: ambient motion behind text is a distraction (and a still one is still
+// in the way).  With the pane full there is no waveform.  Measured at most
+// every OSC_FREE_MS while it draws; a reduced-motion still is taken again when
+// the room changes (_oscRoomKey in the still's key, _watchStill).
+const OSC_FREE_MS = 250;
+const OSC_GAP_CSS = 20;            // clear of the last row
+const OSC_MIN_CSS = 96;            // less room than this: no waveform
+let _oscFreeTop = 0;               // CSS px from the canvas top where the room starts
+let _oscFreeAt = -Infinity;
+let _oscDrawnTop = null;           // the room's top the last frame was drawn with
+
+const _OSC_SKIP = ['now-playing-art', 'vis-mode-label'];
+function _oscMeasure() {
+  const host = canvas.parentElement;
+  _oscFreeTop = host ? contentBottom(host, canvas, _OSC_SKIP) + OSC_GAP_CSS : 0;
+  _oscFreeAt = performance.now();
+  canvas.dataset.oscTop = String(Math.round(_oscFreeTop));
+  return _oscFreeTop;
+}
+// (the room, in 16 px steps, while the Modern oscilloscope shows: part of the
+// reduced-motion still's key — ``drawn``: the room the frame on screen was
+// drawn in, else the room now)
+function _oscRoomKey(drawn = false) {
+  if (_look === 'retro' || _eff() !== 'oscilloscope') return '';
+  const top = drawn && _oscDrawnTop != null ? _oscDrawnTop : _oscMeasure();
+  return String(Math.round(top / 16));
 }
 
 // Per-mode state ──────────────────────────────────────────────────────────────
@@ -462,7 +496,14 @@ function _drawOscilloscope(analyser) {
 
   ctx2d.clearRect(0, 0, W, H);
 
-  if (!_oscStrokeGrad) _rebuildOscGradients();
+  // only in the room below what #content shows (see _oscMeasure)
+  if (performance.now() - _oscFreeAt >= OSC_FREE_MS) _oscMeasure();
+  _oscDrawnTop = _oscFreeTop;
+  const top = Math.min(H, Math.round(_oscFreeTop * _pxPerCss));
+  const room = H - top;
+  if (room < OSC_MIN_CSS * _pxPerCss) return;
+
+  if (!_oscStrokeGrad || _oscGradTop !== top) _rebuildOscGradients(top);
 
   ctx2d.lineWidth   = 1.5;
   ctx2d.strokeStyle = _oscStrokeGrad;
@@ -471,14 +512,15 @@ function _drawOscilloscope(analyser) {
   // pixels and keep Edge/Chrome pinned at 60fps.
 
   const sliceW = W / buf.length;
-  const midY   = H / 2;
+  const half   = room / 2;
+  const midY   = top + half;
 
   // Top curve
   ctx2d.beginPath();
   for (let i = 0; i < buf.length; i++) {
     const v = (buf[i] / 128.0 - 1.0);
     const x = i * sliceW;
-    const y = midY - v * midY * 0.72;
+    const y = midY - v * half * 0.72;
     i === 0 ? ctx2d.moveTo(x, y) : ctx2d.lineTo(x, y);
   }
   ctx2d.stroke();
@@ -488,7 +530,7 @@ function _drawOscilloscope(analyser) {
   for (let i = 0; i < buf.length; i++) {
     const v = (buf[i] / 128.0 - 1.0);
     const x = i * sliceW;
-    const y = midY + v * midY * 0.72;
+    const y = midY + v * half * 0.72;
     i === 0 ? ctx2d.moveTo(x, y) : ctx2d.lineTo(x, y);
   }
   ctx2d.stroke();
@@ -2957,10 +2999,23 @@ function _userPrefersStillVisualizer() {
 // page shows (_refreezeOnShow).
 const FREEZE_AFTER_MS = 400;
 let _refreezeOnShow = false;
-function _freezeKeyNow() {
+function _freezeKeyNow(drawn = false) {
   const t = Player.stationMode ? Player.station : Player.currentTrack;
   const theme = document.documentElement.getAttribute('data-theme') || '';
-  return `${t ? (t.id ?? t.url ?? '') : ''}:${t && t.subsong != null ? t.subsong : ''}|${_mode}|${_look}|${theme}|${canvas.width}x${canvas.height}`;
+  return `${t ? (t.id ?? t.url ?? '') : ''}:${t && t.subsong != null ? t.subsong : ''}|${_mode}|${_look}|${theme}|${canvas.width}x${canvas.height}|${_oscRoomKey(drawn)}`;
+}
+// A still of the Modern oscilloscope follows the room it has: checked once a
+// second while one shows (a list loaded, a view changed), taken again if it moved.
+let _stillWatch = 0;
+function _watchStill(on) {
+  clearInterval(_stillWatch);
+  _stillWatch = 0;
+  if (!on) return;
+  _stillWatch = setInterval(() => {
+    if (!_frozenKey || _freezeTimer) return;
+    if (_look === 'retro' || _eff() !== 'oscilloscope') return;
+    if (_frozenKey !== _freezeKeyNow()) _freeze();
+  }, 1000);
 }
 function _freeze() {
   clearTimeout(_freezeTimer);
@@ -2977,8 +3032,9 @@ function _freeze() {
     _wantRunning = false;
     _suspend();
     if (_drawCount === drawn) { _frozenKey = null; _refreezeOnShow = true; return; }
-    _frozenKey = _freezeKeyNow();     // a resize during the wait is in this frame
+    _frozenKey = _freezeKeyNow(true); // a resize during the wait is in this frame
     canvas.style.opacity = '0.9';
+    _watchStill(true);
   }, FREEZE_AFTER_MS);
 }
 
@@ -2990,9 +3046,11 @@ function _onReduceMotionChange() {
     if (_wantRunning && !_freezeTimer) {
       _wantRunning = false;
       _suspend();
-      _frozenKey = _freezeKeyNow();
+      _frozenKey = _freezeKeyNow(true);
+      _watchStill(true);
     }
   } else if (_frozenKey || _freezeTimer || _refreezeOnShow) {
+    _watchStill(false);
     clearTimeout(_freezeTimer);
     _freezeTimer = 0;
     _frozenKey = null;
@@ -3040,6 +3098,7 @@ function stop() {
   _freezeTimer = 0;
   _frozenKey = null;
   _refreezeOnShow = false;
+  _watchStill(false);
   _suspend();
   // Fade out then clear (unless it starts again first — a still frame taken
   // meanwhile must not be wiped)

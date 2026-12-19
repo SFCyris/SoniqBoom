@@ -159,7 +159,7 @@ def lib(tmp_path, monkeypatch):
                 s.upsert_track(copy.deepcopy(r))
                 if i % 2 == 0:                    # half played: "unplayed" lists the rest
                     s.record_play(r["id"], uid="")
-                s.set_rating(r["id"], 1 + i % 5)
+                s.set_rating(r["id"], 1 + i % 5, uid="")
                 s.push_history({"track_id": r["id"], "title": r.get("title") or "",
                                 "artist": "", "ts": 1000}, uid="")
     lib = Lib()
@@ -263,7 +263,7 @@ def _ref_app(monkeypatch) -> FastAPI:
     async def top_rated(limit: int = Query(100, ge=1, le=500)):
         with monkeypatch.context() as m:
             m.setattr(smart, "_enrich_tracks", _old_enrich_tracks)
-            return await smart.top_rated(limit=limit)
+            return await smart.top_rated(limit=limit, uid="")     # (no accounts: no user)
 
     @ref.get("/api/smart/duplicates")
     async def duplicates(limit: int = Query(100, ge=1, le=500)):

@@ -55,7 +55,6 @@ const P = {
     ['setting-theme', 'Look', 'Theme', 'dark mode light mode colours colors'],
     ['setting-viz-enabled', 'Visualizations', 'Enable visualizations', 'animation motion'],
     ['setting-viz-nowplaying', 'Visualizations', 'Now-playing', 'oscilloscope crt vu meter player screen'],
-    ['setting-viz-vustyle', 'Visualizations', 'VU meter style', 'bars circuit board level meter'],
     ['setting-sid-wasm-playback', 'Visualizations', 'Play SID in browser', 'wasm c64 experimental voices'],
     ['setting-viz-admin', 'Visualizations', 'Live diagrams in Settings', 'scan flow cache cascade ftp lanes', { roles: ADMIN }],
   ],

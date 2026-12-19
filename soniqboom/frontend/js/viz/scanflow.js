@@ -12,7 +12,7 @@
  * Canvas-based: nodes + edges + particles all drawn on one canvas so there
  * is zero per-frame DOM churn during a fast scan.
  */
-import { registerViz, clamp } from './engine.js';
+import { registerViz, clamp, textPx } from './engine.js';
 
 const NODES = [
   { id: 'fs',   label: 'FS roots', sub: 'walk',    x: 0.10, y: 0.5 },
@@ -125,7 +125,7 @@ export function mountScanFlow(host) {
         if (flash > 0) nodeFlash[n.id] = Math.max(0, flash - dt / 200);
         ctx.fillStyle = '#e6edf3'; ctx.font = `600 ${11 * dpr}px sans-serif`; ctx.textAlign = 'center';
         ctx.fillText(n.label, x, y - 1 * dpr);
-        ctx.fillStyle = '#8a98ab'; ctx.font = `${9 * dpr}px sans-serif`;   // AA contrast on #18212f
+        ctx.fillStyle = '#8a98ab'; ctx.font = `${textPx(9) * dpr}px sans-serif`;   // AA contrast on #18212f
         ctx.fillText(n.sub, x, y + 11 * dpr);
       }
       // rate readout
@@ -151,7 +151,7 @@ export function mountScanFlow(host) {
         ctx.strokeStyle = '#243043'; ctx.lineWidth = 1.5 * dpr; ctx.stroke();
         ctx.fillStyle = '#e6edf3'; ctx.font = `600 ${11 * dpr}px sans-serif`; ctx.textAlign = 'center';
         ctx.fillText(n.label, x, y - 1 * dpr);
-        ctx.fillStyle = '#8a98ab'; ctx.font = `${9 * dpr}px sans-serif`;
+        ctx.fillStyle = '#8a98ab'; ctx.font = `${textPx(9) * dpr}px sans-serif`;
         ctx.fillText(n.sub, x, y + 11 * dpr);
       }
     },

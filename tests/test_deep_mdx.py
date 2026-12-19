@@ -79,6 +79,9 @@ def _render(path, out, *extra: str, cap: int = 180) -> "array.array":
 def mdxr(monkeypatch):
     monkeypatch.setattr(export_deep, "_FAMILIES", ("deep_mdx",))
     monkeypatch.setattr(settings, "sid_default_duration", _CAP)
+    # (a longer song plays whole — here: cut at _CAP, for short renders)
+    from soniqboom.core import metadata
+    monkeypatch.setattr(metadata, "mdx_cap", lambda info: _CAP)
     if TOOL:
         monkeypatch.setattr(settings, "mdxrender_path", TOOL)
 

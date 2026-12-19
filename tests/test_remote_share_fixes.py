@@ -306,12 +306,12 @@ async def test_smb_a_real_folder_named_like_the_share_never_hands_over_user_data
     await scanner.start_remote_scan("", root, src)
     deep = str(uuid.uuid5(uuid.NAMESPACE_URL, f"{root}:/Music/Artist/Album/01.mod"))
     top = str(uuid.uuid5(uuid.NAMESPACE_URL, f"{root}:/Artist/Album/01.mod"))
-    store.set_rating(deep, 5)
-    store.set_rating(top, 1)
+    store.set_rating(deep, 5, uid="")
+    store.set_rating(top, 1, uid="")
     other.unlink()
     for _ in range(2):                  # (an emptied folder goes at the second walk)
         await scanner.start_remote_scan("", root, src)
-    assert store.get_track(deep) is None and store.get_rating(top) == 1
+    assert store.get_track(deep) is None and store.get_rating(top, uid="") == 1
 
 
 async def test_smb_tracks_stored_under_a_broken_path_keep_their_user_data(smb):
@@ -322,12 +322,12 @@ async def test_smb_tracks_stored_under_a_broken_path_keep_their_user_data(smb):
     store.upsert_tracks_batch([{"id": old_id, "path": broken, "title": "One",
                                 "format": "MOD", "scan_root_hash": __import__("hashlib")
                                 .sha256(root.encode()).hexdigest()[:16]}])
-    store.set_rating(old_id, 5)
+    store.set_rating(old_id, 5, uid="")
     pl = store.create_playlist("p", "P", [old_id])
     await scanner.start_remote_scan("", root, src)
     new_id = str(uuid.uuid5(uuid.NAMESPACE_URL, f"{root}:/top.mod"))
     assert store.get_track(old_id) is None and store.get_track(new_id) is not None
-    assert store.get_rating(new_id) == 5
+    assert store.get_rating(new_id, uid="") == 5
     assert store.get_playlist(pl["id"])["track_ids"] in ([new_id], [{"id": new_id}])
 
 

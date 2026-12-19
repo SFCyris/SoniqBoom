@@ -434,10 +434,10 @@ async def require_admin(user: User = Depends(require_user)) -> User:
     return user
 
 
-# Mutation of SHARED library/config data (track tags, delete, global rating,
-# duplicate recompute, server-local station favorites) — allowed for admin or
-# edit, blocked for readonly.  Per-user data (own playlists) and playback stay
-# on ``require_user``.
+# Mutation of SHARED library/config data (track tags, delete, duplicate
+# recompute, server-local station favorites) — allowed for admin or edit,
+# blocked for readonly.  Per-user data (own playlists, own ratings) and
+# playback stay on ``require_user`` / ``listener_uid``.
 EDIT_ROLES = ("admin", "edit")
 require_edit = require_role(*EDIT_ROLES)
 

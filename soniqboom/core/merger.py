@@ -64,12 +64,14 @@ def _apply_entry(state: dict, entry: dict) -> None:
                 t.update(rec["data"])
 
     elif op == "set_rating":
+        # One user's rating (TrackStore.set_rating); a record without ``uid``
+        # (the one shared rating of a database before V3) reaches every user
+        # the conversion copied the shared ratings to (``_rating_uids``).
+        from soniqboom.core.user_data import set_rating
         ratings = state.setdefault("ratings", {})
-        rating = entry.get("rating", 0)
-        if rating <= 0:
-            ratings.pop(entry["id"], None)
-        else:
-            ratings[entry["id"]] = rating
+        tid, rating = entry["id"], entry.get("rating", 0)
+        for uid in _rating_uids(state, entry):
+            set_rating(ratings, uid, tid, rating)
 
     elif op == "record_play":
         from soniqboom.core.user_data import add_play
@@ -115,16 +117,17 @@ def _apply_entry(state: dict, entry: dict) -> None:
                         keep_both=bool(entry.get("keep_both")))
 
     elif op == "move_user_data":
-        # One user's plays and history go to another (TrackStore.move_user_data).
+        # One user's plays, history and ratings go to another
+        # (TrackStore.move_user_data).
         from soniqboom.core.user_data import merge_user_data
         merge_user_data(state.setdefault("play_stats", {}), state.setdefault("history", {}),
-                        entry["src"], entry["dst"])
+                        entry["src"], entry["dst"], state.setdefault("ratings", {}))
 
     elif op == "delete_user_data":
-        # A deleted account's plays and history (TrackStore.delete_user_data).
+        # A deleted account's plays, history and ratings (TrackStore.delete_user_data).
         from soniqboom.core.user_data import drop_user_data
         drop_user_data(state.setdefault("play_stats", {}), state.setdefault("history", {}),
-                       entry["uid"])
+                       entry["uid"], state.setdefault("ratings", {}))
 
     # Waveforms and folder-hash lookups (2.3.0: journaled — before, only a
     # full snapshot saved them).  A version before ignores these records.
@@ -151,8 +154,8 @@ def _apply_entry(state: dict, entry: dict) -> None:
 
 
 def _entry_uid(state: dict, entry: dict) -> str:
-    """The user a per-user record (``record_play``, ``push_history``) belongs
-    to: its ``uid``; a record without one (written before the database was
+    """The user a per-user record (``record_play``, ``push_history``,
+    ``set_rating`` — ``_rating_uids``) belongs to: its ``uid``; a record without one (written before the database was
     per user) belongs to the legacy owner (``user_data.OWNER_CONFIG_KEY`` in
     the state's config, else the no-user bucket)."""
     uid = entry.get("uid")
@@ -161,6 +164,28 @@ def _entry_uid(state: dict, entry: dict) -> str:
     from soniqboom.core.user_data import NO_USER, OWNER_CONFIG_KEY
     owner = (state.get("config") or {}).get(OWNER_CONFIG_KEY)
     return owner if isinstance(owner, str) else NO_USER
+
+
+def _rating_uids(state: dict, entry: dict) -> list[str]:
+    """The users a ``set_rating`` record sets: its ``uid``; a record without
+    one (written before database V3, when a track had one rating for
+    everybody) every user the conversion copied the shared ratings to
+    (``user_data.RATING_COPY_KEY`` in the state's config — set only while a
+    conversion replays the journal; a kept-aside bucket only while the
+    state's ``PENDING_CONFIG_KEY`` still names it — one the journal has handed
+    to its account isn't made again), else the legacy owner (``_entry_uid``)."""
+    uid = entry.get("uid")
+    if isinstance(uid, str):
+        return [uid]
+    from soniqboom.core.user_data import PENDING_CONFIG_KEY, PENDING_PREFIX, RATING_COPY_KEY
+    cfg = state.get("config") or {}
+    copies = cfg.get(RATING_COPY_KEY)
+    if isinstance(copies, list):
+        pending = cfg.get(PENDING_CONFIG_KEY)
+        pending = pending if isinstance(pending, dict) else {}
+        return [u for u in copies if isinstance(u, str)
+                and (not u.startswith(PENDING_PREFIX) or u in pending)]
+    return [_entry_uid(state, entry)]
 
 
 def _do_merge(data_dir: Path) -> int:

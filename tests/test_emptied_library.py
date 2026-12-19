@@ -112,7 +112,7 @@ def test_an_empty_snapshot_written_by_mistake_still_falls_back(run):
                                              "config": {}}), "Test")   # (.bak: the library)
     st, w = start()
     assert st.track_count() == 3 and "p-old" in st._playlists
-    st.set_rating(_track(1)["id"], 5)
+    st.set_rating(_track(1)["id"], 5, uid="")
     w.flush_sync()
     M._do_merge(d)
     assert len(P._try_load_json(d / "library.json")["tracks"]) == 3

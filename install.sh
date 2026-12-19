@@ -105,14 +105,69 @@ _clean_bundled_siblings(){  # <binary> <dir>: rm the binary's transitive @loader
   done
   local n; for n in "${seen[@]}"; do rm -f "$dir/$n"; done
 }
+_remove_listed(){  # <list> <name>: remove the /usr/local files a staged install listed, then the directories it made (lines ending in /), once empty
+  local s="" f d
+  [ "$(id -u)" = 0 ] || ! command -v sudo >/dev/null 2>&1 || s=sudo
+  while IFS= read -r f; do
+    case "$f" in */) ;; /usr/local/*) $s rm -f "$f" 2>/dev/null || true ;; esac
+  done <"$1"
+  # (deepest first; a directory something else put a file in stays)
+  { grep '^/usr/local/.*/$' "$1" || true; } | sort -r | while IFS= read -r d; do
+    $s rmdir "$d" 2>/dev/null || true
+  done
+  for d in "/usr/local/lib/$2" "/usr/local/share/$2" "/usr/local/include/$2"; do
+    [ -d "$d" ] && { $s find "$d" -depth -type d -empty -delete 2>/dev/null || true; }
+  done
+  return 0
+}
+_listed(){  # <file>: is it in one of install.sh's install lists?
+  grep -qxF -- "$1" "$SB_LIB_PREFIX"/*.files 2>/dev/null
+}
+_kept(){  # <file>: keep this copy?  One outside /usr/local, or one install.sh's lists name
+  [ -n "$1" ] || return 1
+  case "$1" in /usr/local/*) _listed "$1" ;; *) return 0 ;; esac
+}
+_own(){  # <file>: is this installed copy one to keep?  Linux: _kept (an unlisted copy in /usr/local is rebuilt, which lists it); macOS: yes
+  [ "$PLATFORM" != "linux" ] || _kept "$1"
+}
+_put_bin(){  # <file> <bin dir>: install a built binary there — Linux /usr/local/bin: staged, listed in $SB_LIB_PREFIX/<name>.files
+  local n st; n="$(basename "$1")"
+  if [ "$PLATFORM" = "linux" ] && [ "$2" = /usr/local/bin ]; then
+    st="$(mktemp -d)"
+    if mkdir -p "$st/stage/usr/local/bin" && install -m0755 "$1" "$st/stage/usr/local/bin/$n" \
+        && _install_staged "$st/stage" "$n"; then
+      rm -rf "$st"; return 0
+    fi
+    # (once the copy has begun: what it copied goes, so no half-listed install stays)
+    [ ! -f "$st/stage.files" ] || _drop_listed "$st" "$n"
+    rm -rf "$st"; return 1
+  fi
+  # (the old binary is removed, then the new one copied in)
+  if [ -w "$2" ]; then rm -f "$2/$n" && cp "$1" "$2/$n"
+  elif command -v sudo &>/dev/null; then sudo rm -f "$2/$n" && sudo cp "$1" "$2/$n"
+  else return 1; fi
+}
 _clean_renderers(){
-  local bindir removed=0 name bin
-  bindir="$(brew --prefix 2>/dev/null || echo /usr/local)/bin"
-  for name in zxtune123 sidplayfp psgplay uade123 sc68 kssrender dsfrender milkyrender mlrender mdxrender \
+  local bindir removed=0 name bin f
+  if [ "$(uname -s)" = "Linux" ]; then bindir=/usr/local/bin     # (install.sh's, Linuxbrew or not)
+  else bindir="$(brew --prefix 2>/dev/null || echo /usr/local)/bin"; fi
+  # (macOS: these come from Homebrew; Linux: removed below, only install.sh's own)
+  if [ "$(uname -s)" != "Linux" ]; then
+    for name in uade123 sc68 adplay fluidsynth lha; do
+      if [ -L "$bindir/$name" ]; then
+        case "$name" in lha) f=lhasa ;; fluidsynth) f=fluid-synth ;; uade123) f=uade ;; *) f="$name" ;; esac
+        warn "  $name is Homebrew-managed (symlink) — skipping (use 'brew reinstall $f')"
+      fi
+    done
+  fi
+  local renderers="zxtune123 sidplayfp psgplay kssrender dsfrender milkyrender mlrender mdxrender \
               gt2reloc sunvoxrender furnace-headless xmprender sawteethrender soundmonrender \
-              midirender sc68render; do
+              midirender sc68render oplvoices sidmix"
+  # (macOS: by name, Homebrew's symlinks skipped; Linux: below, by the install lists)
+  for name in $renderers; do
     bin="$bindir/$name"
-    if [ -L "$bin" ]; then
+    if [ "$(uname -s)" = "Linux" ]; then :
+    elif [ -L "$bin" ]; then
       warn "  $name is Homebrew-managed (symlink) — skipping (use 'brew reinstall $name')"
     elif [ -f "$bin" ]; then
       _clean_bundled_siblings "$bin" "$bindir"
@@ -120,11 +175,58 @@ _clean_renderers(){
         && { info "  removed $name + bundled libs"; removed=$((removed + 1)); }
     fi
   done
-  # Linux: the SID chain install.sh builds into /usr/local also leaves its libraries.
-  if [ "$(uname -s)" = "Linux" ] && ls /usr/local/lib/libsidplayfp.so* /usr/local/lib/libresidfp.so* >/dev/null 2>&1; then
-    if [ -w /usr/local/lib ]; then rm -f /usr/local/lib/libsidplayfp.so* /usr/local/lib/libresidfp.so*
-    elif command -v sudo >/dev/null 2>&1; then sudo rm -f /usr/local/lib/libsidplayfp.so* /usr/local/lib/libresidfp.so*; fi
-    info "  removed the SID libraries in /usr/local/lib"
+  # Linux: only what install.sh installed — openmpt123, adplay and fluidsynth
+  # whose library path is its own prefix; everything else (uade, sc68, lhasa,
+  # libgme, the SID chain and the renderers above) by the files its install
+  # list names; then the prefixes (libopenmpt, AdPlug, FluidSynth, uade's
+  # helper libraries).  A same-named file in no list (an install.sh's from
+  # before the lists — 2.5.0 put uade's helper libraries and headers in
+  # /usr/local — or one of your own), or an openmpt123 / adplay / fluidsynth
+  # linking other libraries, is left where it is, and named.  (An install run
+  # rebuilds such a copy in /usr/local over it, which puts it in a list.)
+  if [ "$(uname -s)" = "Linux" ]; then
+    local own left=""
+    for own in openmpt123:libopenmpt adplay:adplug fluidsynth:fluidsynth; do
+      bin="/usr/local/bin/${own%%:*}"
+      [ -f "$bin" ] && [ ! -L "$bin" ] || continue
+      case "$(readelf -d "$bin" 2>/dev/null; env -u LD_LIBRARY_PATH ldd "$bin" 2>/dev/null)" in
+        *"$SB_LIB_PREFIX/${own#*:}/"*)
+          { rm -f "$bin" 2>/dev/null || { command -v sudo >/dev/null 2>&1 && sudo rm -f "$bin"; }; } \
+            && { info "  removed ${own%%:*}"; removed=$((removed + 1)); } ;;
+        *) left="$left $bin" ;;
+      esac
+    done
+    for f in /usr/local/bin/uade123 /usr/local/bin/sc68 /usr/local/bin/lha /usr/local/lib/libgme.so.* \
+             /usr/local/lib/libbencodetools.so /usr/local/lib/libzakalwe.so /usr/local/bin/bencat \
+             /usr/local/include/bencodetools /usr/local/include/zakalwe \
+             /usr/local/lib/libsidplayfp.* /usr/local/lib/libresidfp.* /usr/local/lib/libstilview.* \
+             /usr/local/lib/pkgconfig/libsidplayfp.pc /usr/local/lib/pkgconfig/libresidfp.pc \
+             /usr/local/lib/pkgconfig/libstilview.pc /usr/local/include/sidplayfp \
+             /usr/local/include/residfp /usr/local/include/stilview /usr/local/bin/stilview \
+             $(for name in $renderers; do echo "/usr/local/bin/$name"; done); do
+      # (a directory: when it holds a file in no list)
+      if [ -d "$f" ] && [ ! -L "$f" ]; then
+        find "$f" ! -type d 2>/dev/null | { while IFS= read -r bin; do _listed "$bin" || exit 0; done; exit 1; } \
+          && left="$left $f/"
+      elif [ -e "$f" ] || [ -L "$f" ]; then
+        _listed "$f" || left="$left $f"
+      fi
+    done
+    for f in "$SB_LIB_PREFIX"/*.files; do
+      [ -f "$f" ] || continue
+      name="$(basename "$f" .files)"
+      _remove_listed "$f" "$name" \
+        && { info "  removed $name (the files its install list names)"; removed=$((removed + 1)); }
+    done
+    # (a directory one list made can hold another list's files: once more, now all are gone)
+    { cat "$SB_LIB_PREFIX"/*.files 2>/dev/null || true; } | { grep '^/usr/local/.*/$' || true; } | sort -ru \
+      | while IFS= read -r f; do rmdir "$f" 2>/dev/null || { command -v sudo >/dev/null 2>&1 && sudo rmdir "$f" 2>/dev/null; } || true; done
+    [ -n "$left" ] && warn "  left (in no install list — an older install.sh's or your own; remove by hand if unwanted):$left"
+    if [ -d "$SB_LIB_PREFIX" ]; then
+      { rm -rf "$SB_LIB_PREFIX" 2>/dev/null || { command -v sudo >/dev/null 2>&1 && sudo rm -rf "$SB_LIB_PREFIX"; }; } \
+        && info "  removed libopenmpt / AdPlug / FluidSynth / uade's libraries ($SB_LIB_PREFIX)"
+    fi
+    { /sbin/ldconfig || ldconfig || { command -v sudo >/dev/null 2>&1 && sudo ldconfig; }; } >/dev/null 2>&1
   fi
   for name in ym2wav hvl2wav; do
     if [ -f "$DATA_DIR/native/$name" ]; then
@@ -136,6 +238,70 @@ _clean_renderers(){
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 VENV="$SCRIPT_DIR/.venv"
+
+# Linux: AdPlug and FluidSynth built by this script live in their own
+# prefixes here (their binaries copied into /usr/local/bin), so no other
+# program loads their libraries or headers.
+SB_LIB_PREFIX="/usr/local/lib/soniqboom"
+
+# _dockerfile_arg NAME — the Docker image's pin NAME (its `ARG NAME=` line).
+_dockerfile_arg() { sed -n "s/^ARG $1=//p" "$SCRIPT_DIR/Dockerfile" 2>/dev/null | head -1; }
+# The versions in the Docker image's download URLs (libgme, uade, sc68).
+_libgme_version() { _dockerfile_arg LIBGME_URL | sed -n 's#.*/download/\([0-9][0-9.]*\)/libgme-.*#\1#p'; }
+_uade_version()   { _dockerfile_arg UADE_URL   | sed -n 's#.*/uade-\([0-9][0-9.]*\)\.tar\..*#\1#p'; }
+_sc68_version()   { _dockerfile_arg SC68_URL   | sed -n 's#.*/sc68-\([0-9][0-9.]*\)\.tar\..*#\1#p'; }
+
+# ── Minimum versions (Homebrew) ──────────────────────────────────────────────
+# A Homebrew formula older than the version the Docker image builds is
+# upgraded with `brew upgrade <formula>` (Homebrew upgrades what that formula
+# needs with it; never a blanket `brew upgrade`).  A formula Homebrew doesn't
+# manage is left alone.  The same functions are in
+# installer/Setup Dependencies.command (tests/test_licensing.py keeps the two
+# identical).
+# >>> brew-min-version (shared with installer/Setup Dependencies.command)
+_ver_lt() {  # A B: is version A older than version B?  (numeric fields; a Homebrew _N revision is ignored)
+  local a="${1%%_*}" b="${2%%_*}" i=0 x y
+  local -a A B
+  IFS=. read -r -a A <<< "$a"
+  IFS=. read -r -a B <<< "$b"
+  while [ "$i" -lt "${#A[@]}" ] || [ "$i" -lt "${#B[@]}" ]; do
+    x="${A[$i]:-0}"; x="${x%%[!0-9]*}"; x="$((10#${x:-0}))"
+    y="${B[$i]:-0}"; y="${y%%[!0-9]*}"; y="$((10#${y:-0}))"
+    [ "$x" -lt "$y" ] && return 0
+    [ "$x" -gt "$y" ] && return 1
+    i=$((i + 1))
+  done
+  return 1
+}
+_brew_version() {  # FORMULA: the newest installed Homebrew version of FORMULA, or nothing
+  local v best=""
+  for v in $(brew list --versions "$1" 2>/dev/null | cut -d' ' -f2-); do
+    if [ -z "$best" ] || _ver_lt "$best" "$v"; then best="$v"; fi
+  done
+  printf '%s' "$best"
+}
+_brew_at_least() {  # FORMULA MINIMUM: upgrade an installed FORMULA older than MINIMUM
+  local f="$1" min="$2" have
+  [ -n "$min" ] || return 0
+  have="$(_brew_version "$f")"
+  [ -n "$have" ] || return 0
+  if ! _ver_lt "$have" "$min"; then
+    info "$f $have (minimum $min)"
+    return 0
+  fi
+  info "$f $have is older than $min — upgrading $f…"
+  if ! brew upgrade "$f"; then
+    warn "brew upgrade $f failed — $f stays at $have (SoniqBoom's Docker image uses $min)"
+    return 0
+  fi
+  have="$(_brew_version "$f")"
+  if [ -z "$have" ] || _ver_lt "$have" "$min"; then
+    warn "$f is ${have:-not installed} — Homebrew has no $f $min yet (SoniqBoom's Docker image uses it): re-run later"
+  else
+    info "$f $have"
+  fi
+}
+# <<< brew-min-version
 
 # ── CLI options ──────────────────────────────────────────────────────────────
 MODE=install
@@ -181,10 +347,22 @@ Usage: install.sh [--slim] [--no-collections] [--no-scene-info]
 --clean/--rebuild affect ONLY the renderers install.sh builds from source —
 zxtune123, sidplayfp, psgplay (+ their bundled libraries), kssrender, dsfrender,
 milkyrender, mlrender, mdxrender, gt2reloc, sunvoxrender, furnace-headless,
-xmprender, sawteethrender, soundmonrender, midirender, sc68render, on Linux
-also the source-built uade123/sc68, and the build-on-first-use ym2wav/hvl2wav.
-Homebrew-managed players (macOS: fluidsynth, openmpt123, adplay, sc68, uade123)
-are left untouched; use `brew reinstall <name>` to rebuild those.
+xmprender, sawteethrender, soundmonrender, midirender, sc68render, the voice
+tools oplvoices and sidmix, on Linux
+also the SID chain's libraries (libresidfp, libsidplayfp), the source-built
+uade123/sc68, openmpt123 (libopenmpt), adplay (AdPlug), fluidsynth, lha and
+libgme, and the build-on-first-use ym2wav/hvl2wav.
+On Linux, all of them except openmpt123, adplay and fluidsynth are removed by
+the file lists their install writes (/usr/local/lib/soniqboom/*.files) — the
+files they installed and nothing else — and openmpt123, adplay and fluidsynth
+only when they link the libraries under /usr/local/lib/soniqboom.  A same-named
+copy in no list is left and named (one of your own, or an older install.sh's,
+such as the uade helper libraries and headers install.sh 2.5.0 put in
+/usr/local); an install run builds the renderers over such a copy in
+/usr/local, which puts them in a list.
+Homebrew-managed players (macOS: the formulae fluid-synth, libopenmpt, adplay,
+lhasa, sc68, uade) are left untouched; use `brew reinstall <formula>` to
+rebuild those.
 EOF
       exit 0 ;;
     *) warn "unknown option: $1 (try --help)" ;;
@@ -398,6 +576,25 @@ if [ "$PLATFORM" = "macos" ]; then
   fi
   info "sc68: $(command -v sc68 || echo 'not found — .sc68 disabled')"
 
+  # flac's ``metaflac`` — a seek table for a FLAC copied from a network share.
+  if ! command -v metaflac &>/dev/null; then
+    info "Installing flac (metaflac)…"
+    brew install flac || warn "flac install failed — FLACs copied from a network share get no seek table"
+  fi
+  info "metaflac: $(command -v metaflac || echo 'not found')"
+
+  # The versions the Docker image builds (its pins; flac: Debian 13's 1.5.0).
+  section "Minimum versions (Homebrew)"
+  _brew_at_least adplug         "$(_dockerfile_arg ADPLUG_VERSION)"
+  _brew_at_least adplay         "$(_dockerfile_arg ADPLAY_VERSION)"
+  _brew_at_least fluid-synth    "$(_dockerfile_arg FLUIDSYNTH_VERSION)"
+  _brew_at_least lhasa          "$(_dockerfile_arg LHASA_VERSION)"
+  _brew_at_least game-music-emu "$(_libgme_version)"
+  _brew_at_least libopenmpt     "$(_dockerfile_arg LIBOPENMPT_VERSION)"
+  _brew_at_least uade           "$(_uade_version)"
+  _brew_at_least sc68           "$(_sc68_version)"
+  _brew_at_least flac           "1.5.0"
+
   section "Optional dependencies (informational)"
   for pkg in cmus cava; do
     if brew list "$pkg" &>/dev/null 2>&1; then
@@ -443,10 +640,13 @@ elif [ "$PLATFORM" = "linux" ]; then
   # Run a single command as root when we aren't already (used for `make install`
   # into /usr/local).  Unlike run_pkg this never dies — the caller treats a
   # failure as "renderer unavailable" and warns, matching the best-effort steps.
+  # (umask 022: what it installs is readable by everyone — the user the
+  # server runs as too — whatever the caller's umask)
   _root() {
-    if [ "$(id -u)" = "0" ]; then "$@"
-    elif command -v sudo &>/dev/null; then sudo "$@"
-    else "$@"; fi
+    ( umask 022
+      if [ "$(id -u)" = "0" ]; then "$@"
+      elif command -v sudo &>/dev/null; then sudo "$@"
+      else "$@"; fi )
   }
 
   # Install the toolchain a source build needs (best-effort; only pulled when we
@@ -457,92 +657,465 @@ elif [ "$PLATFORM" = "linux" ]; then
       apt)    run_pkg apt-get install -y --no-install-recommends \
                 build-essential pkg-config libao-dev bzip2 automake zlib1g-dev || true ;;
       dnf)    run_pkg dnf install -y \
-                gcc gcc-c++ make pkgconf-pkg-config libao-devel bzip2 automake zlib-devel || true ;;
+                gcc gcc-c++ make pkgconf-pkg-config libao-devel bzip2 automake zlib-devel which || true ;;
       pacman) run_pkg pacman -S --noconfirm --needed \
-                base-devel libao bzip2 automake zlib || true ;;
+                base-devel libao bzip2 automake zlib which || true ;;
       zypper) run_pkg zypper --non-interactive install \
-                gcc gcc-c++ make pkg-config libao-devel bzip2 automake zlib-devel || true ;;
+                gcc gcc-c++ make pkg-config libao-devel bzip2 automake zlib-devel which || true ;;
     esac
   }
 
   _have_cc() { command -v cc >/dev/null 2>&1 || command -v gcc >/dev/null 2>&1; }
 
-  # uade123 — Amiga AHX + ~150 "exotica" formats (TFMX, Future Composer, David
-  # Whittaker, Rob Hubbard, Hippel, …).  Not in any mainstream Linux archive, so
-  # built from source exactly as the Docker image does: bencodetools + libzakalwe
-  # + uade 3.05, into /usr/local.  --without-write-audio skips uade's SDL2/GL
-  # scope tool (whose installer needs python-distutils, gone in 3.12) — WAV comes
-  # from libao inside uade123 itself.  Build as the calling user; only the three
-  # `make install` steps touch /usr/local, so they go through _root.
-  build_uade_from_source() {
-    section "uade (Amiga AHX / exotica) — building from source"
+  # ── libopenmpt, AdPlug / adplay, FluidSynth, lhasa, libgme, uade, sc68: ──
+  # ── the Docker image's builds                                            ──
+  # The upstream release archives at the Docker image's pins (its ARG lines,
+  # SHA-256 checked), configured as the image configures them, with the
+  # distribution's hardening flags where it has dpkg-buildflags.  libopenmpt,
+  # AdPlug and FluidSynth go into their own prefixes under $SB_LIB_PREFIX
+  # (openmpt123, adplay and fluidsynth copied into /usr/local/bin, the library
+  # path recorded in them), lhasa's ``lha`` into /usr/local/bin, libgme into
+  # /usr/local/lib, uade and sc68 into /usr/local (uade's two helper libraries
+  # in $SB_LIB_PREFIX/uade).  Each is skipped when the pinned version is
+  # already installed.  Every release archive is checked before anything is
+  # built; a failed step stops that build, removes what it installed and falls
+  # back to the distribution's package (where there is one), with a warning
+  # and its log.
+  ADPLUG_VERSION="$(_dockerfile_arg ADPLUG_VERSION)";         ADPLUG_SHA256="$(_dockerfile_arg ADPLUG_SHA256)"
+  ADPLAY_VERSION="$(_dockerfile_arg ADPLAY_VERSION)";         ADPLAY_SHA256="$(_dockerfile_arg ADPLAY_SHA256)"
+  FLUIDSYNTH_VERSION="$(_dockerfile_arg FLUIDSYNTH_VERSION)"; FLUIDSYNTH_SHA256="$(_dockerfile_arg FLUIDSYNTH_SHA256)"
+  GCEM_COMMIT="$(_dockerfile_arg GCEM_COMMIT)";               GCEM_SHA256="$(_dockerfile_arg GCEM_SHA256)"
+  LHASA_VERSION="$(_dockerfile_arg LHASA_VERSION)";           LHASA_SHA256="$(_dockerfile_arg LHASA_SHA256)"
+  LIBGME_URL="$(_dockerfile_arg LIBGME_URL)";                 LIBGME_SHA256="$(_dockerfile_arg LIBGME_SHA256)"
+  LIBGME_VERSION="$(_libgme_version)"
+  LIBOPENMPT_VERSION="$(_dockerfile_arg LIBOPENMPT_VERSION)"; LIBOPENMPT_SHA256="$(_dockerfile_arg LIBOPENMPT_SHA256)"
+  UADE_URL="$(_dockerfile_arg UADE_URL)";                     UADE_SHA256="$(_dockerfile_arg UADE_SHA256)"
+  BENCODETOOLS_REF="$(_dockerfile_arg BENCODETOOLS_REF)";     LIBZAKALWE_REF="$(_dockerfile_arg LIBZAKALWE_REF)"
+  BENCODETOOLS_COMMIT="$(_dockerfile_arg BENCODETOOLS_COMMIT)"; LIBZAKALWE_COMMIT="$(_dockerfile_arg LIBZAKALWE_COMMIT)"
+  UADE_VERSION="$(_uade_version)"
+  SC68_URL="$(_dockerfile_arg SC68_URL)";                     SC68_SHA256="$(_dockerfile_arg SC68_SHA256)"
+  SC68_VERSION="$(_sc68_version)"
+  ADPLUG_PREFIX="$SB_LIB_PREFIX/adplug"
+  FLUIDSYNTH_PREFIX="$SB_LIB_PREFIX/fluidsynth"
+  LIBOPENMPT_PREFIX="$SB_LIB_PREFIX/libopenmpt"
+  UADE_PREFIX="$SB_LIB_PREFIX/uade"
+
+  _pin_get() {   # <url> <sha256> <file>: download and verify
+    curl -sfL --max-time 300 "$1" -o "$3" && echo "$2  $3" | sha256sum -c - >/dev/null 2>&1 \
+      || { echo "download or SHA-256 check failed: $1"; return 1; }
+  }
+  _hardening() {   # export the distribution's hardening build flags (dpkg-buildflags), if it has them
+    # (without it CFLAGS / CXXFLAGS stay unset: configure's own -O2 applies)
+    if command -v dpkg-buildflags >/dev/null 2>&1; then
+      eval "$(DEB_BUILD_MAINT_OPTIONS=hardening=+all dpkg-buildflags --export=sh)"
+      export CFLAGS="${CFLAGS:-} ${CPPFLAGS:-}" CXXFLAGS="${CXXFLAGS:-} ${CPPFLAGS:-}"
+    fi
+    return 0
+  }
+  _pkg_each() {   # <package…>: install each on its own (a name the distribution lacks skips only itself)
+    local p
+    for p in "$@"; do
+      case "$PKG" in
+        apt)    run_pkg apt-get install -y --no-install-recommends "$p" ;;
+        dnf)    run_pkg dnf install -y "$p" ;;
+        pacman) run_pkg pacman -S --noconfirm --needed "$p" ;;
+        zypper) run_pkg zypper --non-interactive install "$p" ;;
+      esac >/dev/null 2>&1 || true
+    done
+  }
+  _ensure_pin_build_deps() {   # the toolchain, CMake, bzip2 and the libbinio / libsndfile headers
+    [ -n "${_PIN_DEPS_DONE:-}" ] && return 0
+    _PIN_DEPS_DONE=1
     _ensure_build_deps
-    _have_cc || { warn "no C compiler found — uade skipped (install a toolchain, then re-run)"; return; }
-    local T; T="$(mktemp -d)"
-    if ( set -e
-         git clone -q https://gitlab.com/heikkiorsila/bencodetools.git "$T/bt"
-         cd "$T/bt"; git checkout -q v1.0.1 2>/dev/null || true
-         ./configure --prefix=/usr/local --without-python >/dev/null
-         { make -j"$NPROC" >/dev/null || make -j"$NPROC" >/dev/null || make -j1 >/dev/null; }
-         _root make install >/dev/null
-         git clone -q https://gitlab.com/hors/libzakalwe.git "$T/lz"
-         cd "$T/lz"; git checkout -q v1.0.0 2>/dev/null || true
-         ./configure >/dev/null
-         { make CC=cc >/dev/null || make CC=cc >/dev/null || make -j1 CC=cc >/dev/null; }
-         _root make install PREFIX=/usr/local >/dev/null
-         curl -sfL --max-time 300 https://zakalwe.fi/uade/uade3/uade-3.05.tar.bz2 -o "$T/uade.tar.bz2"
-         tar xjf "$T/uade.tar.bz2" -C "$T"
-         cd "$T"/uade-3.05
-         ./configure --prefix=/usr/local --libzakalwe-prefix=/usr/local \
-                     --bencode-tools-prefix=/usr/local --without-uadefs --without-write-audio >/dev/null
-         { make -j"$NPROC" >/dev/null || make -j"$NPROC" >/dev/null || make -j1 >/dev/null; }
-         _root make install >/dev/null
-       ); then :; fi
-    _root ldconfig 2>/dev/null || true
-    rm -rf "$T" 2>/dev/null || _root rm -rf "$T" 2>/dev/null || true
-    if command -v uade123 >/dev/null 2>&1; then info "uade123: $(command -v uade123)"
-    else warn "uade build failed — AHX/exotica disabled (re-run install.sh to retry)"; fi
+    case "$PKG" in
+      apt)    _pkg_each cmake bzip2 dpkg-dev libbinio-dev libsndfile1-dev zlib1g-dev ;;
+      dnf)    _pkg_each cmake bzip2 libbinio-devel libsndfile-devel zlib-devel ;;
+      pacman) _pkg_each cmake bzip2 libbinio libsndfile zlib ;;
+      zypper) _pkg_each cmake bzip2 libbinio-devel libsndfile-devel zlib-devel ;;
+    esac
+  }
+  _ensure_openmpt_build_deps() {   # libopenmpt's mpg123 / Ogg / Vorbis headers, FLAC's for openmpt123
+    _ensure_pin_build_deps
+    case "$PKG" in
+      apt)    _pkg_each libmpg123-dev libogg-dev libvorbis-dev libflac-dev ;;
+      dnf)    _pkg_each mpg123-devel libogg-devel libvorbis-devel flac-devel ;;
+      pacman) _pkg_each mpg123 libogg libvorbis flac ;;
+      zypper) _pkg_each mpg123-devel libogg-devel libvorbis-devel flac-devel ;;
+    esac
+  }
+  _rm_build() {   # <dir>: remove a build dir and its log (`make install` as root can leave root-owned files)
+    rm -rf "$1" "$1.log" 2>/dev/null || _root rm -rf "$1" "$1.log" 2>/dev/null || true
+  }
+  _build_failed() {   # <dir>: show the end of a failed build's log, keep the log, remove the build dir
+    if [ -s "$1.log" ]; then
+      tail -n 5 "$1.log" | sed 's/^/    /' >&2
+      echo "    (full log: $1.log)" >&2
+    fi
+    rm -rf "$1" 2>/dev/null || _root rm -rf "$1" 2>/dev/null || true
+  }
+  _drop_own() {   # <prefix> <binary>: remove a failed build's prefix, and /usr/local/bin/<binary> if it used it
+    local l
+    l="$(readelf -d "/usr/local/bin/$2" 2>/dev/null || true)"
+    case "$l" in *"$1/"*) _root rm -f "/usr/local/bin/$2" ;; esac
+    _root rm -rf "$1" 2>/dev/null || true
   }
 
-  # sc68 — native Atari ST .sc68 disks.  The 2.2.1 release predates modern
-  # autotools, so three fixes make it build on current Debian: fresh
-  # config.guess/config.sub (from the automake package) + explicit --build; the
-  # six unsubstituted `#if @HAVE_*@` knobs hardcoded; and -O3→-O1 (emu68 has -O3
-  # UB).  Built into /usr/local, incl. its share/sc68/Replay m68k drivers.
-  build_sc68_from_source() {
-    section "sc68 (Atari ST .sc68) — building from source"
-    _ensure_build_deps
-    _have_cc || { warn "no C compiler found — sc68 skipped (install a toolchain, then re-run)"; return; }
+  # (each output is read whole before it is searched: under pipefail a
+  # grep -q that stops early could fail the check)
+  _adplay_pinned() {   # <adplay>: adplay ADPLAY_VERSION on libadplug ADPLUG_VERSION?
+    local v l
+    [ -n "$1" ] && [ -x "$1" ] && [ -n "$ADPLAY_VERSION" ] && [ -n "$ADPLUG_VERSION" ] || return 1
+    v="$("$1" --version 2>/dev/null)" || return 1
+    l="$(env -u LD_LIBRARY_PATH ldd "$1" 2>/dev/null)" || return 1
+    printf '%s\n' "$v" | grep -qx "AdPlay/UNIX ${ADPLAY_VERSION}" \
+      && printf '%s\n' "$l" | grep -qF "libadplug-${ADPLUG_VERSION}.so"
+  }
+  # AdPlug (libadplug, shared) + adplay with only its file and null outputs.
+  build_adplug_from_source() {
     local T; T="$(mktemp -d)"
-    if ( set -e
-         curl -sfL --max-time 300 \
-           "https://downloads.sourceforge.net/project/sc68/sc68/2.2.1/sc68-2.2.1.tar.gz" \
-           -o "$T/sc68.tar.gz"
-         tar xzf "$T/sc68.tar.gz" -C "$T"
-         cd "$T"/sc68-2.2.1
-         cp /usr/share/automake-*/config.guess ./config.guess
-         cp /usr/share/automake-*/config.sub   ./config.sub
-         sed -i -e 's/#if @HAVE_VSPRINTF@/#if 1/'  -e 's/#if @HAVE_VSNPRINTF@/#if 1/' \
-                -e 's/#if @HAVE_GETENV@/#if 1/'     -e 's/#if @HAVE_ZLIB_H@/#if 1/' \
-                -e 's/#if @HAVE_READLINE_READLINE_H@/#if 0/' \
-                -e 's/#if @HAVE_READLINE_HISTORY_H@/#if 0/' config_platform68.h.in
-         CFLAGS="-fcommon -Wno-implicit-function-declaration -Wno-error=incompatible-pointer-types" \
-           ./configure --prefix=/usr/local --build="$(gcc -dumpmachine)" >/dev/null
-         find . -name Makefile -exec sed -i 's/-O3/-O1/g' {} +
-         { make -j"$NPROC" >/dev/null 2>&1 || make -j"$NPROC" >/dev/null 2>&1 || make -j1 >/dev/null 2>&1; }
-         _root make install >/dev/null
-       ); then :; fi
-    _root ldconfig 2>/dev/null || true
-    rm -rf "$T" 2>/dev/null || _root rm -rf "$T" 2>/dev/null || true
-    if command -v sc68 >/dev/null 2>&1; then info "sc68: $(command -v sc68)"
-    else warn "sc68 build failed — .sc68 disabled (re-run install.sh to retry)"; fi
+    info "Building AdPlug ${ADPLUG_VERSION} + adplay ${ADPLAY_VERSION}…"
+    if ( _hardening \
+         && _pin_get "https://github.com/adplug/adplug/releases/download/adplug-${ADPLUG_VERSION}/adplug-${ADPLUG_VERSION}.tar.bz2" \
+              "$ADPLUG_SHA256" "$T/adplug.tar.bz2" \
+         && mkdir "$T/adplug" && tar xjf "$T/adplug.tar.bz2" -C "$T/adplug" --strip-components=1 \
+         && cd "$T/adplug" \
+         && ./configure --prefix="$ADPLUG_PREFIX" --disable-static \
+         && { make -j"$NPROC" || make -j"$NPROC" || make -j1; } \
+         && _root make install \
+         && _pin_get "https://github.com/adplug/adplay-unix/releases/download/v${ADPLAY_VERSION}/adplay-${ADPLAY_VERSION}.tar.bz2" \
+              "$ADPLAY_SHA256" "$T/adplay.tar.bz2" \
+         && mkdir "$T/adplay" && tar xjf "$T/adplay.tar.bz2" -C "$T/adplay" --strip-components=1 \
+         && cd "$T/adplay" \
+         && PKG_CONFIG_PATH="$ADPLUG_PREFIX/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}" \
+              LDFLAGS="${LDFLAGS:-} -Wl,-rpath,$ADPLUG_PREFIX/lib" \
+              ./configure --prefix=/usr/local --disable-output-oss --disable-output-esound \
+                --disable-output-qsa --disable-output-sdl --disable-output-alsa --disable-output-ao \
+         && { make -j"$NPROC" || make -j1; } \
+         && _root install -m0755 src/adplay /usr/local/bin/adplay ) >"$T.log" 2>&1 \
+       && _adplay_pinned /usr/local/bin/adplay; then
+      _rm_build "$T"
+      return 0
+    fi
+    _build_failed "$T"
+    _drop_own "$ADPLUG_PREFIX" adplay     # (oplvoices then builds against the distribution's AdPlug)
+    return 1
+  }
+
+  _fluidsynth_pinned() {   # <fluidsynth>: FluidSynth FLUIDSYNTH_VERSION?
+    local v
+    [ -n "$1" ] && [ -x "$1" ] && [ -n "$FLUIDSYNTH_VERSION" ] || return 1
+    v="$(env -u LD_LIBRARY_PATH "$1" --version 2>/dev/null)" || return 1
+    printf '%s\n' "$v" | grep -qx "FluidSynth runtime version ${FLUIDSYNTH_VERSION}"
+  }
+  # FluidSynth with the file writer (libsndfile) and OpenMP only, and GCE-Math
+  # at the revision the FluidSynth release pins (cmake_admin/FindGCEM.cmake).
+  build_fluidsynth_from_source() {
+    local T; T="$(mktemp -d)"
+    info "Building FluidSynth ${FLUIDSYNTH_VERSION} (a few minutes)…"
+    if ( _hardening \
+         && _pin_get "https://github.com/FluidSynth/fluidsynth/archive/refs/tags/v${FLUIDSYNTH_VERSION}.tar.gz" \
+              "$FLUIDSYNTH_SHA256" "$T/fluidsynth.tar.gz" \
+         && _pin_get "https://github.com/kthohr/gcem/archive/${GCEM_COMMIT}.zip" "$GCEM_SHA256" "$T/gcem.zip" \
+         && mkdir "$T/fluidsynth" && tar xzf "$T/fluidsynth.tar.gz" -C "$T/fluidsynth" --strip-components=1 \
+         && grep -q "GCEM_REVISION \"${GCEM_COMMIT}\"" "$T/fluidsynth/cmake_admin/FindGCEM.cmake" \
+         && python3 -I -m zipfile -e "$T/gcem.zip" "$T/" \
+         && cmake -S "$T/fluidsynth" -B "$T/fluidsynth/build" -DCMAKE_BUILD_TYPE=Release \
+              -DCMAKE_INSTALL_PREFIX="$FLUIDSYNTH_PREFIX" -DCMAKE_INSTALL_LIBDIR=lib \
+              -DCMAKE_INSTALL_RPATH="$FLUIDSYNTH_PREFIX/lib" \
+              -DGCEM_INCLUDE_DIR="$T/gcem-${GCEM_COMMIT}/include" \
+              -Denable-libsndfile=on -Denable-aufile=on -Denable-openmp=on \
+              -Denable-alsa=off -Denable-jack=off -Denable-pulseaudio=off -Denable-pipewire=off \
+              -Denable-sdl3=off -Denable-oss=off -Denable-portaudio=off -Denable-midishare=off \
+              -Denable-dbus=off -Denable-systemd=off -Denable-readline=off -Denable-ladspa=off \
+              -Denable-network=off -Denable-signalsmith=off \
+         && { cmake --build "$T/fluidsynth/build" -j"$NPROC" || cmake --build "$T/fluidsynth/build" -j1; } \
+         && _root cmake --install "$T/fluidsynth/build" \
+         && _root install -m0755 "$FLUIDSYNTH_PREFIX/bin/fluidsynth" /usr/local/bin/fluidsynth ) >"$T.log" 2>&1 \
+       && _fluidsynth_pinned /usr/local/bin/fluidsynth; then
+      _rm_build "$T"
+      return 0
+    fi
+    _build_failed "$T"
+    _drop_own "$FLUIDSYNTH_PREFIX" fluidsynth
+    return 1
+  }
+
+  _lha_pinned() {   # <lha>: lhasa LHASA_VERSION?  (lha without arguments exits 1)
+    local v
+    [ -n "$1" ] && [ -x "$1" ] && [ -n "$LHASA_VERSION" ] || return 1
+    v="$("$1" 2>&1 </dev/null)" || true
+    printf '%s\n' "$v" | sed -n 1p | grep -qF "Lhasa v${LHASA_VERSION} "
+  }
+  # lhasa's ``lha`` with liblhasa linked in (only ``lha`` is installed).
+  build_lhasa_from_source() {
+    local T; T="$(mktemp -d)"
+    info "Building lhasa ${LHASA_VERSION}…"
+    if ( _hardening \
+         && _pin_get "https://github.com/fragglet/lhasa/releases/download/v${LHASA_VERSION}/lhasa-${LHASA_VERSION}.tar.gz" \
+              "$LHASA_SHA256" "$T/lhasa.tar.gz" \
+         && mkdir "$T/lhasa" && tar xzf "$T/lhasa.tar.gz" -C "$T/lhasa" --strip-components=1 \
+         && cd "$T/lhasa" \
+         && ./configure --prefix=/usr/local --disable-shared \
+         && { make -j"$NPROC" || make -j1; } \
+         && _lha_pinned src/lha \
+         && mkdir -p "$T/stage/usr/local/bin" && install -m0755 src/lha "$T/stage/usr/local/bin/lha" \
+         && : >"$T/.touched" \
+         && _install_staged "$T/stage" lhasa ) >"$T.log" 2>&1 \
+       && _lha_pinned /usr/local/bin/lha; then
+      _rm_build "$T"
+      return 0
+    fi
+    [ -e "$T/.touched" ] && _drop_listed "$T" lhasa
+    _build_failed "$T"
+    return 1
+  }
+
+  # libgme (shared, /usr/local/lib — soniqboom/core/gme_render.py loads it
+  # from there before a distribution copy).
+  build_libgme_from_source() {
+    local T; T="$(mktemp -d)"
+    info "Building libgme ${LIBGME_VERSION}…"
+    if ( _pin_get "$LIBGME_URL" "$LIBGME_SHA256" "$T/libgme.tar.gz" \
+         && mkdir "$T/libgme" && tar xzf "$T/libgme.tar.gz" -C "$T/libgme" --strip-components=1 \
+         && cmake -S "$T/libgme" -B "$T/libgme/build" -DCMAKE_BUILD_TYPE=Release \
+              -DCMAKE_INSTALL_PREFIX=/usr/local -DCMAKE_INSTALL_LIBDIR=lib \
+              -DGME_BUILD_SHARED=ON -DGME_BUILD_STATIC=OFF \
+              -DGME_BUILD_EXAMPLES=OFF -DGME_BUILD_TESTING=OFF \
+         && cmake --build "$T/libgme/build" -j"$NPROC" \
+         && DESTDIR="$T/stage" cmake --install "$T/libgme/build" \
+         && [ -e "$T/stage/usr/local/lib/libgme.so.${LIBGME_VERSION}" ] \
+         && : >"$T/.touched" \
+         && _install_staged "$T/stage" libgme \
+         && { _root ldconfig 2>/dev/null || true; } ) >"$T.log" 2>&1 \
+       && [ -e "/usr/local/lib/libgme.so.${LIBGME_VERSION}" ]; then
+      _rm_build "$T"
+      return 0
+    fi
+    [ -e "$T/.touched" ] && _drop_listed "$T" libgme
+    _build_failed "$T"
+    return 1
+  }
+
+  # (tar, not cp: Debian's /usr/local/man is a symlink to share/man, which
+  # --keep-directory-symlink keeps; --no-overwrite-dir leaves the mode of an
+  # existing directory such as /usr/local/bin as it is; the copied files and
+  # directories are made readable by everyone, whatever the build's umask)
+  _copy_tree() {   # <dir> <dest>: copy the contents of dir into dest (as root)
+    chmod -R u+rwX,go+rX "$1" \
+      && ( cd "$1" && tar cf - . ) \
+         | _root tar xf - -C "$2" --no-same-owner --no-overwrite-dir --keep-directory-symlink
+  }
+  # The list names the files and the directories the install made (those
+  # ending in /); the files of the install it replaces are removed first.
+  _install_staged() {   # <stage> <name>: copy a DESTDIR install's usr/local into /usr/local, listed in $SB_LIB_PREFIX/<name>.files
+    local d
+    { [ ! -f "$SB_LIB_PREFIX/$2.files" ] || _remove_listed "$SB_LIB_PREFIX/$2.files" "$2"; } \
+      && { ( cd "$1/usr/local" && find . ! -type d | sed 's#^\./#/usr/local/#' ) \
+           && ( cd "$1/usr/local" && find . -mindepth 1 -type d | sed 's#^\./##' ) | while IFS= read -r d; do
+                [ -e "/usr/local/$d" ] || printf '/usr/local/%s/\n' "$d"
+              done; } >"$1.files" \
+      && _root mkdir -p "$SB_LIB_PREFIX" \
+      && _copy_tree "$1/usr/local" /usr/local \
+      && _root install -m0644 "$1.files" "$SB_LIB_PREFIX/$2.files"
+  }
+  _drop_listed() {   # <build dir> <name>: remove what a failed staged install copied, and the install before it
+    [ -f "$1/stage.files" ] && _remove_listed "$1/stage.files" "$2"
+    [ -f "$SB_LIB_PREFIX/$2.files" ] && _remove_listed "$SB_LIB_PREFIX/$2.files" "$2"
+    _root rm -f "$SB_LIB_PREFIX/$2.files" 2>/dev/null || true
+  }
+  _links_ok() {   # <file>: every library it needs is found (LD_LIBRARY_PATH as given)
+    local l
+    l="$(ldd "$1" 2>/dev/null)" || return 1
+    case "$l" in *"not found"*) return 1 ;; esac
+  }
+  _at_commit() {   # <git dir> <commit>: is the checkout that commit?  (a moved tag fails the build)
+    local h
+    h="$(git -C "$1" rev-parse HEAD)" || return 1
+    [ "$h" = "$2" ] && return 0
+    echo "$1: the tag is commit $h, not the pinned $2" >&2
+    return 1
+  }
+  _rpath_only() {   # <dir> <file>…: does each file's library path (RUNPATH/RPATH) name <dir> and nothing else?
+    local d="$1" f r; shift
+    for f in "$@"; do
+      r="$(readelf -d "$f" 2>/dev/null)" || return 1
+      r="$(printf '%s\n' "$r" | sed -n 's/.*(R[UN]*PATH).*\[\(.*\)\]$/\1/p' | tr ':' '\n' | sort -u)"
+      [ "$r" = "$d" ] || return 1
+    done
+  }
+
+  # (LD_LIBRARY_PATH unset: one naming another libopenmpt doesn't make a good build look broken)
+  _openmpt_pinned() {   # <openmpt123>: openmpt123 LIBOPENMPT_VERSION on the libopenmpt in LIBOPENMPT_PREFIX?
+    local v l
+    [ -n "$1" ] && [ -x "$1" ] && [ -n "$LIBOPENMPT_VERSION" ] || return 1
+    v="$(env -u LD_LIBRARY_PATH "$1" --version 2>/dev/null)" || return 1
+    l="$(env -u LD_LIBRARY_PATH ldd "$1" 2>/dev/null)" || return 1
+    printf '%s\n' "$v" | sed -n 1p | grep -qF "openmpt123 v${LIBOPENMPT_VERSION}, libopenmpt ${LIBOPENMPT_VERSION}+" \
+      && printf '%s\n' "$l" | grep -qF "libopenmpt.so.0 => $LIBOPENMPT_PREFIX/lib/libopenmpt.so.0"
+  }
+  # libopenmpt + openmpt123 with the Docker image's libraries (zlib, mpg123,
+  # ogg, vorbis; openmpt123 writing WAV through libsndfile, and FLAC), without
+  # its sound-card outputs (PortAudio, PulseAudio: SoniqBoom only writes
+  # files), stripped.  soniqboom/core/openmpt_vu.py loads this libopenmpt
+  # before a distribution copy, which other programs (ffmpeg) keep using.
+  # Built and installed into a staging directory first: an installed
+  # libopenmpt is replaced only once the new one has built (a failed build
+  # after that removes it, so the distribution's package can take over).
+  build_libopenmpt_from_source() {
+    local T; T="$(mktemp -d)"
+    info "Building libopenmpt ${LIBOPENMPT_VERSION} + openmpt123 (a few minutes)…"
+    if ( _hardening \
+         && _pin_get "https://lib.openmpt.org/files/libopenmpt/src/libopenmpt-${LIBOPENMPT_VERSION}+release.autotools.tar.gz" \
+              "$LIBOPENMPT_SHA256" "$T/libopenmpt.tar.gz" \
+         && mkdir "$T/libopenmpt" && tar xzf "$T/libopenmpt.tar.gz" -C "$T/libopenmpt" --strip-components=1 \
+         && cd "$T/libopenmpt" \
+         && LDFLAGS="${LDFLAGS:-} -Wl,-rpath,$LIBOPENMPT_PREFIX/lib" \
+              ./configure --prefix="$LIBOPENMPT_PREFIX" --libdir="$LIBOPENMPT_PREFIX/lib" --disable-static \
+                --disable-examples --disable-tests --disable-doxygen-doc \
+                --with-zlib --with-mpg123 --with-ogg --with-vorbis --with-vorbisfile \
+                --with-sndfile --with-flac --without-portaudio --without-pulseaudio \
+                --without-portaudiocpp --without-sdl2 \
+         && { make -j"$NPROC" || make -j"$NPROC" || make -j1; } \
+         && make install DESTDIR="$T/stage" \
+         && strip --strip-unneeded "$T/stage$LIBOPENMPT_PREFIX/bin/openmpt123" \
+              "$T/stage$LIBOPENMPT_PREFIX"/lib/libopenmpt.so.0.* \
+         && LD_LIBRARY_PATH="$T/stage$LIBOPENMPT_PREFIX/lib" "$T/stage$LIBOPENMPT_PREFIX/bin/openmpt123" --version \
+         && : >"$T/.touched" \
+         && _root rm -rf "$LIBOPENMPT_PREFIX" \
+         && _root mkdir -p "$LIBOPENMPT_PREFIX" \
+         && _copy_tree "$T/stage$LIBOPENMPT_PREFIX" "$LIBOPENMPT_PREFIX" \
+         && _root install -m0755 "$LIBOPENMPT_PREFIX/bin/openmpt123" /usr/local/bin/openmpt123 ) >"$T.log" 2>&1 \
+       && _openmpt_pinned /usr/local/bin/openmpt123; then
+      _rm_build "$T"
+      return 0
+    fi
+    if [ -e "$T/.touched" ]; then   # (openmpt123: the one whose library path is this prefix)
+      case "$(readelf -d /usr/local/bin/openmpt123 2>/dev/null)" in
+        *"$LIBOPENMPT_PREFIX/lib"*) _root rm -f /usr/local/bin/openmpt123 ;;
+      esac
+      _root rm -rf "$LIBOPENMPT_PREFIX" 2>/dev/null || true
+    fi
+    _build_failed "$T"
+    return 1
+  }
+
+  _uade_pinned() {   # <uade123>: uade UADE_VERSION?
+    local v
+    [ -n "$1" ] && [ -x "$1" ] && [ -n "$UADE_VERSION" ] || return 1
+    v="$("$1" --version 2>/dev/null)" || return 1
+    printf '%s\n' "$v" | sed -n 1p | grep -qx "uade123 ${UADE_VERSION}"
+  }
+  # uade 3.05 as the Docker image builds it: bencodetools and libzakalwe at
+  # the image's git refs (into $UADE_PREFIX, the path recorded in uade123 and
+  # its m68k engine uadecore), then uade --without-write-audio (no SDL2 / GL
+  # scope tool, whose installer needs Python's removed distutils; WAV comes
+  # from libao inside uade123).  Everything is built and installed into the
+  # build directory first (the helper libraries under "$T/h$UADE_PREFIX", uade
+  # under "$T/stage"); uade links them there by -L, its library path names
+  # only "$UADE_PREFIX/lib".  The installed copy is replaced only once the new
+  # one runs; a failure after that removes this uade (its prefix and listed
+  # files), so the distribution's package can take over.
+  build_uade_from_source() {
+    local T H; T="$(mktemp -d)"; H="$T/h$UADE_PREFIX"
+    info "Building uade ${UADE_VERSION} (bencodetools ${BENCODETOOLS_REF}, libzakalwe ${LIBZAKALWE_REF})…"
+    if ( _pin_get "$UADE_URL" "$UADE_SHA256" "$T/uade.tar.bz2" \
+         && git -c advice.detachedHead=false clone -q --depth 1 --branch "$BENCODETOOLS_REF" \
+              https://gitlab.com/heikkiorsila/bencodetools.git "$T/bt" \
+         && _at_commit "$T/bt" "$BENCODETOOLS_COMMIT" \
+         && git -c advice.detachedHead=false clone -q --depth 1 --branch "$LIBZAKALWE_REF" \
+              https://gitlab.com/hors/libzakalwe.git "$T/lz" \
+         && _at_commit "$T/lz" "$LIBZAKALWE_COMMIT" \
+         && mkdir "$T/uade" && tar xjf "$T/uade.tar.bz2" -C "$T/uade" --strip-components=1 \
+         && cd "$T/bt" \
+         && ./configure --prefix="$UADE_PREFIX" --lib-path="$UADE_PREFIX/lib" --package-prefix="$T/h" --without-python \
+         && { make -j"$NPROC" || make -j"$NPROC" || make -j1; } \
+         && make install \
+         && cd "$T/lz" && ./configure \
+         && { make CC=cc || make CC=cc || make -j1 CC=cc; } \
+         && mkdir -p "$H/lib" && make install PREFIX="$H" CC=cc \
+         && cd "$T/uade" \
+         && CFLAGS="-I$H/include" LDFLAGS="-L$H/lib" ./configure --prefix=/usr/local \
+              --libzakalwe-prefix="$UADE_PREFIX" --bencode-tools-prefix="$UADE_PREFIX" \
+              --without-uadefs --without-write-audio \
+         && { make -j"$NPROC" || make -j"$NPROC" || make -j1; } \
+         && make install DESTDIR="$T/stage" \
+         && LD_LIBRARY_PATH="$H/lib" _uade_pinned "$T/stage/usr/local/bin/uade123" \
+         && LD_LIBRARY_PATH="$H/lib" _links_ok "$T/stage/usr/local/lib/uade/uadecore" \
+         && _rpath_only "$UADE_PREFIX/lib" "$T/stage/usr/local/bin/uade123" "$T/stage/usr/local/lib/uade/uadecore" \
+         && : >"$T/.touched" \
+         && _root rm -rf "$UADE_PREFIX" \
+         && _root mkdir -p "$UADE_PREFIX" \
+         && _copy_tree "$H" "$UADE_PREFIX" \
+         && _install_staged "$T/stage" uade \
+         && { _root ldconfig 2>/dev/null || true; } ) >"$T.log" 2>&1 \
+       && _uade_pinned /usr/local/bin/uade123 && _links_ok /usr/local/lib/uade/uadecore; then
+      _rm_build "$T"
+      return 0
+    fi
+    if [ -e "$T/.touched" ]; then
+      _drop_listed "$T" uade
+      _root rm -rf "$UADE_PREFIX" 2>/dev/null || true
+    fi
+    _build_failed "$T"
+    return 1
+  }
+
+  _sc68_pinned() {   # <sc68>: sc68 SC68_VERSION?
+    local v
+    [ -n "$1" ] && [ -x "$1" ] && [ -n "$SC68_VERSION" ] || return 1
+    v="$("$1" --version 2>/dev/null)" || return 1
+    printf '%s\n' "$v" | sed -n 1p | grep -qx "sc68 version ${SC68_VERSION}"
+  }
+  # sc68 2.2.1 with the Docker image's three fixes for a current toolchain:
+  # automake's config.guess / config.sub and an explicit --build; the six
+  # `#if @HAVE_*@` lines its configure leaves unsubstituted, hardcoded; the
+  # image's CFLAGS and -O3 → -O1 (emu68 has -O3 undefined behaviour); and
+  # -std=gnu17 (GCC 15 and newer default to C23, where its function pointers
+  # declared without parameters take none).  Into /usr/local (the library
+  # path recorded in sc68) through a staging directory, incl. its
+  # share/sc68/Replay m68k drivers; a failure once the copy has begun
+  # removes this sc68, so the distribution's package can take over.
+  build_sc68_from_source() {
+    local T a; T="$(mktemp -d)"
+    info "Building sc68 ${SC68_VERSION}…"
+    if ( _pin_get "$SC68_URL" "$SC68_SHA256" "$T/sc68.tar.gz" \
+         && a="$(ls -d /usr/share/automake-*/ 2>/dev/null | sort -V | tail -n 1)" && [ -n "$a" ] \
+         && mkdir "$T/sc68" && tar xzf "$T/sc68.tar.gz" -C "$T/sc68" --strip-components=1 \
+         && cd "$T/sc68" \
+         && cp "${a}config.guess" ./config.guess && cp "${a}config.sub" ./config.sub \
+         && sed -i -e 's/#if @HAVE_VSPRINTF@/#if 1/'  -e 's/#if @HAVE_VSNPRINTF@/#if 1/' \
+                   -e 's/#if @HAVE_GETENV@/#if 1/'     -e 's/#if @HAVE_ZLIB_H@/#if 1/' \
+                   -e 's/#if @HAVE_READLINE_READLINE_H@/#if 0/' \
+                   -e 's/#if @HAVE_READLINE_HISTORY_H@/#if 0/' config_platform68.h.in \
+         && CFLAGS="-std=gnu17 -fcommon -Wno-implicit-function-declaration -Wno-error=incompatible-pointer-types" \
+              ./configure --prefix=/usr/local --build="$(cc -dumpmachine 2>/dev/null || gcc -dumpmachine)" \
+         && find . -name Makefile -exec sed -i 's/-O3/-O1/g' {} + \
+         && { make -j"$NPROC" || make -j"$NPROC" || make -j1; } \
+         && make install DESTDIR="$T/stage" \
+         && LD_LIBRARY_PATH="$T/stage/usr/local/lib" _sc68_pinned "$T/stage/usr/local/bin/sc68" \
+         && : >"$T/.touched" \
+         && _install_staged "$T/stage" sc68 \
+         && { _root ldconfig 2>/dev/null || true; } ) >"$T.log" 2>&1 \
+       && _sc68_pinned /usr/local/bin/sc68; then
+      _rm_build "$T"
+      return 0
+    fi
+    [ -e "$T/.touched" ] && _drop_listed "$T" sc68
+    _build_failed "$T"
+    return 1
+  }
+
+  _path_first() {   # <binary>: warn when another <binary> on PATH comes before /usr/local/bin's
+    local found; found="$(command -v "$1" 2>/dev/null || true)"
+    if [ -n "$found" ] && ! [ "$found" -ef "/usr/local/bin/$1" ]; then   # (-ef: Fedora's /usr/local/sbin is /usr/local/bin)
+      warn "$1 at $found comes before /usr/local/bin/$1 on PATH — put /usr/local/bin first"
+    fi
   }
 
   if [ "$PKG" = "apt" ]; then
     section "Installing system dependencies (apt)"
     run_pkg apt-get update -qq
-    # python3-venv is the bit Debian splits out; libopenmpt0 ships openmpt123
-    # in the openmpt-tools package on bookworm+.
+    # python3-venv is the bit Debian splits out.
     # python3-dev + build-essential: some pinned deps (e.g. lhafile) ship no
     # prebuilt aarch64/musl wheel and compile a C extension at install time,
     # which needs Python.h (python3-dev) and a C toolchain (build-essential).
@@ -551,8 +1124,6 @@ elif [ "$PLATFORM" = "linux" ]; then
     # Fedora (python3-devel) and macOS (framework Python) paths ship them already.
     run_pkg apt-get install -y --no-install-recommends \
       python3 python3-venv python3-pip python3-dev build-essential pkg-config ffmpeg \
-      fluidsynth libfluidsynth3 \
-      openmpt123 \
       curl ca-certificates xz-utils
     # sidplayfp ships in some recent Debian/Ubuntu repos as ``sidplayfp``,
     # but the package name varies — try a few before falling back to source.
@@ -565,88 +1136,176 @@ elif [ "$PLATFORM" = "linux" ]; then
     section "Installing system dependencies (dnf)"
     run_pkg dnf install -y \
       python3 python3-virtualenv python3-pip python3-devel gcc gcc-c++ make pkgconf-pkg-config ffmpeg \
-      fluidsynth libopenmpt \
+      libopenmpt \
       sidplayfp \
       curl ca-certificates xz || true
   elif [ "$PKG" = "pacman" ]; then
     section "Installing system dependencies (pacman)"
     run_pkg pacman -S --noconfirm --needed \
       python python-virtualenv python-pip gcc make pkgconf ffmpeg \
-      fluidsynth libopenmpt \
+      libopenmpt \
       sidplayfp \
       curl ca-certificates xz || true
   elif [ "$PKG" = "zypper" ]; then
     section "Installing system dependencies (zypper)"
     run_pkg zypper --non-interactive install \
       python3 python3-virtualenv python3-pip python3-devel gcc gcc-c++ make pkg-config ffmpeg \
-      fluidsynth libopenmpt0 \
+      libopenmpt0 \
       sidplayfp \
       curl ca-certificates xz || true
   fi
 
-  # openmpt123 CLI (tracker renderer — SoniqBoom shells out to the *binary*,
-  # not the libopenmpt library).  Several distros split the CLI out of the
-  # library package (Fedora: ``openmpt123`` vs ``libopenmpt``; openSUSE:
-  # ``openmpt123`` vs ``libopenmpt0``), so installing only the library leaves
-  # tracker rendering disabled.  Ensure the binary itself is present —
-  # best-effort and isolated (its own command per manager) so a distro that
-  # names it differently never blocks the core deps.  apt installs it in the
-  # main list above; Arch's ``libopenmpt`` package bundles the binary.
-  if [ "$PKG" != "none" ] && ! command -v openmpt123 &>/dev/null; then
-    case "$PKG" in
-      apt)    run_pkg apt-get install -y --no-install-recommends openmpt123 || true ;;
-      dnf)    run_pkg dnf install -y openmpt123 || true ;;
-      zypper) run_pkg zypper --non-interactive install openmpt123 || true ;;
-      pacman) run_pkg pacman -S --noconfirm --needed libopenmpt || true ;;
-    esac
+  # libopenmpt / openmpt123 (tracker modules; SoniqBoom runs the openmpt123
+  # binary and loads the library through ctypes).  Fallback: the distribution's
+  # packages — several split the CLI from the library (Fedora: ``openmpt123``
+  # vs ``libopenmpt``; openSUSE: ``openmpt123`` vs ``libopenmpt0``), Arch's
+  # ``libopenmpt`` bundles it.
+  if [ "$PKG" != "none" ]; then
+    section "libopenmpt ${LIBOPENMPT_VERSION:-?} / openmpt123 (tracker modules)"
+    if _openmpt_pinned "$(command -v openmpt123 2>/dev/null)" || _openmpt_pinned /usr/local/bin/openmpt123; then
+      info "openmpt123 / libopenmpt ${LIBOPENMPT_VERSION} already installed"
+    elif [ -n "$LIBOPENMPT_VERSION" ] && [ -n "$LIBOPENMPT_SHA256" ] && _ensure_openmpt_build_deps \
+        && _have_cc && build_libopenmpt_from_source; then
+      info "openmpt123: /usr/local/bin/openmpt123 (libopenmpt ${LIBOPENMPT_VERSION}, $LIBOPENMPT_PREFIX/lib)"
+    else
+      warn "libopenmpt ${LIBOPENMPT_VERSION:-?} not built (failed, or no compiler / pin) — using the distribution's openmpt123 / libopenmpt (re-run install.sh to retry)"
+      if ! command -v openmpt123 &>/dev/null; then
+        case "$PKG" in
+          apt)    run_pkg apt-get install -y --no-install-recommends openmpt123 || true ;;
+          dnf)    run_pkg dnf install -y openmpt123 libopenmpt || true ;;
+          zypper) run_pkg zypper --non-interactive install openmpt123 libopenmpt0 || true ;;
+          pacman) run_pkg pacman -S --noconfirm --needed libopenmpt || true ;;
+        esac
+      fi
+    fi
+    if _openmpt_pinned /usr/local/bin/openmpt123; then _path_first openmpt123; fi
+  fi
+
+  # flac's ``metaflac`` — a seek table for a FLAC copied from a network share.
+  # Best-effort and isolated.
+  if [ "$PKG" != "none" ] && ! command -v metaflac &>/dev/null; then
+    _pkg_each flac
+  fi
+  info "metaflac:         $(command -v metaflac || echo 'not found — FLACs copied from a network share get no seek table')"
+
+  # adplay (AdPlug) — AdLib/OPL2 FM: id/Apogee IMF, Westwood ADL, ROL, CMF,
+  # D00, RAD, …  Fallback: Debian/Ubuntu ship the player in ``adplay``; other
+  # distros vary.
+  if [ "$PKG" != "none" ]; then
+    section "AdPlug ${ADPLUG_VERSION:-?} / adplay ${ADPLAY_VERSION:-?} (AdLib / OPL)"
+    if _adplay_pinned "$(command -v adplay 2>/dev/null)" || _adplay_pinned /usr/local/bin/adplay; then
+      info "adplay ${ADPLAY_VERSION} (AdPlug ${ADPLUG_VERSION}) already installed"
+    elif [ -n "$ADPLUG_SHA256" ] && [ -n "$ADPLAY_SHA256" ] && _ensure_pin_build_deps \
+        && _have_cc && build_adplug_from_source; then
+      info "adplay: /usr/local/bin/adplay (AdPlug ${ADPLUG_VERSION})"
+    else
+      warn "AdPlug ${ADPLUG_VERSION:-?} / adplay ${ADPLAY_VERSION:-?} not built (failed, or no compiler / pin) — using the distribution's adplay (re-run install.sh to retry)"
+      if ! command -v adplay &>/dev/null; then
+        case "$PKG" in
+          apt)    run_pkg apt-get install -y --no-install-recommends adplay || true ;;
+          dnf)    run_pkg dnf install -y adplay || true ;;
+          pacman) run_pkg pacman -S --noconfirm --needed adplay || true ;;
+          zypper) run_pkg zypper --non-interactive install adplay || true ;;
+        esac
+      fi
+    fi
+    if _adplay_pinned /usr/local/bin/adplay; then _path_first adplay; fi
+  fi
+
+  # FluidSynth (MIDI on a SoundFont).
+  if [ "$PKG" != "none" ]; then
+    section "FluidSynth ${FLUIDSYNTH_VERSION:-?} (MIDI)"
+    if _fluidsynth_pinned "$(command -v fluidsynth 2>/dev/null)" || _fluidsynth_pinned /usr/local/bin/fluidsynth; then
+      info "FluidSynth ${FLUIDSYNTH_VERSION} already installed"
+    elif [ -n "$FLUIDSYNTH_SHA256" ] && [ -n "$GCEM_SHA256" ] && _ensure_pin_build_deps \
+        && _have_cc && build_fluidsynth_from_source; then
+      info "fluidsynth: /usr/local/bin/fluidsynth (${FLUIDSYNTH_VERSION})"
+    else
+      warn "FluidSynth ${FLUIDSYNTH_VERSION:-?} not built (failed, or no compiler / pin) — using the distribution's fluidsynth (re-run install.sh to retry)"
+      if ! command -v fluidsynth &>/dev/null; then
+        case "$PKG" in
+          apt)    run_pkg apt-get install -y --no-install-recommends fluidsynth libfluidsynth3 || true ;;
+          dnf)    run_pkg dnf install -y fluidsynth || true ;;
+          pacman) run_pkg pacman -S --noconfirm --needed fluidsynth || true ;;
+          zypper) run_pkg zypper --non-interactive install fluidsynth || true ;;
+        esac
+      fi
+    fi
+    if _fluidsynth_pinned /usr/local/bin/fluidsynth; then _path_first fluidsynth; fi
   fi
 
   # LHA archives: the reference ``lha`` CLI (from lhasa), a last resort for an
-  # archive the in-process readers can't read.  Best-effort and isolated (its
-  # own command per manager) so a distro that doesn't package it never blocks
-  # the core deps.
-  if [ "$PKG" != "none" ] && ! command -v lha &>/dev/null; then
-    case "$PKG" in
-      apt)    run_pkg apt-get install -y --no-install-recommends lhasa || true ;;
-      dnf)    run_pkg dnf install -y lhasa || true ;;
-      zypper) run_pkg zypper --non-interactive install lhasa || true ;;
-      pacman) warn "lhasa is in the AUR — optional: SoniqBoom's built-in LHA reader reads every method" ;;
-    esac
+  # archive the in-process readers can't read.
+  if [ "$PKG" != "none" ]; then
+    section "lhasa ${LHASA_VERSION:-?} (LHA archives)"
+    # (in /usr/local only a copy in install.sh's lists; an unlisted one is rebuilt over)
+    if { _p="$(command -v lha 2>/dev/null)"; _lha_pinned "$_p" && _kept "$_p"; } \
+        || { _lha_pinned /usr/local/bin/lha && _listed /usr/local/bin/lha; }; then
+      info "lha (lhasa ${LHASA_VERSION}) already installed"
+    elif [ -n "$LHASA_SHA256" ] && _ensure_pin_build_deps && _have_cc && build_lhasa_from_source; then
+      info "lha: /usr/local/bin/lha (lhasa ${LHASA_VERSION})"
+    else
+      warn "lhasa ${LHASA_VERSION:-?} not built (failed, or no compiler / pin) — using the distribution's lhasa (re-run install.sh to retry)"
+      if ! command -v lha &>/dev/null; then
+        case "$PKG" in
+          apt)    run_pkg apt-get install -y --no-install-recommends lhasa || true ;;
+          dnf)    run_pkg dnf install -y lhasa || true ;;
+          zypper) run_pkg zypper --non-interactive install lhasa || true ;;
+          pacman) warn "lhasa is in the AUR — optional: SoniqBoom's built-in LHA reader reads every method" ;;
+        esac
+      fi
+    fi
+    if _lha_pinned /usr/local/bin/lha; then _path_first lha; fi
   fi
 
   # libgme (console-chiptune renderer; SoniqBoom binds it via ctypes — see
-  # soniqboom/core/gme_render.py).  Best-effort: package name varies per distro.
+  # soniqboom/core/gme_render.py).  Fallback: the distribution's package (its
+  # name varies per distro).
   if [ "$PKG" != "none" ]; then
-    case "$PKG" in
-      apt)    run_pkg apt-get install -y --no-install-recommends libgme0 || true ;;
-      dnf)    run_pkg dnf install -y game-music-emu || true ;;
-      pacman) run_pkg pacman -S --noconfirm --needed libgme || true ;;
-      zypper) run_pkg zypper --non-interactive install libgme || true ;;
-    esac
+    section "libgme ${LIBGME_VERSION:-?} (console chiptunes)"
+    if [ -n "$LIBGME_VERSION" ] && _listed "/usr/local/lib/libgme.so.${LIBGME_VERSION}" \
+        && [ -e "/usr/local/lib/libgme.so.${LIBGME_VERSION}" ]; then
+      info "libgme ${LIBGME_VERSION} already installed"
+    elif [ -n "$LIBGME_VERSION" ] && [ -n "$LIBGME_SHA256" ] && _ensure_pin_build_deps \
+        && _have_cc && build_libgme_from_source; then
+      info "libgme: /usr/local/lib/libgme.so.${LIBGME_VERSION}"
+    else
+      warn "libgme ${LIBGME_VERSION:-?} not built (failed, or no compiler / pin) — using the distribution's libgme (re-run install.sh to retry)"
+      case "$PKG" in
+        apt)    run_pkg apt-get install -y --no-install-recommends libgme0 || true ;;
+        dnf)    run_pkg dnf install -y game-music-emu || true ;;
+        pacman) run_pkg pacman -S --noconfirm --needed libgme || true ;;
+        zypper) run_pkg zypper --non-interactive install libgme || true ;;
+      esac
+    fi
   fi
 
-  # uade123 — AHX + Amiga "exotica".  Not in Debian/Ubuntu's archive; a few
-  # distros do package it, so try that first (fast), then fall back to a source
-  # build so bare-metal Linux reaches the same renderer set as the Docker image.
-  if [ "$PKG" != "none" ] && ! command -v uade123 &>/dev/null; then
-    case "$PKG" in
-      dnf)    run_pkg dnf install -y uade || true ;;
-      pacman) run_pkg pacman -S --noconfirm --needed uade || true ;;
-      zypper) run_pkg zypper --non-interactive install uade || true ;;
-    esac
-    command -v uade123 &>/dev/null || build_uade_from_source
+  # uade123 — AHX + Amiga "exotica" (TFMX, Future Composer, David Whittaker,
+  # Rob Hubbard, Hippel, …).  Not in Debian/Ubuntu's archive; the fallback is
+  # the package of a distribution that has one.
+  if [ "$PKG" != "none" ]; then
+    section "uade ${UADE_VERSION:-?} (AHX / Amiga exotica)"
+    # (in /usr/local only a copy in install.sh's lists; an unlisted one is rebuilt over)
+    if { _p="$(command -v uade123 2>/dev/null)"; _uade_pinned "$_p" && _kept "$_p"; } \
+        || { _uade_pinned /usr/local/bin/uade123 && _listed /usr/local/bin/uade123; }; then
+      info "uade ${UADE_VERSION} already installed"
+    elif [ -n "$UADE_VERSION" ] && [ -n "$UADE_SHA256" ] && [ -n "$BENCODETOOLS_REF" ] && [ -n "$LIBZAKALWE_REF" ] \
+        && [ -n "$BENCODETOOLS_COMMIT" ] && [ -n "$LIBZAKALWE_COMMIT" ] \
+        && _ensure_pin_build_deps && _have_cc && build_uade_from_source; then
+      info "uade123: /usr/local/bin/uade123 (uade ${UADE_VERSION})"
+    else
+      warn "uade ${UADE_VERSION:-?} not built (failed, or no compiler / pin) — using the distribution's uade where it has one (re-run install.sh to retry)"
+      if ! command -v uade123 &>/dev/null; then
+        case "$PKG" in
+          dnf)    run_pkg dnf install -y uade || true ;;
+          pacman) run_pkg pacman -S --noconfirm --needed uade || true ;;
+          zypper) run_pkg zypper --non-interactive install uade || true ;;
+        esac
+      fi
+    fi
+    if _uade_pinned /usr/local/bin/uade123; then _path_first uade123; fi
   fi
-
-  # adplay (AdPlug) — AdLib/OPL2 FM: id/Apogee IMF, ROL, CMF, D00, RAD, …
-  # Debian/Ubuntu ship the player in ``adplug-utils``; other distros vary.
-  if [ "$PKG" != "none" ] && ! command -v adplay &>/dev/null; then
-    case "$PKG" in
-      apt)    run_pkg apt-get install -y --no-install-recommends adplug-utils || true ;;
-      dnf)    run_pkg dnf install -y adplay || true ;;
-      pacman) run_pkg pacman -S --noconfirm --needed adplay || true ;;
-      zypper) run_pkg zypper --non-interactive install adplay || true ;;
-    esac
-  fi
+  info "uade123:          $(command -v uade123 || echo 'not found — AHX / Amiga exotica disabled')"
 
   PYTHON="$(command -v python3 || true)"
   [ -z "$PYTHON" ] && die "python3 not found after install.  Aborting."
@@ -656,15 +1315,27 @@ elif [ "$PLATFORM" = "linux" ]; then
   info "openmpt123:       $(command -v openmpt123 || echo 'not found — tracker rendering disabled')"
   info "lha (lhasa):      $(command -v lha        || echo 'not found — the built-in LHA reader is used')"
 
-  # sc68 — native Atari ST .sc68 disks.  Try a distro package first (a few ship
-  # it), then fall back to a source build so .sc68 works on bare-metal Linux the
-  # same as in the Docker image.
-  if [ "$PKG" != "none" ] && ! command -v sc68 &>/dev/null; then
-    case "$PKG" in
-      dnf)    run_pkg dnf install -y sc68 || true ;;
-      zypper) run_pkg zypper --non-interactive install sc68 || true ;;
-    esac
-    command -v sc68 &>/dev/null || build_sc68_from_source
+  # sc68 — native Atari ST .sc68 disks.  Fallback: the package of a
+  # distribution that has one.
+  if [ "$PKG" != "none" ]; then
+    section "sc68 ${SC68_VERSION:-?} (Atari ST .sc68)"
+    # (in /usr/local only a copy in install.sh's lists; an unlisted one is rebuilt over)
+    if { _p="$(command -v sc68 2>/dev/null)"; _sc68_pinned "$_p" && _kept "$_p"; } \
+        || { _sc68_pinned /usr/local/bin/sc68 && _listed /usr/local/bin/sc68; }; then
+      info "sc68 ${SC68_VERSION} already installed"
+    elif [ -n "$SC68_VERSION" ] && [ -n "$SC68_SHA256" ] && _ensure_pin_build_deps && _have_cc \
+        && build_sc68_from_source; then
+      info "sc68: /usr/local/bin/sc68 (${SC68_VERSION})"
+    else
+      warn "sc68 ${SC68_VERSION:-?} not built (failed, or no compiler / pin) — using the distribution's sc68 where it has one (re-run install.sh to retry)"
+      if ! command -v sc68 &>/dev/null; then
+        case "$PKG" in
+          dnf)    run_pkg dnf install -y sc68 || true ;;
+          zypper) run_pkg zypper --non-interactive install sc68 || true ;;
+        esac
+      fi
+    fi
+    if _sc68_pinned /usr/local/bin/sc68; then _path_first sc68; fi
   fi
   info "sc68:             $(command -v sc68       || echo 'not found — .sc68 disabled')"
 fi
@@ -689,7 +1360,11 @@ if [ "$PLATFORM" = "linux" ]; then
   }
   # (our own build — /usr/local/bin — older than the pins is rebuilt: a pin
   # bump reaches an existing install; a distribution sidplayfp ≥ 3.1 stays)
-  if [ -x /usr/local/bin/sidplayfp ] && ! _sid_pinned /usr/local/bin/sidplayfp; then
+  # (an unlisted one there — an older install.sh's — is rebuilt too, which lists it)
+  if [ -e /usr/local/bin/sidplayfp ] && ! _listed /usr/local/bin/sidplayfp; then
+    info "sidplayfp at /usr/local/bin is in no install list — rebuilding it"
+    _SID_REBUILD=1
+  elif [ -x /usr/local/bin/sidplayfp ] && ! _sid_pinned /usr/local/bin/sidplayfp; then
     info "sidplayfp at /usr/local/bin is not the pinned sidplayfp ${SIDCLI_VER} / libsidplayfp ${LIBSID_VER} — rebuilding"
     _SID_REBUILD=1
   fi
@@ -714,11 +1389,13 @@ if [ "$PLATFORM" = "linux" ]; then
         && echo "$3  $SID_TMP/$1.tar.gz" | sha256sum -c - >/dev/null 2>&1 \
         && tar xzf "$SID_TMP/$1.tar.gz" -C "$SID_TMP"
     }
+    # (installed through a staging directory, listed in $SB_LIB_PREFIX/<project>.files)
     _sid_build() {   # <dir> <log> <configure args…>: configure, make, install
       local dir="$1" log="$2"; shift 2
       ( cd "$SID_TMP/$dir" \
           && PKG_CONFIG_PATH="$SID_PC" LDFLAGS="$SID_LDFLAGS" ./configure --prefix="$SID_DEST" --quiet "$@" \
-          && make -j"$SID_JOBS" && $SID_SUDO make install ) >"$SID_TMP/$log" 2>&1
+          && make -j"$SID_JOBS" && make install DESTDIR="$SID_TMP/stage-$dir" \
+          && _install_staged "$SID_TMP/stage-$dir" "${dir%-*}" ) >"$SID_TMP/$log" 2>&1
     }
     info "Building the accurate SID chain (libresidfp → libsidplayfp → sidplayfp, a few minutes)…"
     if _sid_fetch libresidfp "$RESIDFP_VER" "$RESIDFP_SHA" \
@@ -760,7 +1437,7 @@ fi
 # first use.
 section "psgplay (Atari ST SNDH)"
 PSGPLAY_COMMIT="6f1c39ffdacd4e568893c634033a571b2a34a01a"
-if command -v psgplay &>/dev/null \
+if command -v psgplay &>/dev/null && _own "$(command -v psgplay)" \
     && psgplay --version 2>/dev/null | grep -q "${PSGPLAY_COMMIT:0:7}"; then
   info "psgplay already installed: $(command -v psgplay)"
 else
@@ -779,7 +1456,9 @@ else
       && git -C "$PSG_TMP/psgplay" submodule update -q --init --recursive \
       && make -C "$PSG_TMP/psgplay" -j"$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 2)" psgplay >/dev/null 2>&1 \
       && [ -x "$PSG_TMP/psgplay/psgplay" ]; then
-    if [ -w "$PSG_DEST" ]; then
+    if [ "$PLATFORM" = "linux" ] && [ "$PSG_DEST" = /usr/local/bin ]; then
+      _put_bin "$PSG_TMP/psgplay/psgplay" "$PSG_DEST" || true
+    elif [ -w "$PSG_DEST" ]; then
       cp "$PSG_TMP/psgplay/psgplay" "$PSG_DEST/psgplay"
     elif command -v sudo &>/dev/null; then
       sudo cp "$PSG_TMP/psgplay/psgplay" "$PSG_DEST/psgplay"
@@ -811,6 +1490,7 @@ KSS_VERSION="$(sed -n 's/^#define KSSRENDER_VERSION "\([^"]*\)".*/\1/p' \
   "$SCRIPT_DIR/soniqboom/native/kssrender/kssrender.c" | head -1)"
 KSS_BUILT=0
 if [ -n "$LIBKSS_COMMIT" ] && [ -n "$KSS_VERSION" ] && command -v kssrender &>/dev/null \
+    && _own "$(command -v kssrender)" \
     && kssrender --version 2>/dev/null \
        | grep -qF "kssrender $KSS_VERSION (libkss ${LIBKSS_COMMIT:0:12})"; then
   info "kssrender already installed: $(command -v kssrender)"
@@ -831,13 +1511,7 @@ else
       ${MGSDRV_H_SHA256:+"MGSDRV_H_SHA256=$MGSDRV_H_SHA256"} \
       sh "$SCRIPT_DIR/soniqboom/native/kssrender/build.sh" "$KSS_TMP" >"$KSS_TMP.log" 2>&1 \
       && [ -x "$KSS_TMP/kssrender" ]; then
-    # (the old binary is removed, then the new one copied in)
-    if [ -w "$KSS_DEST" ]; then
-      rm -f "$KSS_DEST/kssrender" && cp "$KSS_TMP/kssrender" "$KSS_DEST/kssrender" && KSS_BUILT=1
-    elif command -v sudo &>/dev/null; then
-      sudo rm -f "$KSS_DEST/kssrender" && sudo cp "$KSS_TMP/kssrender" "$KSS_DEST/kssrender" \
-        && KSS_BUILT=1
-    fi
+    _put_bin "$KSS_TMP/kssrender" "$KSS_DEST" && KSS_BUILT=1
   fi
   if [ "$KSS_BUILT" != 1 ] && [ -s "$KSS_TMP.log" ]; then
     tail -n 5 "$KSS_TMP.log" | sed 's/^/    /' >&2
@@ -877,6 +1551,7 @@ DSF_VERSION="$(sed -n 's/^#define DSFRENDER_VERSION "\([^"]*\)".*/\1/p' \
 DSF_BUILT=0
 if [ -n "$HT_COMMIT" ] && [ -n "$PSFLIB_COMMIT" ] && [ -n "$DSF_VERSION" ] \
     && command -v dsfrender &>/dev/null \
+    && _own "$(command -v dsfrender)" \
     && dsfrender --version 2>/dev/null | grep -qF \
        "dsfrender $DSF_VERSION (Highly Theoretical ${HT_COMMIT:0:12}, psflib ${PSFLIB_COMMIT:0:12})"; then
   info "dsfrender already installed: $(command -v dsfrender)"
@@ -895,13 +1570,7 @@ else
   if HT_COMMIT="$HT_COMMIT" PSFLIB_COMMIT="$PSFLIB_COMMIT" \
       sh "$SCRIPT_DIR/soniqboom/native/dsfrender/build.sh" "$DSF_TMP" >"$DSF_TMP.log" 2>&1 \
       && [ -x "$DSF_TMP/dsfrender" ]; then
-    # (the old binary is removed, then the new one copied in)
-    if [ -w "$DSF_DEST" ]; then
-      rm -f "$DSF_DEST/dsfrender" && cp "$DSF_TMP/dsfrender" "$DSF_DEST/dsfrender" && DSF_BUILT=1
-    elif command -v sudo &>/dev/null; then
-      sudo rm -f "$DSF_DEST/dsfrender" && sudo cp "$DSF_TMP/dsfrender" "$DSF_DEST/dsfrender" \
-        && DSF_BUILT=1
-    fi
+    _put_bin "$DSF_TMP/dsfrender" "$DSF_DEST" && DSF_BUILT=1
   fi
   if [ "$DSF_BUILT" != 1 ] && [ -s "$DSF_TMP.log" ]; then
     tail -n 5 "$DSF_TMP.log" | sed 's/^/    /' >&2
@@ -934,6 +1603,7 @@ MILKY_VERSION="$(sed -n 's/^#define MILKYRENDER_VERSION "\([^"]*\)".*/\1/p' \
   "$SCRIPT_DIR/soniqboom/native/milkyrender/milkyrender.cpp" | head -1)"
 MILKY_BUILT=0
 if [ -n "$MILKYTRACKER_COMMIT" ] && [ -n "$MILKY_VERSION" ] && command -v milkyrender &>/dev/null \
+    && _own "$(command -v milkyrender)" \
     && milkyrender --version 2>/dev/null \
        | grep -qF "milkyrender $MILKY_VERSION (MilkyPlay ${MILKYTRACKER_COMMIT:0:12})"; then
   info "milkyrender already installed: $(command -v milkyrender)"
@@ -951,13 +1621,7 @@ else
   MILKY_TMP="$(mktemp -d)"
   if MILKYTRACKER_COMMIT="$MILKYTRACKER_COMMIT" sh "$SCRIPT_DIR/soniqboom/native/milkyrender/build.sh" "$MILKY_TMP" >"$MILKY_TMP.log" 2>&1 \
       && [ -x "$MILKY_TMP/milkyrender" ]; then
-    # (the old binary is removed, then the new one copied in)
-    if [ -w "$MILKY_DEST" ]; then
-      rm -f "$MILKY_DEST/milkyrender" && cp "$MILKY_TMP/milkyrender" "$MILKY_DEST/milkyrender" && MILKY_BUILT=1
-    elif command -v sudo &>/dev/null; then
-      sudo rm -f "$MILKY_DEST/milkyrender" && sudo cp "$MILKY_TMP/milkyrender" "$MILKY_DEST/milkyrender" \
-        && MILKY_BUILT=1
-    fi
+    _put_bin "$MILKY_TMP/milkyrender" "$MILKY_DEST" && MILKY_BUILT=1
   fi
   if [ "$MILKY_BUILT" != 1 ] && [ -s "$MILKY_TMP.log" ]; then
     tail -n 5 "$MILKY_TMP.log" | sed 's/^/    /' >&2
@@ -991,6 +1655,7 @@ ML_VERSION="$(sed -n 's/^#define MLRENDER_VERSION "\([^"]*\)".*/\1/p' \
   "$SCRIPT_DIR/soniqboom/native/mlrender/mlrender.cpp" | head -1)"
 ML_BUILT=0
 if [ -n "$DEVILBOX_COMMIT" ] && [ -n "$ML_VERSION" ] && command -v mlrender &>/dev/null \
+    && _own "$(command -v mlrender)" \
     && mlrender --version 2>/dev/null \
        | grep -qF "mlrender $ML_VERSION (musicline_playback ${DEVILBOX_COMMIT:0:12})"; then
   info "mlrender already installed: $(command -v mlrender)"
@@ -1008,13 +1673,7 @@ else
   ML_TMP="$(mktemp -d)"
   if DEVILBOX_COMMIT="$DEVILBOX_COMMIT" sh "$SCRIPT_DIR/soniqboom/native/mlrender/build.sh" "$ML_TMP" >"$ML_TMP.log" 2>&1 \
       && [ -x "$ML_TMP/mlrender" ]; then
-    # (the old binary is removed, then the new one copied in)
-    if [ -w "$ML_DEST" ]; then
-      rm -f "$ML_DEST/mlrender" && cp "$ML_TMP/mlrender" "$ML_DEST/mlrender" && ML_BUILT=1
-    elif command -v sudo &>/dev/null; then
-      sudo rm -f "$ML_DEST/mlrender" && sudo cp "$ML_TMP/mlrender" "$ML_DEST/mlrender" \
-        && ML_BUILT=1
-    fi
+    _put_bin "$ML_TMP/mlrender" "$ML_DEST" && ML_BUILT=1
   fi
   if [ "$ML_BUILT" != 1 ] && [ -s "$ML_TMP.log" ]; then
     tail -n 5 "$ML_TMP.log" | sed 's/^/    /' >&2
@@ -1048,6 +1707,7 @@ MDX_VERSION="$(sed -n 's/^#define MDXRENDER_VERSION "\([^"]*\)".*/\1/p' \
   "$SCRIPT_DIR/soniqboom/native/mdxrender/mdxrender.cpp" | head -1)"
 MDX_BUILT=0
 if [ -n "$PORTABLE_MDX_COMMIT" ] && [ -n "$MDX_VERSION" ] && command -v mdxrender &>/dev/null \
+    && _own "$(command -v mdxrender)" \
     && mdxrender --version 2>/dev/null \
        | grep -qF "mdxrender $MDX_VERSION (portable_mdx ${PORTABLE_MDX_COMMIT:0:12})"; then
   info "mdxrender already installed: $(command -v mdxrender)"
@@ -1065,13 +1725,7 @@ else
   MDX_TMP="$(mktemp -d)"
   if PORTABLE_MDX_COMMIT="$PORTABLE_MDX_COMMIT" sh "$SCRIPT_DIR/soniqboom/native/mdxrender/build.sh" "$MDX_TMP" >"$MDX_TMP.log" 2>&1 \
       && [ -x "$MDX_TMP/mdxrender" ]; then
-    # (the old binary is removed, then the new one copied in)
-    if [ -w "$MDX_DEST" ]; then
-      rm -f "$MDX_DEST/mdxrender" && cp "$MDX_TMP/mdxrender" "$MDX_DEST/mdxrender" && MDX_BUILT=1
-    elif command -v sudo &>/dev/null; then
-      sudo rm -f "$MDX_DEST/mdxrender" && sudo cp "$MDX_TMP/mdxrender" "$MDX_DEST/mdxrender" \
-        && MDX_BUILT=1
-    fi
+    _put_bin "$MDX_TMP/mdxrender" "$MDX_DEST" && MDX_BUILT=1
   fi
   if [ "$MDX_BUILT" != 1 ] && [ -s "$MDX_TMP.log" ]; then
     tail -n 5 "$MDX_TMP.log" | sed 's/^/    /' >&2
@@ -1097,7 +1751,6 @@ fi
 # headers on Linux) and Furnace's headless player (CMake, ~1 minute).  One
 # whose --version doesn't state the pinned version is rebuilt; gt2reloc
 # states none — an installed one is kept (--clean, then re-run, rebuilds it).
-_dockerfile_arg() { sed -n "s/^ARG $1=//p" "$SCRIPT_DIR/Dockerfile" 2>/dev/null | head -1; }
 
 # _install_native WHAT BINARY STAMP BUILD_SH [VAR=VALUE …] — build BINARY with
 # BUILD_SH (the VARs in its environment) and copy it into the bin dir, unless
@@ -1106,7 +1759,7 @@ _dockerfile_arg() { sed -n "s/^ARG $1=//p" "$SCRIPT_DIR/Dockerfile" 2>/dev/null 
 _install_native() {
   local what="$1" bin="$2" stamp="$3" build="$4" dest tmp home built=0
   shift 4
-  if command -v "$bin" &>/dev/null; then
+  if command -v "$bin" &>/dev/null && _own "$(command -v "$bin")"; then
     home="$(mktemp -d)"
     if [ -z "$stamp" ] || env -u XDG_CONFIG_HOME HOME="$home" CFFIXED_USER_HOME="$home" \
         "$bin" --version 2>/dev/null \
@@ -1124,12 +1777,7 @@ _install_native() {
   fi
   tmp="$(mktemp -d)"
   if env "$@" sh "$build" "$tmp" >"$tmp.log" 2>&1 && [ -x "$tmp/$bin" ]; then
-    # (the old binary is removed, then the new one copied in)
-    if [ -w "$dest" ]; then
-      rm -f "$dest/$bin" && cp "$tmp/$bin" "$dest/$bin" && built=1
-    elif command -v sudo &>/dev/null; then
-      sudo rm -f "$dest/$bin" && sudo cp "$tmp/$bin" "$dest/$bin" && built=1
-    fi
+    _put_bin "$tmp/$bin" "$dest" && built=1
   fi
   if [ "$built" != 1 ] && [ -s "$tmp.log" ]; then
     tail -n 5 "$tmp.log" | sed 's/^/    /' >&2
@@ -1212,18 +1860,27 @@ _install_native "SoundMon 1.0 modules" soundmonrender "soundmonrender ${SOUNDMON
 # oplvoices — the per-channel meters and the voice mixer (mute / solo, scopes)
 # of AdLib / OPL tunes: AdPlug's player through its Nuked OPL3 core
 # (soniqboom/native/oplvoices), compiled here against libadplug (Homebrew
-# adplug; Debian / Ubuntu libadplug-dev).  Without it AdLib tunes still play.
-if [ "$PLATFORM" != "macos" ] && command -v apt-get &>/dev/null \
-    && ! pkg-config --exists adplug 2>/dev/null \
-    && { [ "$(id -u)" = "0" ] || command -v sudo &>/dev/null; }; then
-  run_pkg apt-get install -y --no-install-recommends libadplug-dev libbinio-dev || true
+# adplug; on Linux the AdPlug built above, else Debian / Ubuntu
+# libadplug-dev).  Without it AdLib tunes still play.
+OPLVOICES_ENV=()
+if [ "$PLATFORM" != "macos" ]; then
+  # (the AdPlug built above first; its library path recorded in oplvoices)
+  export PKG_CONFIG_PATH="$SB_LIB_PREFIX/adplug/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
+  if command -v apt-get &>/dev/null && ! pkg-config --exists adplug 2>/dev/null \
+      && { [ "$(id -u)" = "0" ] || command -v sudo &>/dev/null; }; then
+    run_pkg apt-get install -y --no-install-recommends libadplug-dev libbinio-dev || true
+  fi
+  if [ "$(pkg-config --variable=libdir adplug 2>/dev/null)" = "$SB_LIB_PREFIX/adplug/lib" ]; then
+    OPLVOICES_ENV=("ADPLUG_CFLAGS=$(pkg-config --cflags adplug)"
+                   "ADPLUG_LIBS=$(pkg-config --libs adplug) -Wl,-rpath,$SB_LIB_PREFIX/adplug/lib")
+  fi
 fi
 OPLVOICES_STAMP="$(sed -n 's/^#define OPLVOICES_VERSION "\([^"]*\)".*/\1/p' \
   "$SCRIPT_DIR/soniqboom/native/oplvoices/oplvoices.cpp" | head -1)"
 # (the stamp names the AdPlug it was built against: a new AdPlug rebuilds it)
 _install_native "AdLib / OPL per-channel meters" oplvoices \
   "oplvoices ${OPLVOICES_STAMP:-1.0} ($(pkg-config --modversion adplug 2>/dev/null))" \
-  "$SCRIPT_DIR/soniqboom/native/oplvoices/build.sh"
+  "$SCRIPT_DIR/soniqboom/native/oplvoices/build.sh" "${OPLVOICES_ENV[@]+"${OPLVOICES_ENV[@]}"}"
 
 # sidmix — a C64 SID tune's Mute / Solo mix from where the tune plays, at once
 # (soniqboom/native/sidmix): its own static copy of libresidfp + libsidplayfp at
@@ -1293,7 +1950,7 @@ case "$(uname -m)" in
   *)             ZXARCH="" ;;
 esac
 ZXTUNE_LINUX_URL="https://storage.zxtune.ru/builds/public/r5112/linux/${ZXARCH}/zxtune_r5112_linux_${ZXARCH}.tar.gz"
-if command -v zxtune123 &>/dev/null && zxtune123 --version &>/dev/null; then
+if command -v zxtune123 &>/dev/null && _own "$(command -v zxtune123)" && zxtune123 --version &>/dev/null; then
   info "zxtune123 already installed: $(command -v zxtune123)"
 elif [ "$SLIM" = "1" ]; then
   info "--slim: skipping zxtune123 — the PSF family (PSF, PSF2, USF, GSF, 2SF, NCSF, SSF; Dreamcast DSF plays through dsfrender), S98 and V2M files, the ZX Spectrum tracker modules, MED 2-4 modules and VGM files using chips other than the Sega PSG / YM2612 won't play.  Re-run without --slim to add them."
@@ -1303,8 +1960,7 @@ elif [ "$PLATFORM" = "linux" ] && [ -n "$ZXARCH" ]; then
       && tar xzf "$ZX_TMP/zx.tar.gz" -C "$ZX_TMP" \
       && ZXBIN="$(find "$ZX_TMP" -name zxtune123 -type f | head -1)" \
       && [ -n "$ZXBIN" ]; then
-    if [ -w /usr/local/bin ]; then cp "$ZXBIN" /usr/local/bin/zxtune123
-    elif command -v sudo &>/dev/null; then sudo cp "$ZXBIN" /usr/local/bin/zxtune123; fi
+    _put_bin "$ZXBIN" /usr/local/bin || true
   fi
   rm -rf "$ZX_TMP"
   info "zxtune123: $(command -v zxtune123 || echo 'not installed — PSF/USF/GSF/… disabled')"
@@ -1467,7 +2123,7 @@ _tool_version() {
 section "Versions"
 _ver_line() { printf '  %-18s %s\n' "$1" "$2"; }
 _ver_line "python" "$("$VENV/bin/python" --version 2>&1)"
-for _bin in ffmpeg sidplayfp fluidsynth openmpt123 uade123 adplay lha sc68 psgplay \
+for _bin in ffmpeg sidplayfp fluidsynth openmpt123 uade123 adplay lha metaflac sc68 psgplay \
     kssrender dsfrender milkyrender mlrender mdxrender gt2reloc sunvoxrender \
     furnace-headless xmprender sawteethrender soundmonrender midirender zxtune123; do
   if ! command -v "$_bin" &>/dev/null; then
@@ -1478,7 +2134,8 @@ for _bin in ffmpeg sidplayfp fluidsynth openmpt123 uade123 adplay lha sc68 psgpl
     _ver_line "$_bin" "$(_tool_version "$_bin")  $(command -v "$_bin")"
   fi
 done
-_GME_VER="$(pkg-config --modversion libgme 2>/dev/null \
+_GME_VER="$(PKG_CONFIG_PATH="/usr/local/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}" \
+  pkg-config --modversion libgme 2>/dev/null \
   || { command -v brew &>/dev/null && brew list --versions game-music-emu 2>/dev/null | awk '{print $2}'; } \
   || dpkg-query -W -f '${Version}' libgme0 2>/dev/null)" || true
 _ver_line "game-music-emu" "${_GME_VER:-not found}"

@@ -302,7 +302,7 @@ async def test_switch_off_and_on_brings_ids_and_user_data_back(env):
     await _enable(env)
     store = env["store"]
     tiny = _tid("Protracker/Test Artist/tiny song.mod")
-    store.set_rating(tiny, 5)
+    store.set_rating(tiny, 5, uid="")
     store.record_play(tiny, uid="")
     pl = store.create_playlist("pl-cat", "cat", [tiny])
     from soniqboom.core.subsonic_state import get_state
@@ -317,7 +317,7 @@ async def test_switch_off_and_on_brings_ids_and_user_data_back(env):
     on = await _enable(env)
     assert on["state"] == "ready"
     assert set(store.get_track_ids_for_scan_root(mc.root_hash())) == before
-    assert store.get_rating(tiny) == 5
+    assert store.get_rating(tiny, uid="") == 5
     assert store.get_play_stats(tiny, uid="").get("count", 0) >= 1
     assert tiny in st.starred("u1", "song")
     assert tiny in [e if isinstance(e, str) else e.get("id")
@@ -1415,7 +1415,7 @@ async def test_a_refresh_applies_the_changelogs_and_keeps_user_data_of_moved_tun
     new_rel = "Protracker/Test Artist/other song (fixed).mod"
     moved_old = "Protracker/- unknown/nameless.mod"
     moved_new = "Protracker/Someone Known/nameless.mod"
-    store.set_rating(_tid(old_rel), 4)
+    store.set_rating(_tid(old_rel), 4, uid="")
     store.record_play(_tid(old_rel), uid="")
     store.record_play(_tid(old_rel), uid="")
     store.push_history({"track_id": _tid(old_rel), "title": "x", "artist": "", "ts": 5}, uid="")
@@ -1462,7 +1462,7 @@ async def test_a_refresh_applies_the_changelogs_and_keeps_user_data_of_moved_tun
     assert store.get_track(_tid("HVSC/MUSICIANS/H/Hubbard_Rob/Commando.sid")) is None
     assert store.get_track(_tid("Protracker/Test Artist/tiny song.mod"))["file_size"] == len(bigger)
     # the user data followed the renamed / moved tunes
-    assert store.get_rating(_tid(new_rel)) == 4 and not store.get_rating(_tid(old_rel))
+    assert store.get_rating(_tid(new_rel), uid="") == 4 and not store.get_rating(_tid(old_rel), uid="")
     assert store.get_play_stats(_tid(new_rel), uid="")["count"] == 2
     assert not (store.get_play_stats(_tid(old_rel), uid="") or {}).get("count")
     assert any(h["track_id"] == _tid(new_rel) for h in store.get_history(10, uid=""))
@@ -1476,7 +1476,7 @@ async def test_a_refresh_applies_the_changelogs_and_keeps_user_data_of_moved_tun
     res2 = await mc.refresh()
     assert res2.get("error") is None and fulls == []
     assert _lu("delta", 0)(mc.status()["last_update"])
-    assert int(mc.index_info()["rows"]) == rows and store.get_rating(_tid(new_rel)) == 4
+    assert int(mc.index_info()["rows"]) == rows and store.get_rating(_tid(new_rel), uid="") == 4
     # The newest changelog grows during the day (the copy in the root): read
     # again, only what is new changes; the lines read before are no-ops.
     later = _mod_bytes(b"later")
@@ -1589,7 +1589,7 @@ async def test_a_move_the_library_missed_is_redone_by_the_next_refresh(env, monk
     store = env["store"]
     old = "Protracker/- unknown/nameless.mod"
     new = "Protracker/Someone Known/nameless.mod"
-    store.set_rating(_tid(old), 5)
+    store.set_rating(_tid(old), 5, uid="")
     _move_served(env, old, new)
     _changelog(env, _dt.date.today(), f"  moved: {old}\n     to: Protracker/Someone Known\n",
                root=True)
@@ -1602,7 +1602,7 @@ async def test_a_move_the_library_missed_is_redone_by_the_next_refresh(env, monk
     assert "interrupted" in (res.get("error") or "")
     assert mc.entry(new) is not None and mc.entry(old) is None           # the index moved on…
     assert mc._pending_moves(mc.index_info()) == {old: new}              # …and remembers
-    assert store.get_rating(_tid(old)) == 5
+    assert store.get_rating(_tid(old), uid="") == 5
     assert mc._next_due() == pytest.approx(mc._status["last_attempt"] + 3600, abs=2)
     res = await mc.refresh()                     # (still failing: tried first, blocks the rest)
     assert "interrupted" in (res.get("error") or "")
@@ -1620,7 +1620,7 @@ async def test_a_move_the_library_missed_is_redone_by_the_next_refresh(env, monk
     monkeypatch.setattr(mc, "_move_tracks", real)
     res = await mc.refresh()                                             # nothing new to read
     assert res.get("error") is None and fulls == []
-    assert store.get_rating(_tid(newer)) == 5 and store.get_track(_tid(newer)) is not None
+    assert store.get_rating(_tid(newer), uid="") == 5 and store.get_track(_tid(newer)) is not None
     assert store.get_track(_tid(old)) is None and store.get_track(_tid(new)) is None
     assert mc._pending_moves(mc.index_info()) == {}
 
@@ -1643,9 +1643,9 @@ async def test_switching_on_again_catches_up_from_the_changelogs(env, monkeypatc
     store = env["store"]
     old = "Protracker/- unknown/nameless.mod"
     new = "Protracker/Someone Known/nameless.mod"
-    store.set_rating(_tid(old), 3)
+    store.set_rating(_tid(old), 3, uid="")
     await mc.disable()
-    assert store.get_track(_tid(old)) is None and store.get_rating(_tid(old)) == 3
+    assert store.get_track(_tid(old)) is None and store.get_rating(_tid(old), uid="") == 3
     fulls = _delta_ftp(env, monkeypatch)
     mc._set_info(mc.db_path(), {"built_at": time.time() - 2 * DAY})       # daily: stale
     mc._bump_db_gen()
@@ -1664,7 +1664,7 @@ async def test_switching_on_again_catches_up_from_the_changelogs(env, monkeypatc
     assert fulls == []
     assert _lu("delta", 1, len(data))(mc.status()["last_update"])
     assert store.get_track(_tid("Protracker/Test Artist/while off.mod")) is not None
-    assert store.get_track(_tid(new)) is not None and store.get_rating(_tid(new)) == 3
+    assert store.get_track(_tid(new)) is not None and store.get_rating(_tid(new), uid="") == 3
     # A fresh kept index is used as it is: no changelog read, no download.
     await mc.disable()
     reads = len(_retrs(env))
@@ -1718,9 +1718,9 @@ async def test_rename_chains_and_swaps_keep_every_file_and_its_data(env, monkeyp
     a = "Protracker/Test Artist/other song.mod"
     b = "Protracker/Test Artist/tiny song.mod"
     b2 = "Protracker/Test Artist/tiny song_z.mod"
-    store.set_rating(_tid(a), 5)
+    store.set_rating(_tid(a), 5, uid="")
     store.record_play(_tid(a), uid="")
-    store.set_rating(_tid(b), 2)
+    store.set_rating(_tid(b), 2, uid="")
     rows = int(mc.index_info()["rows"])
     size_a, size_b = mc.entry(a)[0], mc.entry(b)[0]
     if order == "chain":                      # b → b2, then a → b's old name
@@ -1745,7 +1745,7 @@ async def test_rename_chains_and_swaps_keep_every_file_and_its_data(env, monkeyp
     for rel, (size, rating) in want.items():
         assert mc.entry(rel)[0] == size, rel
         assert store.get_track(_tid(rel)) is not None, rel
-        assert store.get_rating(_tid(rel)) == rating, rel
+        assert store.get_rating(_tid(rel), uid="") == rating, rel
     tune_a_now = next(r for r, (_s, rt) in want.items() if rt == 5)
     assert store.get_play_stats(_tid(tune_a_now), uid="")["count"] == 1
 
@@ -1822,7 +1822,7 @@ async def test_a_full_index_keeps_the_user_data_of_moved_tunes(env, monkeypatch,
     await mc.refresh()                                   # the banner's baseline
     store = env["store"]
     old, new = "Protracker/- unknown/nameless.mod", "Protracker/Someone Known/nameless.mod"
-    store.set_rating(_tid(old), 4)
+    store.set_rating(_tid(old), 4, uid="")
     store.create_playlist("pl", "Mine", track_ids=[_tid(old)])
     _move_served(env, old, new)
     served = dict(SERVED)
@@ -1841,7 +1841,7 @@ async def test_a_full_index_keeps_the_user_data_of_moved_tunes(env, monkeypatch,
     assert res.get("error") is None, res
     assert len(fulls) == 1, trigger
     assert store.get_track(_tid(new)) is not None and store.get_track(_tid(old)) is None
-    assert store.get_rating(_tid(new)) == 4, trigger
+    assert store.get_rating(_tid(new), uid="") == 4, trigger
     assert store.get_playlist("pl")["track_ids"] == [_tid(new)]
     assert mc.status()["last_update"]["reason"]
 
@@ -1864,7 +1864,7 @@ async def test_a_scope_change_follows_pending_moves_first(env, monkeypatch):
     _strict()
     store = env["store"]
     old, new = "Protracker/- unknown/nameless.mod", "Protracker/Someone Known/nameless.mod"
-    store.set_rating(_tid(old), 3)
+    store.set_rating(_tid(old), 3, uid="")
     _move_served(env, old, new)
     _changelog(env, _dt.date.today(), f"  moved: {old}\n     to: Protracker/Someone Known\n",
                root=True)
@@ -1877,7 +1877,7 @@ async def test_a_scope_change_follows_pending_moves_first(env, monkeypatch):
     assert mc._pending_moves(mc.index_info()) == {old: new}
     monkeypatch.setattr(mc, "_move_tracks", real)
     await mc.set_scope(mc.SCOPE_ALL)
-    assert store.get_rating(_tid(new)) == 3 and store.get_track(_tid(new)) is not None
+    assert store.get_rating(_tid(new), uid="") == 3 and store.get_track(_tid(new)) is not None
     assert mc._pending_moves(mc.index_info()) == {}
 
 
@@ -2055,7 +2055,7 @@ async def test_a_full_index_follows_only_the_moves_it_confirms(env, monkeypatch)
     _strict()
     store = env["store"]
     old, new = "Protracker/- unknown/nameless.mod", "Protracker/Someone Known/nameless.mod"
-    store.set_rating(_tid(old), 4)
+    store.set_rating(_tid(old), 4, uid="")
     _changelog(env, _dt.date.today(), f"  moved: {old}\n     to: Protracker/Someone Known\n",
                root=True)
 
@@ -2064,7 +2064,7 @@ async def test_a_full_index_follows_only_the_moves_it_confirms(env, monkeypatch)
     monkeypatch.setattr(mc, "_apply_changelogs", _no_changelogs)    # (nor roll the index forward)
     res = await mc.refresh()                                   # (the zip still has the old path)
     assert res.get("error") is None and len(fulls) == 1, res
-    assert store.get_track(_tid(old)) is not None and store.get_rating(_tid(old)) == 4
+    assert store.get_track(_tid(old)) is not None and store.get_rating(_tid(old), uid="") == 4
 
 
 @pytest.mark.asyncio
@@ -2077,19 +2077,19 @@ async def test_a_full_index_older_than_the_changes_is_brought_forward_at_once(en
     _strict()
     store = env["store"]
     old, new = "Protracker/- unknown/nameless.mod", "Protracker/Someone Known/nameless.mod"
-    store.set_rating(_tid(old), 4)
+    store.set_rating(_tid(old), 4, uid="")
     _move_served(env, old, new)
     _changelog(env, _dt.date.today(), f"  moved: {old}\n     to: Protracker/Someone Known\n",
                root=True)
     assert (await mc.refresh()).get("error") is None and fulls == []
-    assert store.get_rating(_tid(new)) == 4
+    assert store.get_rating(_tid(new), uid="") == 4
     mc._set_info(mc.db_path(), {"full_at": time.time() - 31 * DAY})   # → the monthly check
     mc._bump_db_gen()
     res = await mc.refresh()                                   # downloads the (older) fixture zip
     assert res.get("error") is None and len(fulls) == 1, res
     assert mc.entry(new) is not None and mc.entry(old) is None
     assert store.get_track(_tid(new)) is not None and store.get_track(_tid(old)) is None
-    assert store.get_rating(_tid(new)) == 4
+    assert store.get_rating(_tid(new), uid="") == 4
     assert mc.status()["last_update"]["kind"] == "full"
 
 
@@ -2144,7 +2144,7 @@ async def test_a_subsonic_step_that_fails_keeps_the_moves_pending(env, monkeypat
     _strict()
     old, new = "Protracker/- unknown/nameless.mod", "Protracker/Someone Known/nameless.mod"
     await st.star("u1", "song", [_tid(old)])
-    env["store"].set_rating(_tid(old), 5)
+    env["store"].set_rating(_tid(old), 5, uid="")
     _move_served(env, old, new)
     _changelog(env, _dt.date.today(), f"  moved: {old}\n     to: Protracker/Someone Known\n",
                root=True)
@@ -2158,7 +2158,7 @@ async def test_a_subsonic_step_that_fails_keeps_the_moves_pending(env, monkeypat
     monkeypatch.setattr(subsonic_state.SubsonicState, "remap_track_ids", real)
     assert (await mc.refresh()).get("error") is None
     assert _tid(new) in st.starred("u1", "song")
-    assert env["store"].get_rating(_tid(new)) == 5               # (redone: nothing lost)
+    assert env["store"].get_rating(_tid(new), uid="") == 5               # (redone: nothing lost)
 
 
 @pytest.mark.asyncio

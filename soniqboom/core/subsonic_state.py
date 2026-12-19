@@ -7,8 +7,9 @@ queue and bookmarks.
 The Subsonic protocol keeps a little state per *user* that SoniqBoom's own
 library model has no home for: which songs / albums / artists a user starred
 (``star`` / ``unstar`` / ``getStarred2``), the ratings they gave albums and
-artists (``setRating`` on an album / artist id — song ratings stay the
-library-wide track ratings the web UI edits), and the play queue a client
+artists (``setRating`` on an album / artist id — song ratings are the
+user's own track ratings in the library store, the ones the web UI edits),
+and the play queue a client
 parks on the server so another device can resume it (``savePlayQueue`` /
 ``getPlayQueue``).  All small, so they live in ONE JSON document under the
 app data dir (``<data_dir>/subsonic_state.json``)::

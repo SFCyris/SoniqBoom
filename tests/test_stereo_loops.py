@@ -427,7 +427,7 @@ def test_a_looping_vgm_plays_the_loop_count_set(monkeypatch):
     monkeypatch.setattr(settings, "chip_loops", 3)
     monkeypatch.setattr(settings, "chip_fade", 2)
     assert gme_render.render_plan(data, 0, 180) == (16.0, 14.0)   # 2 + 3×4, + 2 s
-    assert cc._cache_key("v", "gme", 0, variant="e1") == "v__sub0__r3__ve1__l3__f2"
+    assert cc._cache_key("v", "gme", 0, variant="e1") == "v__sub0__r4__ve1__l3__f2"
     total, fade_at = gme_render.render_plan(data, 0, 180)
     w = _wav(gme_render.render_wav(data, 0, total, fade_at_s=fade_at, fade_len_s=total - fade_at))
     assert abs(w["secs"] - 16.0) < 0.2
@@ -449,7 +449,7 @@ def test_the_nsfe_fade_chunk_is_the_tunes_fade():
     assert gme_render.tune_fades(with_fade, 1) == [3.0]
     # the playlist chunk maps libgme's tune order onto the time / fade arrays
     assert gme_render.nsfe_fades(_nsfe(nsf, fades=[1000, 2000, -1], plst=[2, 0])) == [-1.0, 1.0]
-    assert stream._gme_variant(".nsfe") == "e1" and stream._gme_variant(".vgz") == "e1"
+    assert stream._gme_variant(".nsfe") == "e1" and stream._gme_variant(".vgz") == "e2"
     assert stream._gme_variant(".spc") is None
     assert stream._gme_renderer_name(".vgm") == "gme"
 

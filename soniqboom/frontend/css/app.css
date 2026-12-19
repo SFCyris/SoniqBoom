@@ -46,6 +46,17 @@
        to the cool blue so the two don't collide visually. */
   --state-focus:   #6bc8f0;
   --state-current: var(--accent);
+  /* Modern's meter (js/vu/pulse.js reads these from its host): the signal
+     cool blue, the top fifth amber → orange, a silent voice a dot in the rail
+     colour.  Light values below. */
+  --vu-body: var(--viz-req);
+  --vu-warm: var(--viz-evt);
+  --vu-hot:  var(--accent);
+  --vu-rail: rgba(255,255,255,0.16);
+  --vu-label: var(--text2);
+  --vu-well: rgba(255,255,255,0.035);
+  --vu-well-hover: rgba(255,255,255,0.07);
+  --vu-well-border: rgba(255,255,255,0.07);
   --text0: #e8eaed;
   --text1: #a8adb6;
   /* Bumped #9aa1b3 → #b5bccb so the dim label colour reliably clears
@@ -84,6 +95,19 @@
   --text-xl:   1.5rem;    /*  24 px */
   --text-2xl:  2.25rem;   /*  36 px */
 
+  /* Modern's text sizes: 11 · 12 · 13 · 14 · 16 · 20 · 24 px, nothing under
+     11 px.  A shared rule that used to name a size off that scale names it
+     as --fs-<old px> instead; Modern maps it to its step here, Retro hi-fi
+     (below) keeps the old size.  (Icon glyph sizes are left as they were.) */
+  --fs-8: 11px;  --fs-9: 11px;  --fs-9-5: 11px;  --fs-10: 11px;  --fs-10-5: 11px;
+  --fs-11-5: 12px;  --fs-12-5: 13px;  --fs-13-5: 14px;
+  --fs-15: 16px;  --fs-17: 16px;  --fs-18: 20px;  --fs-19: 20px;
+  --fs-21: 20px;  --fs-22: 24px;  --fs-26: 24px;
+  /* (the rem tokens above, used: the root is 14 px, so they came out at 9.6,
+     11.4 and 12.3 px — on the scale in Modern, as they were in Retro) */
+  --text-xs: 11px;  --text-sm: 11px;  --text-base: 12px;
+  --fs-floor: 11px;   /* (an em size's floor: max(var(--fs-floor), 0.85em)) */
+
   /* Spacing scale — replaces 70+ ad-hoc padding combinations.  Use these
      for new components; existing rules deliberately untouched. */
   --space-1: 4px;
@@ -107,7 +131,7 @@
   /* Bumped 13 → 14px so the base body matches the --text-base scale token
      and clears the WCAG AAA 14px small-text floor.  Existing px values
      are kept per-component; new rules should use rem so they scale with
-     this root.  Audit: any 9px/10px declarations should bump to ≥11px. */
+     this root.  Nothing under 11 px in Modern: see --fs-* above. */
   font-size: 14px;
   color: var(--text0);
   -webkit-font-smoothing: antialiased;
@@ -139,6 +163,27 @@
   --glass-border: rgba(0,0,0,0.10);
   --glass-shadow: 0 8px 32px rgba(0,0,0,0.18);
   --panel-bg: rgba(248,249,251,0.97);
+  /* the meter's cool blue and amber need darker steps on white (≥ 3 : 1) */
+  --vu-body: #1583b8;
+  --vu-warm: #b86a08;
+  --vu-hot:  #d4560f;
+  --vu-rail: rgba(0,0,0,0.17);
+  /* its well is an opaque white pane, so the meter reads on any backdrop
+     (the bar itself can turn dark behind a cover: #player-art-bg) */
+  --vu-well: #ffffff;
+  --vu-well-hover: #f1f3f6;
+  --vu-well-border: rgba(0,0,0,0.10);
+}
+
+/* Retro hi-fi keeps the text sizes it always had (the --fs-* tokens: Modern
+   maps them onto its scale, :root above). */
+:root[data-ui-style="retro"] {
+  --fs-8: 8px;  --fs-9: 9px;  --fs-9-5: 9.5px;  --fs-10: 10px;  --fs-10-5: 10.5px;
+  --fs-11-5: 11.5px;  --fs-12-5: 12.5px;  --fs-13-5: 13.5px;
+  --fs-15: 15px;  --fs-17: 17px;  --fs-18: 18px;  --fs-19: 19px;
+  --fs-21: 21px;  --fs-22: 22px;  --fs-26: 26px;
+  --text-xs: 0.6875rem;  --text-sm: 0.8125rem;  --text-base: 0.875rem;
+  --fs-floor: 0px;
 }
 
 /* Honour the user's "reduce motion" preference — turns off the logo
@@ -591,7 +636,7 @@ body::before {
   /* Bumped 8 → 10px (still smaller than min-text 11 floor by design — this
      is a stylized brand-tag, not body copy; use color+weight for hierarchy
      elsewhere). */
-  font-size: 10px;
+  font-size: var(--fs-10);
   font-weight: 400;
   color: var(--accent-dim);
   letter-spacing: 0.3px;
@@ -830,6 +875,21 @@ body::before {
    section's share is already larger this changes nothing. */
 #sidebar #section-folders  { min-height: 66px; display: flex; flex-direction: column; flex: 1; }
 #sidebar #section-smart    { min-height: 40px; overflow-y: auto; flex: 0 1 auto; }
+/* Modern: a section that holds more than shows fades out at that edge (the
+   half row it cuts says "more" — js/sidebar_fade.js sets the marks), not a
+   hard cut.  The sizes above are untouched. */
+:root:not([data-ui-style="retro"]) #sidebar :is(#section-library, #section-smart, #folder-tree-wrap, #sidebar-playlist-list)[data-fade-end] {
+  -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 26px), transparent);
+  mask-image: linear-gradient(to bottom, #000 calc(100% - 26px), transparent);
+}
+:root:not([data-ui-style="retro"]) #sidebar :is(#section-library, #section-smart, #folder-tree-wrap, #sidebar-playlist-list)[data-fade-start] {
+  -webkit-mask-image: linear-gradient(to bottom, transparent, #000 18px);
+  mask-image: linear-gradient(to bottom, transparent, #000 18px);
+}
+:root:not([data-ui-style="retro"]) #sidebar :is(#section-library, #section-smart, #folder-tree-wrap, #sidebar-playlist-list)[data-fade-start][data-fade-end] {
+  -webkit-mask-image: linear-gradient(to bottom, transparent, #000 18px, #000 calc(100% - 26px), transparent);
+  mask-image: linear-gradient(to bottom, transparent, #000 18px, #000 calc(100% - 26px), transparent);
+}
 
 #sidebar h3 {
   font-size: 11px;
@@ -928,7 +988,7 @@ body::before {
   border: 1px solid transparent;
   margin: 1px 6px;
   transition: background 0.1s, color 0.1s;
-  font-size: 12.5px;
+  font-size: var(--fs-12-5);
 }
 #nav-library li:hover { background: rgba(255,255,255,0.06); color: var(--text0); }
 #nav-library li.active {
@@ -1158,7 +1218,7 @@ body::before {
 .sidebar-playlist-item:hover { background: var(--row-hover); color: var(--text0); }
 .sidebar-playlist-item.active { color: var(--accent); background: rgba(240,114,42,0.08); }
 .sidebar-playlist-item .pl-count {
-  font-size: 10px;
+  font-size: var(--fs-10);
   color: var(--text2);
   margin-left: auto;
   flex-shrink: 0;
@@ -1215,7 +1275,7 @@ body::before {
   background: rgba(240,114,42,0.12);
 }
 .scene-tab:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
-.scene-tab-count { font-size: 10px; color: var(--text2); font-variant-numeric: tabular-nums; }
+.scene-tab-count { font-size: var(--fs-10); color: var(--text2); font-variant-numeric: tabular-nums; }
 /* The Genres view's "Show all N genres" key (library.js _paintGenreToggle):
    a quiet key after the count, never shrunk below its text. */
 .group-filter-toggle[hidden] { display: none; }
@@ -1257,7 +1317,7 @@ body::before {
   display: flex;
   flex-direction: column;
   gap: 7px;
-  font-size: 12.5px;
+  font-size: var(--fs-12-5);
   color: var(--text1);
 }
 #scene-panel .scp-top { display: flex; gap: 14px; align-items: flex-start; min-width: 0; }
@@ -1265,7 +1325,7 @@ body::before {
 #scene-panel .scp-photo[hidden] { display: none; }
 #scene-panel .scp-photo img { width: 100%; height: 100%; object-fit: cover; border-radius: 6px; display: block; }
 #scene-panel .scp-id { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
-#scene-panel .scp-name { margin: 0; font-size: 19px; font-weight: 650; color: var(--text0); line-height: 1.2;
+#scene-panel .scp-name { margin: 0; font-size: var(--fs-19); font-weight: 650; color: var(--text0); line-height: 1.2;
                         overflow-wrap: anywhere; }
 #scene-panel .scp-sub { color: var(--text1); }
 #scene-panel .scp-line { overflow-wrap: anywhere; }
@@ -1273,7 +1333,7 @@ body::before {
   display: inline-block;
   min-width: 0;
   margin-right: 8px;
-  font-size: 10.5px;
+  font-size: var(--fs-10-5);
   letter-spacing: 0.04em;
   text-transform: uppercase;
   color: var(--text2);
@@ -1291,7 +1351,7 @@ body::before {
 }
 #scene-panel .scp-link:hover { background: var(--accent); color: #fff; }
 #scene-panel .scp-count { flex: 0 0 auto; text-align: right; color: var(--text1); white-space: nowrap; }
-#scene-panel .scp-count b { display: block; font-size: 22px; color: var(--text0); font-variant-numeric: tabular-nums; }
+#scene-panel .scp-count b { display: block; font-size: var(--fs-22); color: var(--text0); font-variant-numeric: tabular-nums; }
 #scene-panel .scp-count span { display: block; font-size: 11px; color: var(--text2); }
 #scene-panel .scp-notes {
   margin: 0;
@@ -1309,7 +1369,7 @@ body::before {
 #scene-panel .scp-results li a:hover { text-decoration: underline; }
 #scene-panel .scp-place { flex: 0 0 auto; min-width: 3.4em; max-width: 4.6em; color: var(--accent);
                          font-variant-numeric: tabular-nums; }
-#scene-panel .scp-where { color: var(--text2); font-size: 11.5px; overflow: hidden; text-overflow: ellipsis;
+#scene-panel .scp-where { color: var(--text2); font-size: var(--fs-11-5); overflow: hidden; text-overflow: ellipsis;
                          white-space: nowrap; min-width: 0; }
 #scene-panel .scp-keys, #scene-panel .scp-row { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }
 #scene-panel .scp-row .scp-k { min-width: 5.5em; }
@@ -1407,7 +1467,7 @@ button.ti-composer-page { border: 0; font: inherit; font-size: 11px; cursor: poi
   border-radius: 6px;
   color: var(--accent);
   cursor: pointer;
-  font-size: 11.5px;
+  font-size: var(--fs-11-5);
   padding: 4px 11px;
   white-space: nowrap;
   flex-shrink: 0;
@@ -1430,7 +1490,7 @@ button.ti-composer-page { border: 0; font: inherit; font-size: 11px; cursor: poi
   border-radius: 6px;
   color: var(--accent);
   cursor: pointer;
-  font-size: 11.5px;
+  font-size: var(--fs-11-5);
   font-weight: 600;
   padding: 4px 11px;
   white-space: nowrap;
@@ -1690,7 +1750,7 @@ button.ti-composer-page { border: 0; font: inherit; font-size: 11px; cursor: poi
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  font-size: 12.5px;
+  font-size: var(--fs-12-5);
 }
 #track-table td.col-title { color: var(--text0); font-weight: 500; }
 #track-table td.col-dur { text-align: right; color: var(--text2); font-variant-numeric: tabular-nums; }
@@ -1825,7 +1885,7 @@ td.col-compo .cell-link:hover {
 /* ── Sidebar count badges ─────────────────────────────────────────────────── */
 #nav-library .nav-count {
   margin-left: auto;
-  font-size: 10px;
+  font-size: var(--fs-10);
   color: var(--text2);
   font-variant-numeric: tabular-nums;
 }
@@ -1864,7 +1924,7 @@ td.col-compo .cell-link:hover {
   opacity: 0.65;
 }
 .empty-state h4 {
-  font-size: 15px;
+  font-size: var(--fs-15);
   font-weight: 600;
   color: var(--text1);
   margin: 0;
@@ -1918,7 +1978,7 @@ td.col-compo .cell-link:hover {
 #similar-list li:hover { background: rgba(255,255,255,0.05); }
 .sim-title  { font-size: 12px; color: var(--text0); }
 .sim-artist { font-size: 11px; color: var(--text2); }
-.sim-score  { font-size: 10px; color: var(--accent); float: right; }
+.sim-score  { font-size: var(--fs-10); color: var(--accent); float: right; }
 
 /* ── Lyrics panel ─────────────────────────────────────────────────────────── */
 #lyrics-panel {
@@ -2038,6 +2098,20 @@ td.col-compo .cell-link:hover {
   pointer-events: none;
 }
 #player-art-bg.active { opacity: 1; }
+/* Light theme (Modern): the cover as a pale wash over the white glass, not a
+   darkened one — its text is dark there (at brightness(0.25) the title read
+   1.2 : 1).  At 30 % over the glass, the bar's text measured ≥ 4.8 : 1 on
+   colourful covers. */
+:root[data-theme="light"]:not([data-ui-style="retro"]) #player-art-bg { filter: blur(40px) saturate(140%); }
+:root[data-theme="light"]:not([data-ui-style="retro"]) #player-art-bg.active { opacity: 0.3; }
+/* (the header's and the sidebar's glows the same way: darkened, they put the
+   light theme's dark text on a near-black band — 1.1–1.2 : 1 behind a cover) */
+:root[data-theme="light"]:not([data-ui-style="retro"]) :is(#header-glow, #sidebar-glow) { filter: blur(50px) saturate(140%); }
+:root[data-theme="light"]:not([data-ui-style="retro"]) :is(#header-glow, #sidebar-glow).active { opacity: 0.3; }
+/* (and the bar's labels and file name dimmed less: on a light wash their
+   opacity took them under 4.5 : 1) */
+:root[data-theme="light"]:not([data-ui-style="retro"]) #player-bar :is(.meta-tags-label, .crumb-label) { opacity: 1; }
+:root[data-theme="light"]:not([data-ui-style="retro"]) #player-bar .crumb-file { opacity: 1; }
 
 .player-art-info {
   display: flex;
@@ -2073,6 +2147,9 @@ td.col-compo .cell-link:hover {
   color: #9adcf8;
   text-shadow: 0 0 9px rgba(107,200,240,0.9), 0 0 22px rgba(107,200,240,0.5);
 }
+/* Modern light: the dark-theme cyan is ~1.5 : 1 on the light bar — a deep cyan instead. */
+:root[data-theme="light"]:not([data-ui-style="retro"]) .btn-track-info { color: #075272; }
+:root[data-theme="light"]:not([data-ui-style="retro"]) .btn-track-info:hover { color: #053d55; text-shadow: none; }
 
 /* Player bar album art — fills the full player-bar height */
 .art-thumb {
@@ -2129,7 +2206,7 @@ td.col-compo .cell-link:hover {
 /* Album Artist / Artist clickable meta line */
 .meta-tags {
   display: block;
-  font-size: 10px;
+  font-size: var(--fs-10);
   color: var(--text2);
   white-space: nowrap;
   overflow: hidden;
@@ -2160,7 +2237,7 @@ a.meta-link:hover {
 /* Playing Now breadcrumb */
 .meta-path-crumb {
   display: block;
-  font-size: 10px;
+  font-size: var(--fs-10);
   color: var(--text2);
   white-space: nowrap;
   overflow: hidden;
@@ -2182,7 +2259,7 @@ a.crumb-link:hover { color: var(--accent); }
 .crumb-sep {
   margin: 0 3px;
   opacity: 0.35;
-  font-size: 10px;
+  font-size: var(--fs-10);
 }
 .crumb-file {
   color: var(--text1);
@@ -2248,7 +2325,7 @@ a.crumb-link:hover { color: var(--accent); }
   max-width: 500px;
 }
 .np-title {
-  font-size: 18px;
+  font-size: var(--fs-18);
   font-weight: 700;
   color: var(--text0);
   margin-bottom: 4px;
@@ -2597,7 +2674,8 @@ input[type="range"]:hover::-moz-range-thumb {
      px, so a 33 px gap puts their centres 61.5 px apart (transport → waveform),
      and the 16 px bottom margin lifts the centred column by 8 px — the same kind
      of nudge as .player-center's margin-bottom.  (Was gap 12 / no margin: the
-     icon row centred 19 px below the transport.) */
+     icon row centred 19 px below the transport.)  Modern above 900 px: its
+     124 px bar re-spaces both columns ("Modern: the bar's height…" below). */
   gap: 33px;
   margin-bottom: 16px;
   flex-shrink: 0;
@@ -2654,7 +2732,7 @@ input[type="range"]:hover::-moz-range-thumb {
   position: absolute; top: 1px; right: 0;
   min-width: 16px; height: 14px; box-sizing: border-box; padding: 0 3px;
   border-radius: 7px;
-  font: 700 9.5px/14px system-ui, -apple-system, "Segoe UI", sans-serif;
+  font: 700 var(--fs-9-5)/14px system-ui, -apple-system, "Segoe UI", sans-serif;
   letter-spacing: 0; text-align: center; text-shadow: none;
   color: #1a1208; background: var(--accent);
   pointer-events: none;
@@ -2691,6 +2769,229 @@ input[type="range"]:hover::-moz-range-thumb {
 }
 .volume-wrap span { font-size: 13px; color: var(--text2); flex-shrink: 0; }
 #volume-bar { flex: 1; min-width: 0; }
+
+/* ── Modern: one icon style for the keys ──────────────────────────────────
+   Every key of the player bar (transport, ⓘ and the right side) and of the top bar (and the ⋯
+   menus' items for them) carries two legends (index.html): its own glyph in a
+   .key-gl span (an SVG for the keys that drew one) — Retro hi-fi's legend,
+   unchanged — and a .key-ico SVG, the one Modern shows.  (The style switch
+   and the hamburger drew SVGs already: they keep them, with the same stroke.)  The icons share one 24-unit grid drawn at 18 px, a
+   2-unit (1.5 px) stroke with round caps and joins, no fills but the dots
+   (.f); their colour is the key's: --key-ink off, --key-ink-hover on hover,
+   --key-on with a lamp under the icon while the key is on (.on /
+   aria-pressed / casting), a tint while the menu or dialog it says it
+   controls is open (aria-expanded: ⋯, Cast and the top bar's ?, ⋯).  JS that
+   changes a legend writes the .key-gl span (app.js _keyGlyph), so the SVG
+   stays; the fold menu (⋯) copies a key's legends and shows the same one. */
+:root[data-ui-style="retro"] .key-ico { display: none; }
+:root:not([data-ui-style="retro"]) .key-gl { display: none; }
+.key-ico {
+  display: block;
+  flex: none;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.key-ico .f { fill: currentColor; }
+/* (the mute key's glyph keeps its key's colour: Retro hides it with a transparent one) */
+#player-bar .volume-wrap .key-gl { color: inherit; font-size: inherit; }
+:root {
+  --key-ink: var(--text1);
+  --key-ink-hover: var(--text0);
+  --key-on: var(--accent);
+  --key-hover-bg: rgba(255,255,255,0.08);
+  --key-open-bg: rgba(255,255,255,0.13);
+}
+:root[data-theme="light"] {
+  --key-on: #b4490b;                       /* (the accent is under 3 : 1 on white) */
+  --key-hover-bg: rgba(0,0,0,0.06);
+  --key-open-bg: rgba(0,0,0,0.11);
+}
+/* The player bar's keys: one 32 × 36 box each, no glow, no border (EQ was boxed) */
+:root:not([data-ui-style="retro"]) #player-bar .ctrl-toggle {
+  position: relative;
+  width: 32px;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 8px;
+  color: var(--key-ink);
+  background: none;
+  text-shadow: none;
+  box-shadow: none;
+}
+:root:not([data-ui-style="retro"]) #player-bar .ctrl-toggle:hover {
+  color: var(--key-ink-hover);
+  background: var(--key-hover-bg);
+  text-shadow: none;
+}
+:root:not([data-ui-style="retro"]) #player-bar .ctrl-toggle[aria-expanded="true"] {
+  color: var(--key-ink-hover);
+  background: var(--key-open-bg);
+}
+:root:not([data-ui-style="retro"]) #player-bar :is(.ctrl-toggle.on, .ctrl-toggle[aria-pressed="true"], #btn-cast.is-casting) {
+  color: var(--key-on);
+  background: none;
+  border-color: transparent;
+  box-shadow: none;
+  text-shadow: none;
+}
+:root:not([data-ui-style="retro"]) #player-bar :is(.ctrl-toggle.on, .ctrl-toggle[aria-pressed="true"], #btn-cast.is-casting):hover { background: var(--key-hover-bg); }
+:root:not([data-ui-style="retro"]) #player-bar :is(.ctrl-toggle, #btn-cast)[aria-expanded="true"] { background: var(--key-open-bg); }   /* (on and open: both) */
+/* …and its lamp: a short bar under the icon, so "on" isn't told by colour alone */
+:root:not([data-ui-style="retro"]) #player-bar :is(.ctrl-toggle.on, .ctrl-toggle[aria-pressed="true"], #btn-cast.is-casting)::before {
+  content: '';
+  position: absolute;
+  left: 50%;
+  bottom: 2px;
+  width: 12px;
+  height: 2px;
+  margin-left: -6px;
+  border-radius: 1px;
+  background: currentColor;
+  pointer-events: none;
+}
+@media (forced-colors: active) {
+  :root:not([data-ui-style="retro"]) #player-bar :is(.ctrl-toggle.on, .ctrl-toggle[aria-pressed="true"], #btn-cast.is-casting)::before {
+    forced-color-adjust: none;
+    background: CanvasText;
+  }
+}
+:root:not([data-ui-style="retro"]) #player-bar #btn-cast.is-casting .key-ico { stroke-width: 2; }   /* (the lamp + pulse say it) */
+:root:not([data-ui-style="retro"]) #player-bar .ctrl-toggle.disabled { opacity: 0.35; }
+/* The transport (◄◄ ▶/❚❚ ►► ◎) and ⓘ: the same grid and stroke; the media
+   triangles and the pause bars filled (.f), as their glyphs were — app.js
+   _PLAY_KEY_HTML rewrites the Play key's two legends together. */
+:root:not([data-ui-style="retro"]) #player-bar .player-controls .key-ico { width: 18px; height: 18px; }
+:root:not([data-ui-style="retro"]) #player-bar .player-controls .btn-play-pause .key-ico { width: 20px; height: 20px; }
+:root:not([data-ui-style="retro"]) #player-bar .btn-track-info { display: inline-flex; align-items: center; justify-content: center; text-shadow: none; }
+:root:not([data-ui-style="retro"]) #player-bar .btn-track-info .key-ico { width: 18px; height: 18px; }
+:root:not([data-ui-style="retro"]) #player-bar #btn-bar-more { min-width: 0; }   /* (one width for ⋯ and the moon: the icons are) */
+/* (the queue's count clear of its icon's top line) */
+:root:not([data-ui-style="retro"]) #player-bar #btn-queue[data-count]::after { top: -2px; right: -4px; }
+/* Variants: repeat one draws its "1", the sleep timer turns ⋯ into a moon,
+   a muted bar crosses the speaker out */
+#btn-repeat:not([data-mode="one"]) .ki-one,
+#btn-bar-more.on .ki-more,
+#btn-bar-more:not(.on) .ki-moon,
+#player-bar.is-muted .volume-wrap .ki-wave,
+#player-bar:not(.is-muted) .volume-wrap .ki-mute { display: none; }
+/* The mute key: the same icon and colours */
+:root:not([data-ui-style="retro"]) #player-bar .volume-wrap > span {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  color: var(--key-ink);
+}
+:root:not([data-ui-style="retro"]) #player-bar .volume-wrap > span:hover { color: var(--key-ink-hover); background: var(--key-hover-bg); }
+:root:not([data-ui-style="retro"]) #player-bar.is-muted .volume-wrap > span { color: var(--key-on); }
+/* Groups, by space: playback modes (shuffle, repeat, radio) · this track and
+   its sound (download, EQ, more like this, lyrics, now playing) · output
+   (Cast) · lists (playlists, queue, ⋯).  A group's first key shown at that
+   width (app.css folds some into ⋯) gets the gap; the DOM order — and the
+   Tab order — is unchanged. */
+:root:not([data-ui-style="retro"]) #player-bar .player-extra-controls { gap: 2px; }
+:root:not([data-ui-style="retro"]) #player-bar :is(#btn-download, #btn-cast, #btn-playlist) { margin-inline-start: 10px; }
+@media (max-width: 1100px) {
+  :root:not([data-ui-style="retro"]) #player-bar #btn-eq { margin-inline-start: 10px; }
+}
+@media (min-width: 601px) and (max-width: 900px) {
+  :root:not([data-ui-style="retro"]) #player-bar #btn-queue { margin-inline-start: 10px; }
+}
+@media (min-width: 601px) and (max-width: 720px) {
+  :root:not([data-ui-style="retro"]) #player-bar #btn-similar { margin-inline-start: 10px; }
+}
+:root:not([data-ui-style="retro"]) #player-bar .cast-active-pill-icon .key-ico { width: 14px; height: 14px; stroke-width: 2.5; }
+/* The fold menu's copies: 16 px, the same 1.5 px stroke */
+:root:not([data-ui-style="retro"]) .hdr-more-ico .key-ico { width: 16px; height: 16px; stroke-width: 2.25; margin: 0 auto; }
+/* (an item whose key is on: the keys' on colour — the accent is under 3 : 1 on the light menu) */
+:root:not([data-ui-style="retro"]) :is(.hdr-more-item.on, .bar-more-radio[aria-checked="true"]) .hdr-more-ico { color: var(--key-on); }
+/* The top bar: the same icons in its 28 px boxes, one width — Save search too
+   (it was the one text pill; its name stays its tooltip and aria-label) */
+:root:not([data-ui-style="retro"]) #header .header-actions > :is(#search-save-smart, #btn-phone-ui, #btn-welcome, #btn-docs, #btn-links, #btn-more, #btn-ui-style, #btn-admin) {
+  width: 36px;
+  padding: 0 !important;                   /* (Save search's inline padding) */
+  color: var(--key-ink);
+}
+:root:not([data-ui-style="retro"]) #header .header-actions > :is(#search-save-smart, #btn-phone-ui, #btn-welcome, #btn-docs, #btn-links, #btn-more, #btn-ui-style, #btn-admin):hover { color: var(--key-ink-hover); }
+:root:not([data-ui-style="retro"]) #header .header-actions > :is(#btn-welcome, #btn-more)[aria-expanded="true"] { color: var(--key-ink-hover); background: var(--key-open-bg); }
+:root:not([data-ui-style="retro"]) #search-save-smart .hdr-label { display: none; }
+:root:not([data-ui-style="retro"]) #btn-ui-style .ui-style-ico { stroke-width: 1.5; }   /* (its 18-unit grid at 18 px: 1.5 px) */
+:root:not([data-ui-style="retro"]) #sidebar-toggle svg { width: 18px; height: 18px; stroke-linecap: round; }
+/* (the user chip is a name, not a key: its two icons at 16 px, the same stroke) */
+:root:not([data-ui-style="retro"]) #user-chip .key-ico { width: 16px; height: 16px; stroke-width: 2.25; }
+:root:not([data-ui-style="retro"]) #user-chip .user-chip-ico { display: inline-flex; }
+:root:not([data-ui-style="retro"]) #user-chip-logout { display: inline-flex; align-items: center; }
+
+/* ── Modern: the bar's height, and the idle bar ─────────────────────────────
+   One height whether or not anything plays — 124 px, not 152 (a 122 px
+   cover, 104 px at 901–1200 px; the title, artist and file lines and the
+   meter's 52 px well fill it) — so nothing moves when playback starts or ends: not the transport,
+   not the list above.  Above 900 px the centre and right columns are
+   re-spaced to it: the transport pill, then the seek row 26 px lower (the
+   waveform reaches 15.5 px above that row and 15.5 px below it); the icon
+   row centred on the transport, the volume row on the seek row.  (≤900 px
+   the bar is stacked and as tall as its rows — app.js puts that height in
+   --player-h there.)
+   Nothing loaded (.is-idle, app.js): no placeholder cover, no "—", no ⓘ —
+   a slim "Nothing playing" note; the seek row is dimmed.  (A queue cleared
+   after a track can leave that track's meter, waveform and cover glow
+   behind: the idle bar hides them.) */
+@media (min-width: 901px) {
+  :root:not([data-ui-style="retro"]) { --player-h: 124px; }
+  :root:not([data-ui-style="retro"]) #player-bar .player-center { gap: 26px; margin-bottom: 15.5px; }
+  :root:not([data-ui-style="retro"]) #player-bar .player-right { gap: 22px; margin-bottom: 4.5px; }
+}
+@media (min-width: 901px) and (max-width: 1024px) {
+  /* (the 44 px transport keys here: the seek row sits 3.5 px lower) */
+  :root:not([data-ui-style="retro"]) #player-bar .player-right { gap: 25.5px; margin-bottom: 1px; }
+}
+.player-idle-note { display: none; }
+:root:not([data-ui-style="retro"]) #player-bar.is-idle :is(#player-art, #player-title, #btn-track-info, .player-meta > .vu-meters) { display: none; }
+:root:not([data-ui-style="retro"]) #player-bar.is-idle :is(#player-art-bg, #waveform-canvas) { visibility: hidden; }
+:root:not([data-ui-style="retro"]) #player-bar.is-idle .player-idle-note {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  white-space: nowrap;
+}
+.player-idle-head { font-size: 13px; font-weight: 600; color: var(--text1); }
+.player-idle-sub { font-size: 11px; color: var(--text2); }
+:root:not([data-ui-style="retro"]) #player-bar.is-idle .player-progress { opacity: 0.45; }
+/* (keys for the track — download, equalizer, lyrics — look off with none
+   loaded; they still answer a press) */
+:root:not([data-ui-style="retro"]) #player-bar.is-idle :is(#btn-download, #btn-eq, #btn-lyrics) { opacity: 0.35; }
+/* A wait line ("Rendering…" / "Converting…" / "Buffering…": player.js) takes
+   the file line's place — the same 15 px, under the title — so the block keeps
+   its height: the meter's well under it doesn't move and stays inside the bar.
+   (Its × is 16 px tall on the 13 px line: it may stand out over the gaps.) */
+:root:not([data-ui-style="retro"]) #player-bar .player-meta:has(> :is(.converting-badge, .buffering-badge):not([hidden])) > .meta-path-crumb { display: none; }
+/* (both at once — a convert that stalls: one line, "Converting…" wins) */
+:root:not([data-ui-style="retro"]) #player-bar .player-meta > .converting-badge:not([hidden]) ~ .buffering-badge { display: none; }
+/* (the file line itself on the same 13 px, whatever the font's normal line) */
+:root:not([data-ui-style="retro"]) #player-bar .player-meta > .meta-path-crumb { line-height: 13px; }
+:root:not([data-ui-style="retro"]) #player-bar .player-meta > :is(.converting-badge, .buffering-badge) {
+  height: 13px;
+  margin-top: 2px;
+  line-height: 13px;
+  overflow: clip visible;
+}
+:root:not([data-ui-style="retro"]) #player-bar .player-meta > .converting-badge :is(.badge-cancel, .progress-cancel) { width: 16px; height: 16px; font-size: 11px; }
+/* (stacked, ≤900 px: the bar is as tall as its rows and grows upwards — the
+   transport stays put when the first row grows from this one line to the cover's) */
+@media (max-width: 900px) {
+  :root:not([data-ui-style="retro"]) #player-bar.is-idle .player-idle-note { flex-direction: row; align-items: baseline; gap: 8px; }
+}
+/* (light: the seek and volume rails were white on the white glass — unseen) */
+:root[data-theme="light"]:not([data-ui-style="retro"]) #player-bar #volume-bar { background: rgba(0,0,0,0.42); }   /* (3 : 1 on white) */
+:root[data-theme="light"]:not([data-ui-style="retro"]) #player-bar #seek-bar {
+  background: linear-gradient(to right, var(--accent) 0%, var(--accent) var(--pct, 0%), rgba(0,0,0,0.42) var(--pct, 0%), rgba(0,0,0,0.42) 100%);
+}
 
 #visualizer-canvas {
   position: absolute;
@@ -2785,7 +3086,7 @@ input[type="range"]:hover::-moz-range-thumb {
   min-width: 0;
 }
 .eq-title {
-  font-size: 17px;
+  font-size: var(--fs-17);
   font-weight: 700;
   color: var(--text0);
   letter-spacing: -0.2px;
@@ -2874,7 +3175,7 @@ input[type="range"]:hover::-moz-range-thumb {
   gap: 10px;
   padding: 6px 10px;
   border-radius: 8px;
-  font-size: 12.5px;
+  font-size: var(--fs-12-5);
   color: var(--text1);
   cursor: pointer;
   user-select: none;
@@ -2953,7 +3254,7 @@ input[type="range"]:hover::-moz-range-thumb {
   pointer-events: none;
 }
 .eq-band-label .eq-freq { font-size: 11px; font-weight: 600; color: var(--text2); }
-.eq-band-label .eq-db-val { font-size: 11.5px; font-weight: 700; font-variant-numeric: tabular-nums; color: var(--text1); }
+.eq-band-label .eq-db-val { font-size: var(--fs-11-5); font-weight: 700; font-variant-numeric: tabular-nums; color: var(--text1); }
 .eq-band-label[data-sign="pos"] .eq-db-val { color: var(--eq-pos-text, var(--accent)); }
 .eq-band-label[data-sign="neg"] .eq-db-val { color: var(--eq-cut, #6aa8ff); }
 
@@ -2978,7 +3279,7 @@ input[type="range"]:hover::-moz-range-thumb {
   height: 22px;
   padding: 0 8px;
   border-radius: 6px;
-  font-size: 10px;
+  font-size: var(--fs-10);
   font-weight: 800;
   letter-spacing: 0.08em;
   color: var(--text2);
@@ -3350,7 +3651,7 @@ input[type="range"]:hover::-moz-range-thumb {
 .eq-row-cap {
   margin-right: 4px;
   font-family: var(--eq-face);
-  font-size: 10px;
+  font-size: var(--fs-10);
   font-weight: 700;
   letter-spacing: 0.18em;
   text-transform: uppercase;
@@ -3360,7 +3661,7 @@ input[type="range"]:hover::-moz-range-thumb {
 /* No preset matches the bands: the printed "Custom" beside the keys */
 .eq-row-custom {
   font-family: var(--eq-face);
-  font-size: 10.5px;
+  font-size: var(--fs-10-5);
   font-weight: 700;
   letter-spacing: 0.12em;
   text-transform: uppercase;
@@ -3460,8 +3761,8 @@ input[type="range"]:hover::-moz-range-thumb {
 }
 @media (max-width: 480px) {
   .eq-stage { height: 196px; margin-top: 12px; }
-  .eq-band-label .eq-freq { font-size: 10px; }
-  .eq-band-label .eq-db-val { font-size: 10.5px; }
+  .eq-band-label .eq-freq { font-size: var(--fs-10); }
+  .eq-band-label .eq-db-val { font-size: var(--fs-10-5); }
   .eq-foot { flex-direction: column; align-items: stretch; }
   .eq-gainstage, .eq-leveling { justify-content: space-between; }
   .eq-style-toggle { order: -1; flex: 1 1 100%; }
@@ -3632,7 +3933,7 @@ a.btn-secondary { display: inline-flex; align-items: center; text-decoration: no
   display: flex; align-items: center; justify-content: space-between;
   gap: 10px; margin-bottom: 10px;
 }
-.admin-ftp-pool-card .pool-name { font-weight: 600; font-size: 13.5px; }
+.admin-ftp-pool-card .pool-name { font-weight: 600; font-size: var(--fs-13-5); }
 .admin-ftp-pool-card .pool-host { font-size: 12px; color: var(--text2); margin-left: 6px; }
 .admin-ftp-pool-card .pool-detected {
   font-size: 12px; color: var(--text2);
@@ -3647,7 +3948,7 @@ a.btn-secondary { display: inline-flex; align-items: center; text-decoration: no
   gap: 10px;
   margin: 4px 0;
 }
-.admin-ftp-pool-card .pool-slider-row label { font-size: 12.5px; color: var(--text2); }
+.admin-ftp-pool-card .pool-slider-row label { font-size: var(--fs-12-5); color: var(--text2); }
 .admin-ftp-pool-card .pool-slider-row input[type=range] {
   width: 100%; accent-color: var(--accent);
 }
@@ -3664,7 +3965,7 @@ a.btn-secondary { display: inline-flex; align-items: center; text-decoration: no
   font-size: 12px; padding: 5px 10px; border-radius: 6px;
 }
 .admin-ftp-pool-card .pool-live {
-  font-size: 11.5px; color: var(--text3, var(--text2));
+  font-size: var(--fs-11-5); color: var(--text3, var(--text2));
   font-family: ui-monospace, SF Mono, Menlo, monospace;
   margin-top: 4px;
 }
@@ -3744,7 +4045,7 @@ a.btn-secondary { display: inline-flex; align-items: center; text-decoration: no
   border-bottom: 1px solid var(--border);
 }
 .admin-panel-header h2 {
-  font-size: 15px;
+  font-size: var(--fs-15);
   font-weight: 600;
   color: var(--text0);
 }
@@ -3850,7 +4151,7 @@ a.btn-secondary { display: inline-flex; align-items: center; text-decoration: no
   padding: 12px 14px;
 }
 .stat-card .stat-value {
-  font-size: 22px;
+  font-size: var(--fs-22);
   font-weight: 700;
   color: var(--text0);
   line-height: 1;
@@ -4160,7 +4461,7 @@ a.btn-secondary { display: inline-flex; align-items: center; text-decoration: no
 .tree-unavail-badge {
   margin-left: 6px;
   padding: 0 6px;
-  font-size: 10px;
+  font-size: var(--fs-10);
   font-weight: 600;
   line-height: 15px;
   text-transform: uppercase;
@@ -4457,7 +4758,7 @@ a.btn-secondary { display: inline-flex; align-items: center; text-decoration: no
   color: var(--text2);
 }
 .sf-known-meta {
-  font-size: 10px;
+  font-size: var(--fs-10);
   color: var(--text2);
 }
 .sf-known-btn {
@@ -4533,7 +4834,7 @@ a.btn-secondary { display: inline-flex; align-items: center; text-decoration: no
 .ti-lyrics-pane.active { display: flex; }
 
 .ti-lyrics-text {
-  font-size: 15px;
+  font-size: var(--fs-15);
   line-height: 2;
   color: var(--text0);
   white-space: pre-wrap;
@@ -4542,7 +4843,7 @@ a.btn-secondary { display: inline-flex; align-items: center; text-decoration: no
   width: 100%;
 }
 .ti-lyrics-source {
-  font-size: 10px;
+  font-size: var(--fs-10);
   color: var(--text2);
   margin-top: 28px;
   padding-top: 10px;
@@ -4573,7 +4874,7 @@ a.btn-secondary { display: inline-flex; align-items: center; text-decoration: no
 
 /* ── Synced lyrics ──────────────────────────────────────────────────────────── */
 .ti-lyrics-synced {
-  font-size: 15px;
+  font-size: var(--fs-15);
   line-height: 2.2;
   text-align: center;
   max-width: 520px;
@@ -4589,7 +4890,7 @@ a.btn-secondary { display: inline-flex; align-items: center; text-decoration: no
 .lrc-line.active {
   color: var(--text0);
   font-weight: 600;
-  font-size: 17px;
+  font-size: var(--fs-17);
   transform: scale(1.04);
 }
 
@@ -4740,7 +5041,7 @@ a.ti-voices-export-key { display: inline-flex; align-items: center; text-decorat
 
 .ti-scene-artist { margin-bottom: 18px; }
 .ti-scene-name {
-  font-size: 19px;
+  font-size: var(--fs-19);
   font-weight: 700;
   color: var(--text0);
   line-height: 1.2;
@@ -4761,9 +5062,9 @@ a.ti-voices-export-key { display: inline-flex; align-items: center; text-decorat
   color: var(--text2);
   margin-bottom: 8px;
 }
-.ti-scene-rel-title { font-size: 15px; font-weight: 600; color: var(--text0); }
-.ti-scene-meta      { font-size: 12.5px; color: var(--text1); margin-top: 3px; }
-.ti-scene-compo     { font-size: 12.5px; color: var(--text1); margin-top: 5px; }
+.ti-scene-rel-title { font-size: var(--fs-15); font-weight: 600; color: var(--text0); }
+.ti-scene-meta      { font-size: var(--fs-12-5); color: var(--text1); margin-top: 3px; }
+.ti-scene-compo     { font-size: var(--fs-12-5); color: var(--text1); margin-top: 5px; }
 
 .ti-scene-chips { margin-top: 9px; display: flex; flex-wrap: wrap; gap: 5px; }
 .ti-scene-chip {
@@ -4786,7 +5087,7 @@ a.ti-voices-export-key { display: inline-flex; align-items: center; text-decorat
 }
 .ti-scene-disco li a { color: var(--text0); text-decoration: none; }
 .ti-scene-disco li a:hover { color: var(--accent); text-decoration: underline; }
-.ti-scene-disco-m { font-size: 11.5px; color: var(--text2); }
+.ti-scene-disco-m { font-size: var(--fs-11-5); color: var(--text2); }
 .ti-scene-more {
   display: inline-block;
   margin-top: 9px;
@@ -5118,7 +5419,7 @@ body.ti-open {
 .ti-value-wrap { white-space: pre-wrap; }
 .ti-value-path {
   font-family: "SF Mono", "Menlo", "Fira Code", monospace;
-  font-size: 10px;
+  font-size: var(--fs-10);
   color: var(--text2);
   word-break: break-all;
 }
@@ -5127,6 +5428,8 @@ body.ti-open {
 /* ── Instrument list (tracker/SID/MIDI) ──────────────────────────────────── */
 .ti-field-instruments { align-items: flex-start; }
 .ti-instrument-list {
+  flex: 1;               /* fill the value column, like every other field's .ti-value */
+  min-width: 0;
   display: flex;
   flex-direction: column;
   gap: 1px;
@@ -5137,7 +5440,7 @@ body.ti-open {
 }
 .ti-instrument {
   flex: none;            /* (overflow: hidden lets a flex item shrink below its text: a long list squashed its rows instead of scrolling) */
-  font-size: 10px;
+  font-size: var(--fs-10);
   color: var(--text2);
   padding: 2px 0;
   line-height: 1.4;
@@ -5220,7 +5523,7 @@ body.ti-open {
 /* ── Pattern grid (tracker modules) ──────────────────────────────────────── */
 .ti-pat-hdrrow { display: flex; justify-content: space-between; align-items: center; }
 .ti-pat-follow {
-  font-size: 10px; font-weight: 600; letter-spacing: normal; text-transform: none;
+  font-size: var(--fs-10); font-weight: 600; letter-spacing: normal; text-transform: none;
   padding: 2px 10px; border-radius: 10px; cursor: pointer;
   border: 1px solid var(--border); background: transparent; color: var(--text2);
 }
@@ -5233,7 +5536,7 @@ body.ti-open {
 }
 .ti-pat-chip {
   font-family: "SF Mono", "Menlo", "Fira Code", monospace;
-  font-size: 10px; padding: 1px 6px; flex-shrink: 0; cursor: pointer;
+  font-size: var(--fs-10); padding: 1px 6px; flex-shrink: 0; cursor: pointer;
   border: 1px solid var(--border); border-radius: 4px;
   background: transparent; color: var(--text2);
 }
@@ -5286,9 +5589,9 @@ body.ti-open {
 .ti-pat-orderrow .ti-pat-order { flex: 1; min-width: 0; }
 .ti-pat-pos {
   flex-shrink: 0; font-family: "SF Mono", "Menlo", "Fira Code", monospace;
-  font-size: 10px; color: var(--text2); white-space: nowrap;
+  font-size: var(--fs-10); color: var(--text2); white-space: nowrap;
 }
-.ti-pat-caption { font-size: 10.5px; color: var(--text2); margin-top: 6px; opacity: 0.85; }
+.ti-pat-caption { font-size: var(--fs-10-5); color: var(--text2); margin-top: 6px; opacity: 0.85; }
 
 /* Demoscene scroller — one-line horizontal marquee of the song message. */
 .ti-msg-marquee {
@@ -5830,7 +6133,7 @@ tr.dragging { opacity: 0.4; }
 }
 .radio-live {
   flex-shrink: 0;
-  font-size: 10px;
+  font-size: var(--fs-10);
   font-weight: 700;
   letter-spacing: 0.06em;
   color: #ff5252;
@@ -5887,7 +6190,7 @@ tr.dragging { opacity: 0.4; }
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: 10px;
+  font-size: var(--fs-10);
   line-height: 1.15;
   color: var(--text2);
   opacity: 0.85;
@@ -5961,7 +6264,7 @@ tr.dragging { opacity: 0.4; }
 /* A shared playlist: the owner's "Shared", an imported one's "by <owner>". */
 .pl-shared-badge {
   display: inline-block;
-  font-size: 9px;
+  font-size: var(--fs-9);
   line-height: 14px;
   padding: 0 5px;
   margin-left: 6px;
@@ -6050,7 +6353,7 @@ tr.dragging { opacity: 0.4; }
 }
 .pl-back-btn:hover { background: rgba(240,114,42,0.12); }
 .pl-track-count {
-  font-size: 10px;
+  font-size: var(--fs-10);
   color: var(--text2);
   flex-shrink: 0;
 }
@@ -6409,10 +6712,9 @@ tr.dragging { opacity: 0.4; }
 }
 .vu-meters[hidden] { display: none; }
 /* A tune with voices: the meter in the player bar is the Voices key (app.js,
-   js/voices/discover.js) — Track Info › Voices, Mute / Solo. */
-/* Modern: the meter lies behind the whole bar, so only its foot (the bars'
-   base) takes the click — a near miss on the seek bar or a key never opens it.
-   Retro: the strip in the title's VFD is the key (player-styles.css). */
+   js/voices/discover.js) — Track Info › Voices, Mute / Solo.  Modern: the
+   whole well under the title is the key (the rules after "the meter in a well
+   of its own" below); Retro: the strip in the title's VFD (player-styles.css). */
 .vu-meters.vu-voices-btn { cursor: pointer; }
 .vu-meters.vu-voices-btn::after {
   content: ''; position: absolute; left: 0; right: 0; bottom: 0; height: 14px;
@@ -6420,12 +6722,13 @@ tr.dragging { opacity: 0.4; }
 }
 .vu-meters.vu-voices-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 
-/* When the track-info modal is open, the same ``#vu-meters`` element
-   is reparented onto the 260×260 cover-art box (``#ti-art``).  The
-   base rule's ``position: absolute; inset: 0`` already fills the
-   parent; here we only bump opacity for legibility over cover art
-   and raise z-index so the bars sit above the art image but below
-   the loading shimmer overlay. */
+/* When the track-info modal is open on the playing track, the same
+   ``#vu-meters`` element is reparented — Retro: onto the 260×260
+   cover-art box (``#ti-art``), where the base rule's ``position:
+   absolute; inset: 0`` fills it; here we only bump opacity for
+   legibility over cover art and raise z-index so the bars sit above
+   the art image but below the loading shimmer overlay.  (Modern: into
+   a well under the cover — "Track Info: a well under the cover" below.) */
 .vu-meters.in-modal {
   opacity: 0.75;
   z-index: 5;
@@ -6485,7 +6788,7 @@ tr.dragging { opacity: 0.4; }
 }
 
 .vu-col-label {
-  font-size: 9px;
+  font-size: var(--fs-9);
   text-align: center;
   color: var(--text2, #aaa);
   line-height: 1.1;
@@ -6494,7 +6797,7 @@ tr.dragging { opacity: 0.4; }
   white-space: nowrap;
   text-overflow: clip;
 }
-.vu-meters[data-preset="roomy"] .vu-col-label { font-size: 10px; }
+.vu-meters[data-preset="roomy"] .vu-col-label { font-size: var(--fs-10); }
 /* A thinned-out scale (app.js labelStep): numbers overflow their narrow
    column centred over it instead of being clipped; the rest are dots. */
 .vu-meters:not([data-label-step="1"]) .vu-col-label { overflow: visible; display: flex; justify-content: center; }
@@ -6523,7 +6826,7 @@ tr.dragging { opacity: 0.4; }
    _initVU stops emitting the .vu-col-pan node in this mode; the rule
    below is a defensive fallback if a stale preset is rendered. */
 .vu-meters[data-preset="numeric"] .vu-col-pan { display: none; }
-.vu-meters[data-preset="numeric"] .vu-col-label { font-size: 9px; }
+.vu-meters[data-preset="numeric"] .vu-col-label { font-size: var(--fs-9); }
 
 /* FFT fallback mode — the bars are a 32-bin spectrum analyzer, NOT
    per-channel meters.  Per-voice labels (CH:N) and pan circles are
@@ -6541,79 +6844,142 @@ tr.dragging { opacity: 0.4; }
   to   { height: 60%; }
 }
 
-/* ── VU "circuit board" skin (opt-in, tracker/VUMR only) ──────────────────
-   Retro PCB rendering of the SAME per-channel ``--vu-level`` data as the
-   bars (no new data path — app.js ``_readVuStyle`` just flips
-   ``data-style="circuit"``).  Each column is a copper trace rising to a
-   round solder pad that glows green with the channel's amplitude.  The
-   glow/blur are driven by ``--vu-level`` via ``calc()`` so the existing
-   15 Hz ``--vu-level`` writes animate it with zero extra JS.  Custom
-   props inherit DOWN, so the trace must hang off ``.vu-bar::before``
-   (which carries ``--vu-level``), not ``.vu-col``. */
-.vu-meters[data-style="circuit"] {
-  background:
-    repeating-linear-gradient(0deg, rgba(63,224,137,0.045) 0 1px, transparent 1px 13px),
-    radial-gradient(130% 100% at 50% 100%, #0a2417, #06120b);
-  border-radius: 8px;
-  padding: 8px 4px 4px;
-}
-.vu-meters[data-style="circuit"] .vu-col { justify-content: flex-end; }
-.vu-meters[data-style="circuit"] .vu-bar {
+/* ── Modern: the meter in a well of its own ────────────────────────────────
+   app.js _placeVUContainer parks #vu-meters under the title lines
+   (.player-meta) and, in Track Info, under the cover — never behind the bar's
+   text and controls.  A tune's voices and ordinary audio's L / R: the Pulse
+   canvas (js/vu/pulse.js, data-render="pulse"); the FFT spectrum keeps its
+   DOM columns inside the same well.  Retro: player-styles.css. */
+:root:not([data-ui-style="retro"]) #player-bar .player-meta > .vu-meters {
   position: relative;
-  height: 11px !important;
-  width: 11px;
-  align-self: center;
-  margin-top: auto;            /* pad sits at the bottom of the column */
-  border-radius: 50%;
-  background: radial-gradient(circle,
-    hsla(145, 90%, 66%, calc(0.40 + var(--vu-level, 0) * 0.60)),
-    hsla(145, 70%, 28%, 0.55));
-  box-shadow:
-    0 0 calc(2px + var(--vu-level, 0) * 13px) hsla(145, 90%, 60%, calc(0.30 + var(--vu-level, 0) * 0.70)),
-    inset 0 0 2px rgba(0, 0, 0, 0.55);
-  border: 1px solid hsla(145, 50%, 42%, 0.6);
-  transition: box-shadow 60ms linear, background 60ms linear;
+  inset: auto;
+  z-index: auto;
+  /* a fixed width (the title block grows to it, then shrinks with the flank) */
+  width: 260px;
+  max-width: 100%;
+  /* (inside: 44 px — the capsules and a row of 11 px names, pulse.js) */
+  height: 52px;
+  margin-top: 7px;
+  padding: 3px 6px;
+  box-sizing: border-box;
+  border-radius: 6px;
+  border: 1px solid var(--vu-well-border);
+  gap: 1px;
 }
-/* The dim copper "track" — the full-height PCB trace the signal rides up. */
-.vu-meters[data-style="circuit"] .vu-bar::before {
-  content: "";
-  position: absolute;
-  left: 50%;
-  bottom: 100%;                /* trace runs UP from the pad */
-  transform: translateX(-50%);
-  width: 2px;
-  height: 42px;
-  background: linear-gradient(to top,
-    hsla(145, 60%, 40%, 0.32),
-    hsla(145, 60%, 30%, 0.08));
+:root:not([data-ui-style="retro"]) #player-bar .player-meta > .vu-meters,
+:root:not([data-ui-style="retro"]) #ti-panel .ti-left > .vu-meters.in-modal { background: var(--vu-well); }
+:root:not([data-ui-style="retro"]) .vu-meters[data-render="pulse"]:not([hidden]) { opacity: 1; display: block; }
+.vu-meters > canvas.vu-pulse { display: block; }
+/* (hover names a voice — pulse.js sets the canvas's title — also where the
+   well isn't the Voices key; a click there does nothing: app.js) */
+:root:not([data-ui-style="retro"]) .vu-meters > canvas.vu-pulse { pointer-events: auto; }
+/* The spectrum (no per-voice data: SNDH, HivelyTracker, PSF …, and a SID /
+   Amiga / console tune until its per-voice data is ready): the Pulse's look —
+   capsules mirrored about the centre, its blue, no hue rotation — but
+   quieter, with no hot ends, and named by its caption at the top
+   of the well (app.js _mountFallbackLabel), so it never reads as voices.
+   Retro hi-fi keeps its coloured bars and its caption under the seek row. */
+:root:not([data-ui-style="retro"]) .vu-meters[data-source="fft"]:not([hidden]) { opacity: 1; }
+:root:not([data-ui-style="retro"]) .vu-meters[data-source="fft"] .vu-col { align-items: center; justify-content: center; }
+:root:not([data-ui-style="retro"]) .vu-meters[data-source="fft"] .vu-bar {
+  width: min(4px, 60%);
+  min-height: min(4px, 60%);     /* (silence: a dot) */
+  border-radius: 2px;
+  background: var(--vu-body);
+  opacity: 0.6;
 }
-/* The bright "signal" — fills the trace up to the current level so amplitude
-   reads as HEIGHT (a position cue), not glow alone.  Quiet channels are then
-   legible at a glance instead of just dim. */
-.vu-meters[data-style="circuit"] .vu-bar::after {
-  content: "";
-  position: absolute;
-  left: 50%;
-  bottom: 100%;
-  transform: translateX(-50%);
-  width: 2px;
-  height: calc(var(--vu-level, 0) * 42px);
-  background: linear-gradient(to top,
-    hsla(145, 88%, 62%, 0.95),
-    hsla(145, 82%, 50%, 0.45));
-  box-shadow: 0 0 calc(2px + var(--vu-level, 0) * 6px)
-              hsla(145, 88%, 58%, calc(0.40 + var(--vu-level, 0) * 0.60));
-  transition: height 60ms linear, box-shadow 60ms linear;
+/* its caption: one row over all the columns, two lines at most (the whole
+   of it is the caption's tooltip) */
+:root:not([data-ui-style="retro"]) .vu-meters[data-source="fft"][data-caption] {
+  display: grid;
+  grid-template-columns: repeat(var(--vu-n, 32), minmax(0, 1fr));
+  grid-template-rows: auto minmax(0, 1fr);
+  column-gap: 1px;
+  row-gap: 3px;
+  align-items: stretch;
 }
-.vu-meters[data-style="circuit"] .vu-col-label {
-  color: hsla(145, 45%, 62%, 0.78);
-  font-family: ui-monospace, monospace;
+:root:not([data-ui-style="retro"]) .vu-meters[data-source="fft"][data-caption] > .vu-col { grid-row: 2; height: auto; min-height: 0; }
+:root:not([data-ui-style="retro"]) .vu-meters > .vu-fallback-label {
+  grid-column: 1 / -1;
+  grid-row: 1;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  overflow: hidden;
+  font-size: 11px;
+  line-height: 13px;
+  color: var(--vu-label);
+  pointer-events: auto;
+  overflow-wrap: anywhere;
 }
-/* Reduced-motion: freeze pad glow + trace fill (no easing). */
-@media (prefers-reduced-motion: reduce) {
-  .vu-meters[data-style="circuit"] .vu-bar,
-  .vu-meters[data-style="circuit"] .vu-bar::before,
-  .vu-meters[data-style="circuit"] .vu-bar::after { transition: none; }
+/* the whole well is the Voices key (a tune with voices: discover.js) */
+:root:not([data-ui-style="retro"]) #player-bar .player-meta > .vu-meters.vu-voices-btn { pointer-events: auto; }
+:root:not([data-ui-style="retro"]) #player-bar .player-meta > .vu-meters.vu-voices-btn::after { content: none; }
+:root:not([data-ui-style="retro"]) #player-bar .player-meta > .vu-meters.vu-voices-btn:hover { background: var(--vu-well-hover); }
+/* (inside the well: .player-meta clips anything outside it; the text colour,
+   not the focus blue, which is also the meter's own colour) */
+:root:not([data-ui-style="retro"]) #player-bar .player-meta > .vu-meters.vu-voices-btn:focus-visible {
+  outline: 2px solid var(--text0) !important;
+  outline-offset: -2px !important;
+}
+/* In the bar's well: no numbers under the DOM columns */
+:root:not([data-ui-style="retro"]) #player-bar .player-meta > .vu-meters :is(.vu-col-label, .vu-col-pan) { display: none; }
+/* Track Info: a well under the cover, before the format card */
+:root:not([data-ui-style="retro"]) #ti-panel .ti-left > .vu-meters.in-modal {
+  position: relative;
+  inset: auto;
+  z-index: auto;
+  flex: none;
+  width: 100%;
+  height: 66px;
+  padding: 6px 8px;
+  box-sizing: border-box;
+  border-radius: 10px;
+  border: 1px solid var(--vu-well-border);
+  opacity: 1;
+}
+:root:not([data-ui-style="retro"]) #ti-panel .ti-left > .vu-meters.in-modal:not([data-render="pulse"]):not([data-source="fft"]) { opacity: 0.75; }
+/* Browsing to a track that isn't the playing one: the meter goes back to the
+   bar, an empty well keeps its place (app.js _syncTiVuSlot) — the format card
+   under it doesn't jump. */
+.vu-meters-slot { display: none; }
+:root:not([data-ui-style="retro"]) #ti-panel .ti-left > .vu-meters-slot:not([hidden]) {
+  display: block;
+  flex: none;
+  width: 100%;
+  height: 66px;
+  box-sizing: border-box;
+  border-radius: 10px;
+  border: 1px solid var(--vu-well-border);
+  background: var(--vu-well);
+}
+@media (max-width: 600px) {
+  /* (the cover and its card share a row there: the well takes one below them) */
+  :root:not([data-ui-style="retro"]) #ti-panel .ti-left:has(> :is(.vu-meters.in-modal, .vu-meters-slot):not([hidden])) { flex-wrap: wrap; }
+  :root:not([data-ui-style="retro"]) #ti-panel .ti-left:has(> :is(.vu-meters.in-modal, .vu-meters-slot):not([hidden])) > .ti-stats { width: auto; flex: 1 1 0; }
+  :root:not([data-ui-style="retro"]) #ti-panel .ti-left > .vu-meters.in-modal { order: 3; height: 56px; padding: 5px 8px; }
+  :root:not([data-ui-style="retro"]) #ti-panel .ti-left > .vu-meters-slot:not([hidden]) { order: 3; height: 56px; }
+}
+/* Stacked bar (≤ 900 px): the title has a row of its own — the meter goes
+   beside the title lines, as Retro's does (player-styles.css). */
+@media (max-width: 900px) {
+  :root:not([data-ui-style="retro"]) #player-bar .player-meta:has(> .vu-meters:not([hidden])) {
+    flex: 1 1 auto;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) clamp(72px, 40%, 220px);
+    column-gap: 10px;
+    align-items: center;
+  }
+  :root:not([data-ui-style="retro"]) #player-bar .player-meta:has(> .vu-meters:not([hidden])) > :not(.vu-meters) { grid-column: 1; }
+  :root:not([data-ui-style="retro"]) #player-bar .player-meta > .vu-meters {
+    grid-column: 2;
+    grid-row: 1 / span 4;
+    align-self: center;
+    width: auto;
+    height: 52px;                /* (44 px inside, as above) */
+    margin-top: 0;
+  }
 }
 
 /* ── Embedded visualization shared chrome ─────────────────────────────────── */
@@ -6645,7 +7011,7 @@ tr.dragging { opacity: 0.4; }
   stroke: var(--viz-req);
   filter: drop-shadow(0 0 7px var(--viz-req));
 }
-.viz-signal-chain .viz-node-label { fill: var(--text, #e6edf3); font: 600 10px sans-serif; }
+.viz-signal-chain .viz-node-label { fill: var(--text, #e6edf3); font: 600 var(--fs-10) sans-serif; }
 :root[data-theme="light"] .viz-host { background: #eef1f5; border-color: #d4d9e0; }
 /* The four canvas visualizations paint a dark scene (dark-on-dark by
    design); on a light host they'd read as a black slab.  Pin their hosts to
@@ -6946,14 +7312,14 @@ tr.dragging { opacity: 0.4; }
 .welcome-features strong { color: var(--text0); font-weight: 600; }
 .welcome-features code {
   font-family: var(--mono, ui-monospace, SFMono-Regular, monospace);
-  font-size: 11.5px;
+  font-size: var(--fs-11-5);
   background: var(--bg3);
   color: var(--text1);
   padding: 1px 5px;
   border-radius: 4px;
 }
 .welcome-beta {
-  font-size: 10px;
+  font-size: var(--fs-10);
   font-weight: 700;
   text-transform: uppercase;
   letter-spacing: 0.04em;
@@ -7033,7 +7399,7 @@ tr.dragging { opacity: 0.4; }
   border-bottom: 1px solid var(--border);
 }
 .shortcuts-title {
-  font-size: 15px;
+  font-size: var(--fs-15);
   font-weight: 600;
   color: var(--text0);
 }
@@ -7099,7 +7465,7 @@ tr.dragging { opacity: 0.4; }
   justify-content: space-between;
   gap: 12px;
   padding: 5px 0;
-  font-size: 12.5px;
+  font-size: var(--fs-12-5);
   color: var(--text1);
 }
 
@@ -7162,7 +7528,7 @@ tr.dragging { opacity: 0.4; }
    keep ≥ 4.5:1 on the rail (small text).  (Retro has its own: settings-styles.css.) */
 :root:not([data-ui-style="retro"]) .settings-rail-label {
   margin: 8px 10px 4px;
-  font-size: 10.5px;
+  font-size: 11px;
   font-weight: 400;
   line-height: 14px;
   letter-spacing: 0.12em;
@@ -7234,7 +7600,7 @@ tr.dragging { opacity: 0.4; }
   flex-wrap: wrap;
   margin: 0 0 6px;
 }
-.settings-page-title { margin: 0; font-size: 17px; font-weight: 600; color: var(--text0); }
+.settings-page-title { margin: 0; font-size: var(--fs-17); font-weight: 600; color: var(--text0); }
 .settings-scope {
   font-size: 11px;
   font-weight: 600;
@@ -7248,7 +7614,7 @@ tr.dragging { opacity: 0.4; }
 .services-public-address code { overflow-wrap: anywhere; }
 /* A shorter window (the menubar app's 880×600 minimum): 28 px rail rows. */
 @media (max-height: 720px) {
-  .settings-rail .admin-tab { height: 28px; font-size: 12.5px; }
+  .settings-rail .admin-tab { height: 28px; font-size: var(--fs-12-5); }
   .settings-rail-label { margin-top: 7px; margin-bottom: 2px; }
   /* (Modern: the groups' extra room comes out of the headings' margins — the
      rail still fits the 600 px window without scrolling) */
@@ -7359,7 +7725,7 @@ th.col-rating { font-size: 14px; color: var(--accent); cursor: default; }
 }
 /* (--accent-dim behind white: 5.6:1 — --accent was 2.9:1) */
 .ctx-item:hover, .ctx-item:focus { background: var(--accent-dim); color: #fff; outline: none; }
-.ctx-item-sub { display: block; margin-top: 2px; font-size: 11.5px; color: var(--text2); white-space: normal; }
+.ctx-item-sub { display: block; margin-top: 2px; font-size: var(--fs-11-5); color: var(--text2); white-space: normal; }
 .ctx-item:hover .ctx-item-sub, .ctx-item:focus .ctx-item-sub { color: inherit; }
 .ctx-sep { height: 1px; background: var(--border); margin: 4px 6px; }
 .ctx-rate { display: flex; gap: 3px; padding: 5px 12px; }
@@ -7382,7 +7748,7 @@ th.col-rating { font-size: 14px; color: var(--accent); cursor: default; }
 /* Opened by a finger (a long press on a row): finger-sized items and stars. */
 @media (pointer: coarse) {
   .ctx-menu { min-width: 220px; }
-  .ctx-item { padding: 12px 14px; font-size: 15px; }
+  .ctx-item { padding: 12px 14px; font-size: var(--fs-15); }
   .ctx-rate { gap: 0; padding: 2px 6px; }
   .ctx-star { font-size: 26px; padding: 9px 7px; }
   .ctx-report { padding: 8px 12px; font-size: 13px; }
@@ -7507,7 +7873,7 @@ th.col-rating { font-size: 14px; color: var(--accent); cursor: default; }
   overflow: hidden;
 }
 .sp-title {
-  font-size: 12.5px;
+  font-size: var(--fs-12-5);
   font-weight: 500;
   color: var(--text0);
   white-space: nowrap;
@@ -7584,7 +7950,7 @@ th.col-rating { font-size: 14px; color: var(--accent); cursor: default; }
   padding: 5px 12px;
   text-align: center;
   color: var(--text2);
-  font-size: 10px;
+  font-size: var(--fs-10);
   border-top: 1px solid var(--border);
   opacity: 0.6;
   letter-spacing: 0.02em;
@@ -7950,7 +8316,7 @@ details.admin-section.settings-fold > summary { padding: 0; }
 }
 .about-info { display: flex; flex-direction: column; gap: 2px; }
 .about-title {
-  font-size: 18px;
+  font-size: var(--fs-18);
   font-weight: 700;
   color: var(--text0);
   letter-spacing: 0.3px;
@@ -7987,7 +8353,7 @@ details.admin-section.settings-fold > summary { padding: 0; }
 .about-links a + a { margin-left: 12px; }
 .about-license {
   margin-top: 6px;
-  font-size: 10.5px;
+  font-size: var(--fs-10-5);
   color: var(--text2);
   letter-spacing: 0.2px;
 }
@@ -8186,7 +8552,7 @@ details.admin-section.settings-fold > summary { padding: 0; }
   border: 1px solid transparent;
   margin: 1px 6px;
   transition: background 0.1s, color 0.1s;
-  font-size: 12.5px;
+  font-size: var(--fs-12-5);
 }
 #nav-smart li:hover {
   background: rgba(255,255,255,0.06);
@@ -8219,6 +8585,15 @@ details.admin-section.settings-fold > summary { padding: 0; }
   white-space: nowrap;
   text-transform: uppercase;
 }
+/* A name too long for the column (library.js, format_short.js): Modern shows
+   its short name — the whole name is its tooltip and what a screen reader
+   reads; Retro the whole name, as before. */
+.fmt-badge .fmt-short { display: none; }
+:root:not([data-ui-style="retro"]) .fmt-badge .fmt-short { display: inline; user-select: none; -webkit-user-select: none; }
+:root:not([data-ui-style="retro"]) .fmt-badge .fmt-full {
+  position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0;
+  overflow: hidden; clip: rect(0 0 0 0); clip-path: inset(50%); white-space: nowrap; border: 0;
+}
 
 /* Surround-sound marker — a compact channel-layout pill (5.1 / 7.1 / 4.0) shown
    next to the format badge in the list and next to the format name in the info
@@ -8231,7 +8606,7 @@ details.admin-section.settings-fold > summary { padding: 0; }
   margin-left: 6px;
   padding: 0 6px;
   border-radius: 4px;
-  font-size: 10px;
+  font-size: var(--fs-10);
   font-weight: 700;
   letter-spacing: 0.3px;
   line-height: 1.5;
@@ -8258,7 +8633,7 @@ details.admin-section.settings-fold > summary { padding: 0; }
   margin-left: 7px;
   padding: 0 6px;
   border-radius: 4px;
-  font-size: 10px;
+  font-size: var(--fs-10);
   font-weight: 700;
   letter-spacing: 0.3px;
   line-height: 1.5;
@@ -8300,7 +8675,7 @@ details.admin-section.settings-fold > summary { padding: 0; }
 .queue-row.queue-skipped .queue-row-art { opacity: 0.5; }
 .queue-skip-word {
   margin-left: 5px;
-  font-size: 10px;
+  font-size: var(--fs-10);
   font-weight: 600;
   color: var(--text2);
   white-space: nowrap;
@@ -8330,7 +8705,7 @@ details.admin-section.settings-fold > summary { padding: 0; }
   margin-left: 7px;
   padding: 0 6px;
   border-radius: 4px;
-  font-size: 10px;
+  font-size: var(--fs-10);
   font-weight: 700;
   letter-spacing: 0.3px;
   line-height: 1.5;
@@ -8529,7 +8904,7 @@ details.admin-section.settings-fold > summary { padding: 0; }
 }
 
 #restart-overlay .restart-title {
-  font-size: 18px;
+  font-size: var(--fs-18);
   font-weight: 600;
   letter-spacing: 0.2px;
   margin-bottom: 8px;
@@ -8865,7 +9240,7 @@ details.admin-section.settings-fold > summary { padding: 0; }
   filter: drop-shadow(0 0 8px rgba(107,200,240,0.45));
 }
 .auth-brand-name {
-  font-size: 18px;
+  font-size: var(--fs-18);
   font-weight: 600;
   color: var(--text0);
   letter-spacing: 0.5px;
@@ -9083,7 +9458,7 @@ body.auth-blocked > #app {
   flex: 0 0 auto;
   padding: 1px 7px;
   border-radius: 999px;
-  font-size: 10px;
+  font-size: var(--fs-10);
   font-weight: 600;
   letter-spacing: 0.3px;
 }
@@ -9483,7 +9858,7 @@ body.auth-blocked > #app {
   user-select: all;
 }
 .subsonic-card-row button {
-  font-size: 10px;
+  font-size: var(--fs-10);
   padding: 3px 8px;
   border-radius: 4px;
   border: 1px solid var(--border);
@@ -9503,7 +9878,7 @@ body.auth-blocked > #app {
   border: 1px solid var(--border);
   border-radius: var(--radius-pill, 999px);
   padding: 3px 10px;
-  font-size: 10px;
+  font-size: var(--fs-10);
   color: var(--text2);
 }
 
@@ -10404,7 +10779,7 @@ body.auth-blocked > #app {
 .cast-header h3 {
   flex: 1;
   margin: 0;
-  font-size: 15px;
+  font-size: var(--fs-15);
   font-weight: 600;
   color: var(--text1);
 }
@@ -10956,10 +11331,10 @@ body.auth-blocked > #app {
 #radio-upnext-list li:hover { background: rgba(255, 255, 255, 0.06); }
 .radio-upnext-title { flex: 1; color: #cfd3da; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .radio-upnext-artist { color: #828a98; flex-shrink: 0; max-width: 45%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.radio-upnext-empty { color: #5f6671; font-size: 12.5px; padding: 6px 8px; }
+.radio-upnext-empty { color: #5f6671; font-size: var(--fs-12-5); padding: 6px 8px; }
 .radio-actions { display: flex; gap: 10px; }
 .radio-actions button {
-  font-size: 12.5px; padding: 7px 14px; border-radius: 8px; cursor: pointer;
+  font-size: var(--fs-12-5); padding: 7px 14px; border-radius: 8px; cursor: pointer;
   background: transparent; color: #aab0bb; border: 1px solid rgba(255, 255, 255, 0.18);
 }
 .radio-actions button:hover { border-color: #f0722a; color: #f0722a; }
@@ -10970,13 +11345,13 @@ body.auth-blocked > #app {
   padding: 9px 12px;
   background: rgba(240, 114, 42, 0.10);
   border-bottom: 1px solid rgba(240, 114, 42, 0.35);
-  font-size: 12.5px; color: #aab0bb;
+  font-size: var(--fs-12-5); color: #aab0bb;
 }
 #radio-session-bar .radio-bar-text { flex: 1; min-width: 0; }
 #radio-session-bar .radio-bar-text b { color: #f0722a; }
 #radio-session-bar .radio-bar-text small { display: block; color: #828a98; font-size: 11px; }
 #radio-session-bar button {
-  font-size: 11.5px; padding: 3px 10px; border-radius: 6px; cursor: pointer;
+  font-size: var(--fs-11-5); padding: 3px 10px; border-radius: 6px; cursor: pointer;
   background: transparent; color: #aab0bb; border: 1px solid rgba(255, 255, 255, 0.2);
 }
 #radio-session-bar button:hover { border-color: #f0722a; color: #f0722a; }
@@ -10996,7 +11371,7 @@ body.auth-blocked > #app {
   display: flex; align-items: center; padding: 5px 14px; cursor: pointer;
   color: var(--text1); border-radius: 5px; margin: 1px 6px;
   border: 1px solid transparent;   /* (as #nav-library li — active adds a border; 5+1 px = the old 6 px) */
-  transition: background 0.1s, color 0.1s; font-size: 12.5px;
+  transition: background 0.1s, color 0.1s; font-size: var(--fs-12-5);
 }
 #nav-stations li:hover { background: rgba(255,255,255,0.06); color: var(--text0); }
 #nav-stations li.active {
@@ -11031,7 +11406,7 @@ body.auth-blocked > #app {
   color: var(--accent); font-size: 13px; margin-top: 2px;
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
-.st-now-quality { color: var(--text2, #999); font-size: 11.5px; margin-top: 2px; }
+.st-now-quality { color: var(--text2, #999); font-size: var(--fs-11-5); margin-top: 2px; }
 .st-now-quality a { color: var(--text2, #999); text-decoration: underline; }
 .st-btn {
   background: transparent; border: 1px solid var(--border-bright, #444);
@@ -11070,11 +11445,11 @@ body.auth-blocked > #app {
 }
 .st-row-art img { width: 28px; height: 28px; border-radius: 5px; object-fit: cover; }
 .st-row-name {
-  flex: 1; min-width: 0; color: var(--text0, #eee); font-size: 13.5px;
+  flex: 1; min-width: 0; color: var(--text0, #eee); font-size: var(--fs-13-5);
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
 .st-row-fav { color: var(--accent); }
-.st-row-meta { color: var(--text2, #888); font-size: 11.5px; flex: 0 0 auto; }
+.st-row-meta { color: var(--text2, #888); font-size: var(--fs-11-5); flex: 0 0 auto; }
 .st-row-group .st-row-name { font-weight: 500; }
 
 .st-empty { color: var(--text2, #999); padding: 28px 6px; font-size: 13px; }
@@ -11082,14 +11457,14 @@ body.auth-blocked > #app {
 
 /* ── Stations: search-preview group + info modal ─────────────────────────────── */
 .sp-group-hdr {
-  font-size: 10.5px; text-transform: uppercase; letter-spacing: 0.06em;
+  font-size: var(--fs-10-5); text-transform: uppercase; letter-spacing: 0.06em;
   color: var(--text2, #888); padding: 8px 12px 3px; font-weight: 600;
 }
 /* Header row with a trailing "Show all →" affordance (Stations section). */
 .sp-group-hdr-row { display: flex; align-items: baseline; justify-content: space-between; }
 .sp-show-all {
   background: none; border: none; cursor: pointer; padding: 0;
-  color: var(--accent); font-weight: 600; font-size: 10.5px;
+  color: var(--accent); font-weight: 600; font-size: var(--fs-10-5);
   text-transform: none; letter-spacing: normal; opacity: 0.9;
 }
 .sp-show-all:hover { opacity: 1; text-decoration: underline; }
@@ -11120,7 +11495,7 @@ body.auth-blocked > #app {
   display: inline-flex; align-items: center; justify-content: center;
   font-size: 34px; background: rgba(255,255,255,0.05);
 }
-.st-info-name { font-size: 18px; font-weight: 600; color: var(--text0, #fff); }
+.st-info-name { font-size: var(--fs-18); font-weight: 600; color: var(--text0, #fff); }
 .st-info-now { color: var(--accent); font-size: 13px; margin-top: 4px; }
 .st-info-meta { display: grid; grid-template-columns: 84px 1fr; gap: 7px 12px; font-size: 13px; margin: 0 0 18px; }
 .st-info-meta dt { color: var(--text2, #888); }
@@ -11128,7 +11503,7 @@ body.auth-blocked > #app {
 .st-info-meta a { color: var(--accent); }
 .st-info-streams { list-style: none; margin: 0; padding: 0; }
 .st-info-streams li { padding: 2px 0; }
-.st-info-playing { color: var(--accent); margin-left: 8px; font-size: 11.5px; }
+.st-info-playing { color: var(--accent); margin-left: 8px; font-size: var(--fs-11-5); }
 .st-info-nosup { color: var(--text2, #888); font-size: 11px; }
 .st-info-actions { display: flex; gap: 10px; }
 .st-info-actions .st-btn { flex: 1; padding: 9px; font-size: 13px; }
@@ -11168,7 +11543,7 @@ body.auth-blocked > #app {
   margin-left: 7px;
   padding: 0 6px;
   border-radius: 4px;
-  font-size: 10px;
+  font-size: var(--fs-10);
   font-weight: 600;
   line-height: 1.5;
   vertical-align: middle;
@@ -11269,6 +11644,40 @@ body.auth-blocked > #app {
     background: repeating-linear-gradient(-45deg, #ffb12b 0 6px, transparent 6px 12px); box-shadow: none;
   }
 }
+
+/* ── A tip in Modern (Toast.action's className "sb-toast-tip": the Voices hint,
+   app.js): the glass of Modern's panels with a cyan lamp, the key in the
+   orange accent — not the saturated info blue.  Light theme: the white glass,
+   the darker accent for the key's words (≥ 4.5 : 1).  (!important: utils.js
+   styles each toast inline.  Retro: the display below, as every toast.) */
+:root:not([data-ui-style="retro"]) .sb-toast-host .sb-toast.sb-toast-tip {
+  --tip-key: var(--accent);
+  --tip-lamp: var(--viz-req);
+  background: var(--glass-bg) !important;
+  -webkit-backdrop-filter: var(--glass-blur);
+  backdrop-filter: var(--glass-blur);
+  border: 1px solid var(--glass-border);
+  border-radius: var(--radius-md) !important;
+  box-shadow: var(--glass-shadow), inset 3px 0 0 var(--tip-lamp) !important;
+  color: var(--text0) !important;
+  padding: 9px 8px 9px 16px !important;
+}
+:root[data-theme="light"]:not([data-ui-style="retro"]) .sb-toast-host .sb-toast.sb-toast-tip {
+  --tip-key: var(--accent-dim);
+  --tip-lamp: #1583b8;
+  background: var(--panel-bg) !important;
+}
+:root:not([data-ui-style="retro"]) .sb-toast-host .sb-toast.sb-toast-tip button {
+  background: transparent !important;
+  color: var(--text2) !important;
+  border-radius: var(--radius-sm) !important;
+}
+:root:not([data-ui-style="retro"]) .sb-toast-host .sb-toast.sb-toast-tip button:first-of-type {
+  color: var(--tip-key) !important;
+  border: 1px solid var(--tip-key) !important;
+}
+:root:not([data-ui-style="retro"]) .sb-toast-host .sb-toast.sb-toast-tip button:hover { background: var(--row-hover) !important; color: var(--text0) !important; }
+:root:not([data-ui-style="retro"]) .sb-toast-host .sb-toast.sb-toast-tip button:first-of-type:hover { background: var(--accent-glow) !important; color: var(--tip-key) !important; }
 
 /* ── Toasts in Retro (desktop): a message on a display, dark in both themes,
    with a lamp by the lamp legend — amber: a job under way (data-kind

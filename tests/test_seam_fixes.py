@@ -649,7 +649,7 @@ def test_the_next_start_loads_what_a_straggler_wrote_after_the_seal(tmp_path, mo
     w.seal()
     w.append("set_rating", id="s1", rating=4)
     persistence.init_persistence(tmp_path)
-    assert store_mod.get_store().get_rating("s1") == 4
+    assert store_mod.get_store().get_rating("s1", uid="") == 4
     assert list(tmp_path.glob("library.aof.late-exec-*")) == []
 
 

@@ -277,6 +277,8 @@ export function trackActions(track, ctx, { nowPlaying = false } = {}) {
       if (op) actionToast(`Added ${name} to the end of the queue.`, 'Undo', op.undo);
     }},
     { label: '♫ Add to Playlist…', onSelect: () => addToPlaylistSheet(track, ctx) },
+    // Every account rates for itself (readonly too): its own stars.
+    ...(track.id ? [{ label: '\u2605\uFE0E Rate…', onSelect: () => rateSheet(track, ctx) }] : []),
     // A public link (Settings › Services › Public share links; admin / edit):
     // the system share sheet, else the clipboard (share_link.js).  The service
     // off: an admin's entry says how to turn it on (as on the desktop); no
@@ -305,6 +307,49 @@ function shareEntry(track, ctx) {
       title: 'Public share links are off', text: SHARING_OFF_NOTE, actions: [] }) }];
   }
   return [];
+}
+
+// [rate-sheet:begin]
+/** The sheet's text for a rating reply ``d`` (``GET /api/tracks/{id}/rating``:
+ *  the account's own ``rating``, the ``average`` of every account's and how
+ *  many ``ratings``). */
+export function rateSheetText(d) {
+  const mine = d && d.rating > 0 ? `Your rating: ${d.rating} of 5 stars.` : 'You have not rated it.';
+  if (!d || !(d.ratings > 0)) return mine;
+  const avg = Number(d.average).toFixed(1).replace(/\.0$/, '');
+  return `${mine} Average of every account: ${avg} (${d.ratings} ${d.ratings === 1 ? 'rating' : 'ratings'}).`;
+}
+// [rate-sheet:end]
+
+/** "Rate": the account's own 1–5 stars (✓ on the current one) or none. */
+export async function rateSheet(track, ctx) {
+  const id = track.id;
+  let d = null;
+  try {
+    const r = await fetch(`/api/tracks/${encodeURIComponent(id)}/rating`, { credentials: 'same-origin' });
+    if (r.ok) d = await r.json();
+  } catch (_) { /* offered without the current value */ }
+  const cur = d && d.rating > 0 ? d.rating : 0;
+  const save = async (rating) => {
+    try {
+      const r = await fetch(`/api/tracks/${encodeURIComponent(id)}/rating`, {
+        method: 'PUT', credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ rating }) });
+      if (!r.ok) throw new Error(`HTTP ${r.status}`);
+      Toast.info(rating ? `Rated \u201c${track.title || 'track'}\u201d ${rating} of 5.` : 'Rating removed.');
+    } catch (_) {
+      Toast.error('Couldn\u2019t save the rating.');
+    }
+  };
+  const stars = (n) => '\u2605\uFE0E'.repeat(n) + '\u2606\uFE0E'.repeat(5 - n);
+  const actions = [5, 4, 3, 2, 1].map(n => ({
+    label: `${n === cur ? '✓ ' : ''}${stars(n)}  ${n} ${n === 1 ? 'star' : 'stars'}`,
+    onSelect: () => { if (n !== cur) save(n); },
+  }));
+  // (not read just now: removing is offered too)
+  if (cur || !d) actions.push({ label: 'Remove my rating', onSelect: () => save(0) });
+  ctx.showSheet({ title: `Rate — ${track.title || 'track'}`, actions,
+                  text: d ? rateSheetText(d) : 'Your rating couldn\u2019t be read just now.' });
 }
 
 /** "Report a problem": No problem · Glitched · Broken (health.js). */

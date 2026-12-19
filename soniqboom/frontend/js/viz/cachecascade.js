@@ -15,7 +15,7 @@
  *
  * Canvas (not per-frame DOM) to avoid reflow/GC churn during animation.
  */
-import { registerViz, clamp, rand } from './engine.js';
+import { registerViz, clamp, rand, textPx } from './engine.js';
 
 const TIER_LABELS = {
   browse: 'Browse cache', scan_root: 'Scan-root sort', per_path: 'Per-path result',
@@ -99,7 +99,7 @@ export function mountCacheCascade(host, { pollMs = 1500 } = {}) {
         ctx.lineWidth = 1.4 * dpr; ctx.stroke();
         if (t._flash > 0) t._flash = Math.max(0, t._flash - dt / 260);
         // label + live hit-rate
-        ctx.fillStyle = 'rgba(147,161,179,0.9)'; ctx.font = `${10.5 * dpr}px sans-serif`;
+        ctx.fillStyle = 'rgba(147,161,179,0.9)'; ctx.font = `${textPx(10.5) * dpr}px sans-serif`;
         ctx.textAlign = 'right'; ctx.fillText(t.label, barX - 8 * dpr, t.cy + 4 * dpr);
         ctx.textAlign = 'left'; ctx.fillStyle = 'rgba(116,224,154,0.7)';
         ctx.fillText(`${Math.round(t.hitRate * 100)}%`, barX + 8 * dpr, t.cy + 4 * dpr);
@@ -112,7 +112,7 @@ export function mountCacheCascade(host, { pollMs = 1500 } = {}) {
       ctx.strokeStyle = _diskFlash > 0 ? 'rgba(239,107,141,0.85)' : '#3a1f2a';
       ctx.lineWidth = 1.4 * dpr; ctx.stroke();
       if (_diskFlash > 0) _diskFlash = Math.max(0, _diskFlash - dt / 260);
-      ctx.fillStyle = 'rgba(239,107,141,0.9)'; ctx.font = `${10.5 * dpr}px sans-serif`;
+      ctx.fillStyle = 'rgba(239,107,141,0.9)'; ctx.font = `${textPx(10.5) * dpr}px sans-serif`;
       ctx.textAlign = 'right'; ctx.fillText('Disk / fetch', barX - 8 * dpr, diskCy + 4 * dpr);
 
       // drop cadence — scale to real total rate, with a gentle floor so the
@@ -170,7 +170,7 @@ export function mountCacheCascade(host, { pollMs = 1500 } = {}) {
         const top = pad + i * rowH + gap / 2, cy = pad + i * rowH + rowH / 2;
         ctx.fillStyle = '#141c28'; _roundRect(ctx, barX, top, barW, rowH - gap, 6 * dpr); ctx.fill();
         ctx.strokeStyle = '#243043'; ctx.lineWidth = 1.4 * dpr; ctx.stroke();
-        ctx.fillStyle = 'rgba(147,161,179,0.9)'; ctx.font = `${10.5 * dpr}px sans-serif`;
+        ctx.fillStyle = 'rgba(147,161,179,0.9)'; ctx.font = `${textPx(10.5) * dpr}px sans-serif`;
         ctx.textAlign = 'right'; ctx.fillText(t.label, barX - 8 * dpr, cy + 4 * dpr);
         ctx.textAlign = 'left'; ctx.fillStyle = 'rgba(116,224,154,0.7)';
         ctx.fillText(`${Math.round(t.hitRate * 100)}%`, barX + 8 * dpr, cy + 4 * dpr);
@@ -178,7 +178,7 @@ export function mountCacheCascade(host, { pollMs = 1500 } = {}) {
       const diskTop = pad + tiers.length * rowH + gap / 2, diskCy = diskTop + (rowH - gap) / 2;
       ctx.fillStyle = '#1a1016'; _roundRect(ctx, barX, diskTop, barW, rowH - gap, 6 * dpr); ctx.fill();
       ctx.strokeStyle = '#3a1f2a'; ctx.lineWidth = 1.4 * dpr; ctx.stroke();
-      ctx.fillStyle = 'rgba(239,107,141,0.9)'; ctx.font = `${10.5 * dpr}px sans-serif`;
+      ctx.fillStyle = 'rgba(239,107,141,0.9)'; ctx.font = `${textPx(10.5) * dpr}px sans-serif`;
       ctx.textAlign = 'right'; ctx.fillText('Disk / fetch', barX - 8 * dpr, diskCy + 4 * dpr);
     },
   });

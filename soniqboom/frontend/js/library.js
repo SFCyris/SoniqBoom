@@ -24,6 +24,7 @@ import { buildCorrectedNote, buildNoMatchHelp, correctedText } from './search_he
 import { openServiceOff, openShareDialog, serviceEntry, shareItems, sharingOn } from './share_link.js';
 import { savableTunes, sourceOffered, exportOptions, logicOffered, midiOffered, midiLabel } from './export_audio.js';
 import { voicesOffered, trackerOffered } from './voices/warm.js';
+import { formatBadgeLabel } from './format_short.js';
 
 // A failed request rejects — an error body (``{detail: …}``) must never pass for
 // data (a windowed chunk stored it and its rows stayed on the shimmer for good).
@@ -1443,7 +1444,24 @@ function _fillTrackRow(tr, t, i) {
   // col-format
   const fmtBadge = cells[10].firstElementChild;
   fmtBadge.className = `fmt-badge fmt-${_fmtClass(t.format)}`;
-  fmtBadge.textContent = t.format || '';
+  // A name too long for the column: its short name, the whole one as the
+  // tooltip and for screen readers (Modern — css/app.css; Retro shows the
+  // whole name as before: format_short.js)
+  const fmtFull = t.format || '';
+  const fmtShort = formatBadgeLabel(fmtFull, t.path);
+  if (fmtShort === fmtFull) {
+    fmtBadge.textContent = fmtFull;
+  } else {
+    const full = document.createElement('span');
+    full.className = 'fmt-full';
+    full.textContent = fmtFull;
+    const short = document.createElement('span');
+    short.className = 'fmt-short';
+    short.setAttribute('aria-hidden', 'true');
+    short.title = fmtFull;
+    short.textContent = fmtShort;
+    fmtBadge.replaceChildren(full, short);
+  }
   // Surround marker (5.1 / 7.1 / …) — only real multichannel PCM audio, never
   // module "voices" (see surroundLabel).  Inline, so the row height stays fixed
   // for the virtual scroll; always toggled so a pooled row reused for a stereo
@@ -1482,6 +1500,10 @@ function _fillTrackRow(tr, t, i) {
 // rating the user changed again while it was in flight — only the newest
 // request owns the cache/cell.  Shared by the row stars and the context menu.
 const _ratingGen = {};
+// A rating was saved: Track Info repaints its Rating row (the average moved).
+function _ratingSaved(trackId) {
+  window.dispatchEvent(new CustomEvent('sb:rating-changed', { detail: { id: trackId } }));
+}
 function _setRowRating(trackId, newRating, ratingTd) {
   const prevRating = _ratingsCache[trackId] || 0;
   const finalRating = (prevRating === newRating) ? 0 : newRating;
@@ -1503,6 +1525,7 @@ function _setRowRating(trackId, newRating, ratingTd) {
     // view — a non-2xx (or a network error) must roll the optimistic change
     // back and tell the user, not vanish.
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    _ratingSaved(trackId);
   }).catch(() => {
     if (_ratingGen[trackId] !== gen) return;  // superseded by a newer rating
     _ratingsCache[trackId] = prevRating;
@@ -3321,7 +3344,7 @@ function _rateTrack(trackId, newRating) {
   fetch(`/api/tracks/${trackId}/rating`, {
     method: 'PUT', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ rating: finalRating }),
-  }).then((res) => { if (!res.ok) throw new Error(`HTTP ${res.status}`); })
+  }).then((res) => { if (!res.ok) throw new Error(`HTTP ${res.status}`); _ratingSaved(trackId); })
     .catch(() => {
       if (_ratingGen[trackId] !== gen) return;  // superseded by a newer rating
       _ratingsCache[trackId] = prevRating;
@@ -3427,7 +3450,7 @@ tbody.addEventListener('keydown', (e) => {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ rating: 0 }),
-      }).catch(() => {});
+      }).then((res) => { if (res.ok) _ratingSaved(t.id); }).catch(() => {});
     }
   }
 });
@@ -4126,7 +4149,7 @@ function _showColMenu(x, y) {
     const empty = _emptyCols.has(cls);
     const shown = cls === 'col-compo' ? !_compoColHidden() : !(_hiddenCols.has(cls) || empty);
     return `
-    <label style="display:flex;align-items:center;gap:8px;padding:5px 14px;cursor:${empty ? 'default' : 'pointer'};font-size:12.5px;color:var(--${empty ? 'text2' : 'text1'});white-space:nowrap"${empty ? ' title="Empty in this list"' : ''}>
+    <label style="display:flex;align-items:center;gap:8px;padding:5px 14px;cursor:${empty ? 'default' : 'pointer'};font-size:var(--fs-12-5, 12.5px);color:var(--${empty ? 'text2' : 'text1'});white-space:nowrap"${empty ? ' title="Empty in this list"' : ''}>
       <input type="checkbox" data-col="${cls}" ${shown ? 'checked' : ''}${empty ? ' disabled' : ''}>
       ${COL_LABELS[cls]}${empty ? ' <span style="font-size:11px">(empty here)</span>' : ''}
     </label>`;

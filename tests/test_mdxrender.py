@@ -214,7 +214,7 @@ def test_reference_scan(name, binary):
     assert info["pdx"] == pdx and info["pdx_found"] == ("1" if pdx else "0")
     d = md.extract(DATA / name, "r").model_dump()
     assert d["title"] == title
-    assert d["duration"] == pytest.approx(min(secs, 180.0), abs=0.01)    # the SID-duration cap
+    assert d["duration"] == pytest.approx(secs, abs=0.01)      # (also past the SID duration, 180 s)
 
 
 @needs_data
@@ -228,7 +228,7 @@ async def test_reference_renders(name, binary):
         secs, peak, pcm = _stats(out)
     finally:
         out.unlink(missing_ok=True)
-    assert secs == pytest.approx(min(_REFERENCE[name][1], 180.0), abs=0.001)
+    assert secs == pytest.approx(_REFERENCE[name][1], abs=0.001)
     assert peak > 5000
     tail = array.array("h")
     tail.frombytes(pcm[-44100 * 4:])                        # the last second: faded out
@@ -472,12 +472,37 @@ def test_the_cache_variant_follows_the_sid_duration(monkeypatch):
     from soniqboom.api import stream
     from soniqboom.config import settings
     monkeypatch.setattr(settings, "sid_default_duration", 180)
-    assert stream._route_variant(Path("a.MDX")) == "mdx180"
+    assert stream._route_variant(Path("a.MDX")) == "mdx180l"
     monkeypatch.setattr(settings, "sid_default_duration", 300)
-    assert stream._route_variant(Path("a.mdx")) == "mdx300"
+    assert stream._route_variant(Path("a.mdx")) == "mdx300l"
     monkeypatch.setattr(settings, "sid_default_duration", 99999)
-    assert stream._route_variant(Path("a.mdx")) == "mdx3600"
+    assert stream._route_variant(Path("a.mdx")) == "mdx3600l"
     assert stream._route_variant(Path("a.s98")) is None              # (zxtune123's key)
+
+
+def _endless_mdx() -> bytes:
+    """An MDX of one channel: notes, then a wait for a sync that never comes
+    (MXDRV's measure gives up at 1200 s)."""
+    voice = bytes([0, 7, 15] + [1] * 4 + [0] * 4 + [31] * 4 + [0] * 8 + [15] * 4)
+    chans = [bytes([0xFD, 0, 0xFB, 15, 0x90, 47]) * 4 + b"\xee"] + [b"\xf1\x00"] * 8
+    at, ptr = 20, []
+    for c in chans:
+        ptr.append(at)
+        at += len(c)
+    return (b"T\r\n\x1a\0" + at.to_bytes(2, "big") + b"".join(x.to_bytes(2, "big") for x in ptr)
+            + b"".join(chans) + voice)
+
+
+@pytest.mark.parametrize("secs,cap,plays", [
+    ("433.965", 435, 433.965),         # longer than the SID duration (180 s): to its end
+    ("81.174", 180, 81.174),
+    ("1200.003", 180, 180.0),          # never ends: the SID duration
+    ("0", 180, 0.0), ("junk", 180, 0.0)])
+def test_where_an_mdx_render_is_cut(monkeypatch, secs, cap, plays):
+    from soniqboom.config import settings
+    monkeypatch.setattr(settings, "sid_default_duration", 180)
+    assert md.mdx_cap({"seconds": secs}) == cap
+    assert md.mdx_seconds({"seconds": secs}) == pytest.approx(plays)
 
 
 @needs_data
@@ -485,9 +510,9 @@ def test_the_cache_variant_follows_the_sid_duration(monkeypatch):
 @pytest.mark.asyncio
 async def test_a_changed_sid_duration_renders_again_and_corrects_the_length(
         monkeypatch, tmp_path, binary):
-    """mirai (433.965 s measured) at a 180 s cap, then 240 s: the second play
-    is a new render of 240 s (not the cached 180 s one), and the stored
-    length follows it; back at 180 s the first render is a cache hit again."""
+    """A song that never ends at a 10 s SID duration, then 20 s: the second
+    play is a new render of 20 s (not the cached 10 s one), and the stored
+    length follows it; back at 10 s the first render is a cache hit again."""
     import asyncio
     import sys
     sys.path.insert(0, str(ROOT / "tests"))
@@ -496,23 +521,22 @@ async def test_a_changed_sid_duration_renders_again_and_corrects_the_length(
     finally:
         sys.path.pop(0)
     from soniqboom.config import settings
-    for f in ("mirai.mdx", "mirai.pdx"):
-        shutil.copy(DATA / f, tmp_path / f)
-    tracks = {"mi": _T("mi", tmp_path / "mirai.mdx", 180.0, fmt="MDX", genre=["Chiptune"])}
+    (tmp_path / "e.mdx").write_bytes(_endless_mdx())
+    tracks = {"mi": _T("mi", tmp_path / "e.mdx", 10.0, fmt="MDX", genre=["Chiptune"])}
     app, fs = _app(monkeypatch, tmp_path, tracks)
     got = []
     async with _client(app) as c:
-        for cap in (180, 240, 180):
+        for cap in (10, 20, 10):
             monkeypatch.setattr(settings, "sid_default_duration", cap)
             r = await c.get("/api/stream/mi", cookies={"sb_session": "x"})
             assert r.status_code == 200, r.text
             i = r.content.find(b"data")
             got.append((r.headers.get("x-cache"), (len(r.content) - i - 8) / (44100 * 4)))
             await asyncio.sleep(0.3)
-    assert got[0][0].startswith("miss") and got[0][1] == pytest.approx(180.0)
-    assert got[1][0].startswith("miss") and got[1][1] == pytest.approx(240.0)
-    assert got[2][0] == "hit" and got[2][1] == pytest.approx(180.0)
-    # the 240 s render corrected the stored length (the scan's was 180 s)
-    assert ("mi", {"duration": 240.0}) in fs.updates
+    assert got[0][0].startswith("miss") and got[0][1] == pytest.approx(10.0)
+    assert got[1][0].startswith("miss") and got[1][1] == pytest.approx(20.0)
+    assert got[2][0] == "hit" and got[2][1] == pytest.approx(10.0)
+    # the 20 s render corrected the stored length (the scan's was 10 s)
+    assert ("mi", {"duration": 20.0}) in fs.updates
     assert sorted(p.stem for p in (tmp_path / "conv" / "psf").rglob("*.wav")) == [
-        "mi__r1__vmdx180", "mi__r1__vmdx240"]
+        "mi__r1__vmdx10l", "mi__r1__vmdx20l"]

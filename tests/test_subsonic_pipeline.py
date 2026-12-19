@@ -226,6 +226,10 @@ def _ref_track_to_song(t: dict, ctx=None) -> dict:
         r = ctx.ratings.get(tid)
         if r:
             out["userRating"] = r
+        avg_of = getattr(ctx.store, "average_rating", None)       # (every account's)
+        avg = avg_of(tid) if callable(avg_of) else None
+        if avg:
+            out["averageRating"] = avg[0]
         st = ctx.starred.get(tid)
         if st:
             out["starred"] = _iso(st)
@@ -433,7 +437,7 @@ def test_xml_endpoint_sweep_matches_elementtree(env, monkeypatch):
     monkeypatch.setattr(S, "_envelope_to_xml", _spy)
     S._ALBUM_LIST_CACHE.update(cat=None)
     env.folder_albums(True)
-    env.store.set_rating("q1", 4)
+    env.store.set_rating("q1", 4, uid="")
     env.store.record_play("q2", uid="u1")
     alb = env.ok("getAlbumList2.view", type="newest", size=50)["albumList2"]["album"]
     calls = [("ping.view", {}), ("getLicense.view", {}), ("getMusicFolders.view", {}),
@@ -657,7 +661,7 @@ def lib(monkeypatch, tmp_path):
     ]
     for r in rows:
         st.upsert_track(r)
-    st.set_rating("tag1", 5)
+    st.set_rating("tag1", 5, uid="u1")
     st.record_play("tag1", at=1_700_000_100, uid="u1")
     st._play_stats.setdefault("u1", {})["comp1"] = {"count": 2}
     st.set_config("subsonic_folder_albums", True)
@@ -884,7 +888,8 @@ def test_folder_album_membership_change_shows_in_cached_songs(lib):
     assert _ordered(again) == _ordered(want)
 
 
-def test_per_user_fields_are_never_cached(lib):
+def test_per_user_fields_are_never_cached(monkeypatch, lib):
+    monkeypatch.setattr("soniqboom.core.user_data.AVERAGE_MIN_RATERS", 1)   # the averaging (threshold: test_ratings_per_user)
     import asyncio
     S._song_memo_clear()
     bob = types.SimpleNamespace(id="u2", username="bob")
@@ -903,14 +908,20 @@ def test_per_user_fields_are_never_cached(lib):
     assert "starred" not in a0 and a0["playCount"] == 2 and "userRating" not in a0
     asyncio.run(subsonic_state.get_state().star("u1", "song", ["comp1"]))
     asyncio.run(subsonic_state.get_state().set_bookmark("u1", "comp1", position=777))
-    lib.set_rating("comp1", 3)
+    lib.set_rating("comp1", 3, uid="u1")
     lib.record_play("comp1", at=1_700_000_999, uid="u1")
     a1 = _song(lib, "comp1")
     assert a1["starred"] and a1["bookmarkPosition"] == 777 and a1["userRating"] == 3
+    assert a1["averageRating"] == 3.0
     assert a1["playCount"] == 3 and a1["played"] == "2023-11-14T22:29:59Z"
     b1 = _song(lib, "comp1", bob)                                 # another user, same memo
     assert "starred" not in b1 and "bookmarkPosition" not in b1
-    assert b1["userRating"] == 3 and b1["playCount"] == 0        # rating library-wide, plays per user
+    # ratings and plays per user; the average is everyone's
+    assert "userRating" not in b1 and b1["averageRating"] == 3.0 and b1["playCount"] == 0
+    lib.set_rating("comp1", 4, uid="u2")
+    a2, b2 = _song(lib, "comp1"), _song(lib, "comp1", bob)
+    assert (a2["userRating"], b2["userRating"]) == (3, 4)
+    assert a2["averageRating"] == b2["averageRating"] == 3.5
 
 
 def test_callers_cannot_corrupt_the_memo(lib):

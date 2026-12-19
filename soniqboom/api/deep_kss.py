@@ -107,11 +107,12 @@ class _Kss(export_deep.Deep):
         from soniqboom.api import stream as _s
         from soniqboom.core import metadata as _md
         from soniqboom.core.silence import wav_audible
+        secs = self.ref.frames / self.ref.rate if self.ref.rate else 0.0
         cmd = [self.binary, *self.args, *kss.mask_args(self.voices[v]),
                "-L", str(self.log.end), str(self.src), str(out)]
         report(0.1)
         async with _s._bg_render_sem.slot(_s.PRIO_AHEAD):
-            await _s._await_renderer(cmd, out, timeout=_md._one_tune_cap() + 60, kind="MGSDRV",
+            await _s._await_renderer(cmd, out, timeout=_md._song_cap(secs) + 60, kind="MGSDRV",
                                      require_audio=False)
         report(1.0)
         if await asyncio.to_thread(wav_audible, out) is False:
@@ -138,7 +139,8 @@ async def prepare(exp, track, ref, src: Path, rate: int) -> "export_deep.Deep | 
     binary = _s._find_renderer(_s.settings.kssrender_path, "kssrender")
     if not binary or exp.idx or not await asyncio.to_thread(tool_ok, binary):
         return None                                     # (an MGSDRV song is one tune)
-    args = _md.mgs_render_args()
+    secs = ref.frames / ref.rate if ref.rate else 0.0   # (the play's render: its length)
+    args = _md.mgs_render_args(secs)
     work = exp.work / KEY
     await asyncio.to_thread(work.mkdir, exist_ok=True)
     logf = work / "registers.txt"
@@ -146,7 +148,7 @@ async def prepare(exp, track, ref, src: Path, rate: int) -> "export_deep.Deep | 
         # the play's command once more, its register writes logged (-i: no audio)
         cmd = [binary, "-i", *args, "-n", str(logf), str(src)]
         async with _s._bg_render_sem.slot(_s.PRIO_AHEAD):
-            await _s._await_renderer(cmd, logf, timeout=_md._one_tune_cap() + 60, kind="MGSDRV",
+            await _s._await_renderer(cmd, logf, timeout=_md._song_cap(secs) + 60, kind="MGSDRV",
                                      require_audio=False)
         lg = kss.read_log(await asyncio.to_thread(logf.read_bytes))
         await asyncio.to_thread(lambda: logf.unlink(missing_ok=True))

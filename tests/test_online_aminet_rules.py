@@ -373,17 +373,17 @@ async def test_a_member_reopened_under_its_new_name_keeps_its_user_data(env):
     row = dict(store._tracks[new], id=old, path=cat.track_path("techn/Two.zip::mod.Opus"))
     store.delete_track_ids([new])
     store.upsert_tracks_batch([row])
-    store.set_rating(old, 4)
+    store.set_rating(old, 4, uid="")
     store.record_play(old, uid="")
-    store.set_rating(tid, 2)
+    store.set_rating(tid, 2, uid="")
     store.create_playlist("pl", "Mix", [tid, old])
     st = await cat.reapply()                            # one entry again (parked)
     assert st["state"] == "ready" and old not in store._tracks
     assert old in (store.get_config(PARKED_PLAYLIST_IDS) or [])
     await _play(tid)                                    # opened by the current rules
     assert new in store._tracks and old not in store._tracks
-    assert store.get_rating(new) == 4 and store.get_play_stats(new, uid="")["count"] == 1
-    assert store.get_rating(old) == 0 and store.get_rating(tid) == 2
+    assert store.get_rating(new, uid="") == 4 and store.get_play_stats(new, uid="")["count"] == 1
+    assert store.get_rating(old, uid="") == 0 and store.get_rating(tid, uid="") == 2
     assert store._playlists["pl"]["track_ids"] == [tid, new]
     assert old not in (store.get_config(PARKED_PLAYLIST_IDS) or [])
 

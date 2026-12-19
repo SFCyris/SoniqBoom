@@ -596,6 +596,10 @@ async def test_midi_streams_to_the_web_ui_but_not_to_a_client_needing_a_length(
         assert r.headers["x-cache"] == "miss-progressive"
         assert r.headers["x-render-length"] == "unknown"
         assert "content-length" not in r.headers               # chunked
+        # no byte ranges promised: one of a render of unknown length waits for
+        # its end, and Firefox (which reconnects with ``bytes=N-`` when told
+        # "bytes") stopped after the first 128 KB until then
+        assert r.headers["accept-ranges"] == "none"
         assert r.content[:4] == b"RIFF" and r.content[40:44] == b"\xff\xff\xff\xff"
         for _ in range(100):                 # the cache takes the file just after
             st = (await c.get("/api/stream/mi0/render-status")).json()
@@ -606,6 +610,10 @@ async def test_midi_streams_to_the_web_ui_but_not_to_a_client_needing_a_length(
         cached = await conversion_cache.get_cached(stream._ck("mi0", "midi", 0, str(SOUNDFONT)))
         assert cached is not None and _pcm(cached.read_bytes()) == r.content[44:]
         assert abs(st["duration_seconds"] - (cached.stat().st_size - 44) / 176400) < 1e-6
+        # the finished file has byte ranges (the player moves to it, then seeks)
+        r = await c.get("/api/stream/mi0?r=1", cookies={"sb_session": "x"},
+                        headers={"User-Agent": CHROME, "Range": "bytes=1000-1999"})
+        assert r.status_code == 206 and r.headers["accept-ranges"] == "bytes"
         # a Subsonic-style client waits for the finished file (exact length)
         r = await c.get("/api/stream/mi1?u=a&p=b")
         assert r.headers["x-cache"] == "miss" and "content-length" in r.headers

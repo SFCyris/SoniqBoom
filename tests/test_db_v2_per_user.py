@@ -130,12 +130,14 @@ def test_a_v1_database_is_backed_up_then_converted_to_the_oldest_admin(tmp_path,
     # The new snapshot: V2, the flat data under the legacy owner (sfc, the
     # oldest ADMIN — not the older readonly account), the AOF folded in.
     snap = json.loads((tmp_path / "library.json").read_text())
-    assert snap["db_version"] == DB_VERSION == 2
+    assert snap["db_version"] == DB_VERSION == 3
     assert snap["play_stats"] == {SFC: {"t1": {"count": 3, "last_played": 100},
                                         "t2": {"count": 1, "last_played": 200}}}
     assert [e["track_id"] for e in snap["history"][SFC]] == ["t1", "t2"]
     assert set(snap["history"]) == {SFC}
-    assert snap["ratings"] == {"t1": 4, "t3": 2}                 # ratings stay library-wide
+    # (V3: the shared ratings are every account's own copy)
+    assert snap["ratings"] == {u: {"t1": 4, "t3": 2} for u in (SFC, LATE_ADMIN, READER)}
+    assert "rating_copy_users" not in snap["config"]
     assert snap["config"][OWNER_CONFIG_KEY] == SFC and snap["config"]["x"] == 1
     # No V1 record is left in the AOF.
     assert all(isinstance(r.get("uid"), str) for r in _aof_records(tmp_path)
@@ -182,7 +184,7 @@ def test_a_crash_after_the_backup_converts_again_at_the_next_start(tmp_path, fre
 
     persistence.init_persistence(tmp_path)                        # the next start
     snap = json.loads((tmp_path / "library.json").read_text())
-    assert snap["db_version"] == 2
+    assert snap["db_version"] == DB_VERSION
     assert snap["play_stats"][SFC]["t2"]["count"] == 1            # once, not twice
     assert snap["play_stats"][SFC]["t1"]["count"] == 3
     assert len(snap["history"][SFC]) == 2
@@ -203,8 +205,8 @@ def test_a_crash_after_the_v2_write_before_the_aof_drop_counts_nothing_twice(
     with pytest.raises(_Died):
         persistence.init_persistence(tmp_path)
     monkeypatch.undo()
-    # V2 snapshot written, the V1 records still in the AOF — but held by its mark.
-    assert json.loads((tmp_path / "library.json").read_text())["db_version"] == 2
+    # V3 snapshot written, the V1 records still in the AOF — but held by its mark.
+    assert json.loads((tmp_path / "library.json").read_text())["db_version"] == DB_VERSION
     assert (tmp_path / "library.aof").stat().st_size > 0
     persistence.init_persistence(tmp_path)
     assert len(_backups(tmp_path)) == 1                           # nothing left to convert
@@ -392,8 +394,8 @@ def _ops_script(st: TrackStore) -> None:
     st.push_history({"track_id": "t0", "ts": 10}, uid="alice")
     st.push_history({"track_id": "t1", "ts": 5}, uid="bob")
     st.push_history({"track_id": "t2", "ts": 3}, uid="")
-    st.set_rating("t0", 5)
-    st.set_rating("t3", 1)
+    st.set_rating("t0", 5, uid="")
+    st.set_rating("t3", 1, uid="")
     st.record_play("t3", uid="bob")
     st.remap_track_ids({"t0": "n0"})
     st.remap_track_ids({"t3": "n0", "t1": "n1"}, keep_both=True)
@@ -484,15 +486,15 @@ def test_keep_both_applies_per_user_and_per_container():
     """HVSC's two copies: where the target has its own (a rating, one user's
     plays), both keep theirs; another user's plays still move."""
     st = _lib_store()
-    st.set_rating("t0", 5)
-    st.set_rating("n0", 2)
+    st.set_rating("t0", 5, uid="")
+    st.set_rating("n0", 2, uid="")
     st.record_play("t0", uid="alice")
     st.record_play("n0", uid="alice")                              # alice played both copies
     st.record_play("t0", uid="bob")                                # bob only the old one
     st.push_history({"track_id": "t0", "ts": 1}, uid="alice")
     st.push_history({"track_id": "t0", "ts": 1}, uid="bob")
     st.remap_track_ids({"t0": "n0"}, keep_both=True)
-    assert st.get_rating("t0") == 5 and st.get_rating("n0") == 2          # nothing overwritten
+    assert st.get_rating("t0", uid="") == 5 and st.get_rating("n0", uid="") == 2          # nothing overwritten
     assert st.get_play_stats("t0", uid="alice")["count"] == 1
     assert st.get_play_stats("n0", uid="alice")["count"] == 1
     assert st.get_history(5, uid="alice")[0]["track_id"] == "t0"          # stays with her plays
@@ -681,7 +683,8 @@ def test_deleting_a_user_drops_their_plays_and_history(monkeypatch, tmp_path):
     assert "alice" not in st._play_stats and "alice" not in st._history
     assert st.get_play_stats("t0", uid="bob")["count"] == 1
     assert aof == [("delete_user_data", {"uid": "alice"})]
-    assert st.delete_user_data("alice") == {"play_stats": 0, "history": 0}   # (no record again)
+    assert st.delete_user_data("alice") == {"play_stats": 0, "history": 0,
+                                            "ratings": 0}                  # (no record again)
     assert len(aof) == 1
 
 
@@ -746,7 +749,7 @@ def test_the_health_endpoint_reports_the_database_version():
     req = Request({"type": "http", "method": "GET", "path": "/api/health", "headers": [],
                    "client": ("127.0.0.1", 5000), "query_string": b""})
     body = asyncio.run(main.health(req))
-    assert body["db_version"] == DB_VERSION == 2
+    assert body["db_version"] == DB_VERSION == 3
     req = Request({"type": "http", "method": "GET", "path": "/api/health", "headers": [],
                    "client": ("192.0.2.7", 5000), "query_string": b""})
     assert asyncio.run(main.health(req))["db_version"] is None    # (as ``version``)
@@ -1068,11 +1071,11 @@ def test_the_upgrade_check_skips_v2_records_unparsed(tmp_path, monkeypatch):
     parsed = []
     real = persistence.loads_json
     monkeypatch.setattr(persistence, "loads_json", lambda raw: parsed.append(1) or real(raw))
-    assert persistence._needs_upgrade(tmp_path, {"db_version": 2}) is None
+    assert persistence._needs_upgrade(tmp_path, {"db_version": DB_VERSION}) is None
     assert parsed == []
     with open(tmp_path / "library.aof", "a") as f:                # one V1 record at the end
         f.write(json.dumps({"op": "record_play", "ts": 5, "id": "x"}) + "\n")
-    assert persistence._needs_upgrade(tmp_path, {"db_version": 2}) == 1
+    assert persistence._needs_upgrade(tmp_path, {"db_version": DB_VERSION}) == 1
     assert len(parsed) == 1
 
 

@@ -178,7 +178,9 @@ def test_an_old_snapshot_and_aof_replay_as_before(tmp_path):
     _lib(tmp_path, play_stats={"": {"t1": {"count": 3, "last_played": 5}}})
     _aof(tmp_path, _play("t1", 10), {"op": "set_rating", "ts": 1, "id": "t2", "rating": 4})
     state = _boot(tmp_path)
-    assert _count(state, "t1") == 4 and state["ratings"] == {"t2": 4}
+    # (the record of a version before per-user ratings: no account yet — the
+    # no-user bucket's)
+    assert _count(state, "t1") == 4 and state["ratings"] == {"": {"t2": 4}}
 
 
 def test_the_new_snapshot_reads_with_the_old_reader(tmp_path):
@@ -253,7 +255,8 @@ def test_the_bundled_apps_merge_runs_in_a_child_process(tmp_path):
     """The merge itself (the parse + encode that held the GIL) runs in a
     child forked from the forkserver; its log lines come back."""
     _lib(tmp_path)
-    _aof(tmp_path, _play("t1", 10), {"op": "set_rating", "ts": 1, "id": "t1", "rating": 3})
+    _aof(tmp_path, _play("t1", 10),
+         {"op": "set_rating", "ts": 1, "id": "t1", "rating": 3, "uid": ""})
     with open(tmp_path / "library.aof", "a") as f:
         f.write("{corrupt\n")
     res = merger._run_merge_child(tmp_path)
@@ -262,7 +265,7 @@ def test_the_bundled_apps_merge_runs_in_a_child_process(tmp_path):
     assert n == 2
     assert any("Skipping corrupt AOF line" in msg for _name, _lvl, msg in records)
     state = _boot(tmp_path)
-    assert _count(state, "t1") == 1 and state["ratings"] == {"t1": 3}
+    assert _count(state, "t1") == 1 and state["ratings"] == {"": {"t1": 3}}
     assert (tmp_path / "library.aof").stat().st_size == 0
 
 
