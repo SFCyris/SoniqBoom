@@ -219,7 +219,8 @@ test('every group list\'s drill gets a Back to the list as it was', () => {
 });
 
 test('the album grid choice is kept (sb_grid_view), hiding its key does not reset it', () => {
-  assert.match(SRC, /let _gridView = \(\(\) => \{ try \{ return localStorage\.getItem\('sb_grid_view'\) === '1'; \}/);
+  // (UX8 D23: the grid unless this browser saved the list — "0")
+  assert.match(SRC, /let _gridView = \(\(\) => \{ try \{ return localStorage\.getItem\('sb_grid_view'\) !== '0'; \} catch \(_\) \{ return true; \}/);
   const hide = SRC.match(/function _hideGridToggle\(\) \{[\s\S]*?\n\}/)[0];
   assert.doesNotMatch(hide, /_gridView = false/);
   assert.match(SRC, /localStorage\.setItem\(_GRID_KEY, _gridView \? '1' : '0'\)/);

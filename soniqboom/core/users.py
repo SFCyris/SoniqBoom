@@ -1823,6 +1823,26 @@ class UserStore:
                  f"{len(spec['roots'])} folder(s), {len(spec['collections'])} collection(s)")
         return user
 
+    def set_prefs(self, user_id: str, patch: dict) -> dict:
+        """Merge ``patch`` into the account's preferences (``User.prefs``;
+        keys and values ``models.user.PREFS`` allows — a ``None`` value
+        resets its key — ValueError for any other, KeyError for no such
+        account) and answer them all (``prefs_view``).  Under the store's
+        lock: two patches of different keys keep both."""
+        from soniqboom.models.user import check_prefs_patch, normalize_prefs, prefs_view
+        patch = check_prefs_patch(patch)
+        with self._lock:
+            user = self._users.get(user_id)
+            if not user:
+                raise KeyError(user_id)
+            merged = dict(user.prefs or {})
+            merged.update(patch)
+            user.prefs = normalize_prefs(merged)
+            out = prefs_view(user.prefs)
+        if patch:
+            self._save()
+        return out
+
     def _revoke_app_password(self, user: User) -> None:
         """Revoke ``user``'s generated Subsonic app password (caller holds
         ``_lock``): kept as "" — token sign-in off, as after a removal."""

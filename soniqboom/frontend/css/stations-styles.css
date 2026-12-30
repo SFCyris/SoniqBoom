@@ -442,14 +442,15 @@ a.st-chip-link:focus-visible { outline: 2px solid var(--state-focus); outline-of
 :root[data-ui-style="retro"] .st-live-badge {
   left: auto; right: -6px; top: -6px; border-radius: 3px; padding: 2px 7px;
   font-family: var(--st-face); letter-spacing: 0.14em;
-  background: #2a0b08; color: #ff6a4d; border: 1px solid #000;
-  box-shadow: 0 0 10px rgba(255,75,43,0.45), inset 0 0 6px rgba(255,75,43,0.35);
+  background: #0a2412; color: #48f07a; border: 1px solid #000;
+  box-shadow: 0 0 10px rgba(72,240,122,0.35), inset 0 0 6px rgba(72,240,122,0.25);
 }
-:root[data-ui-style="retro"] .st-live-badge::before { background: #ff4b2b; box-shadow: 0 0 6px #ff4b2b; }
+/* (green: a signal lamp — the Retro lamp legend; red is for an alert) */
+:root[data-ui-style="retro"] .st-live-badge::before { background: #48f07a; box-shadow: 0 0 6px #48f07a; }
 :root[data-ui-style="retro"] #st-now[data-state="paused"] .st-live-badge,
-:root[data-ui-style="retro"] #st-now[data-state="connecting"] .st-live-badge { background: #1a1210; color: #b88f86; box-shadow: none; }
+:root[data-ui-style="retro"] #st-now[data-state="connecting"] .st-live-badge { background: #101a13; color: #8fb89a; box-shadow: none; }
 :root[data-ui-style="retro"] #st-now[data-state="paused"] .st-live-badge::before,
-:root[data-ui-style="retro"] #st-now[data-state="connecting"] .st-live-badge::before { background: #0b0b0c; box-shadow: 0 0 0 1px rgba(184,143,134,0.45); }
+:root[data-ui-style="retro"] #st-now[data-state="connecting"] .st-live-badge::before { background: #0b0b0c; box-shadow: 0 0 0 1px rgba(143,184,154,0.45); }
 /* The display window: VFD on dark glass, in both themes */
 :root[data-ui-style="retro"] .st-np-main {
   padding: 12px 14px 10px; border-radius: 6px;
@@ -687,3 +688,10 @@ a.st-chip-link:focus-visible { outline: 2px solid var(--state-focus); outline-of
   .st-np-side { flex-direction: row; justify-content: space-between; align-items: center; }
 }
 
+
+/* ── My radio (UX8): stations from the account's own library ────────────────
+   js/stations.js _renderMine — the station card's shape, a glyph per kind;
+   the running session's card is .playing (no meter: it is not a live
+   stream). */
+.st-mine-card .st-mine-art { font-size: 28px; }
+.st-mine-card.is-starting { opacity: 0.6; cursor: progress; }

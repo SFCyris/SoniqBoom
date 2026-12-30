@@ -15,7 +15,7 @@
 
 <p align="center">
   <a href="https://github.com/SFCyris/SoniqBoom/blob/main/LICENSE"><img src="https://img.shields.io/badge/license-AGPL--3.0--or--later-blue.svg" alt="License: AGPL-3.0-or-later"></a>
-  <a href="https://github.com/SFCyris/SoniqBoom/releases/latest"><img src="https://img.shields.io/badge/release-v2.5.1-blue.svg" alt="Latest release: v2.5.1"></a>
+  <a href="https://github.com/SFCyris/SoniqBoom/releases/latest"><img src="https://img.shields.io/badge/release-v2.5.5-blue.svg" alt="Latest release: v2.5.5"></a>
   <a href="https://github.com/SFCyris/SoniqBoom/pkgs/container/soniqboom"><img src="https://img.shields.io/badge/ghcr.io-soniqboom-2496ED?logo=docker&logoColor=white" alt="Docker image on GHCR"></a>
   <a href="https://www.python.org/downloads/"><img src="https://img.shields.io/badge/python-3.11%2B-blue.svg" alt="Python 3.11+"></a>
 </p>
@@ -34,63 +34,84 @@
 A free music server you run at home and play from any browser on your network.
 
 - **Plays your whole library:** FLAC, ALAC, MP3, DSD and the rest, plus SID, tracker modules, Amiga, console chip music, AdLib and MIDI.
+- **Something to play right away:** more than 400,000 tunes from HVSC, Modland, Aminet and scene.org. A tune downloads when you play it or open its Track Info.
 - **Takes tunes apart:** mute or solo voices, and save stems, MIDI or a Logic Pro project.
 - **Private:** no cloud, no account, no telemetry.
-- **Runs on** macOS and Linux, or in Docker (Raspberry Pi, home server, Windows).
+- **Runs on** macOS and Linux, or in Docker (Raspberry Pi, home server).
 
 <p align="center">
-  <img src="images/demo-player.gif" alt="SoniqBoom in action in the Retro hi-fi style — browsing and playing a music library in the browser" width="820">
+  <img src="images/demo-retro.gif" alt="SoniqBoom in the Retro hi-fi style: Rob Hubbard's Commando plays off a floppy, the Piano tab shows each voice's notes, one voice plays solo, an Amiga module follows with its pattern, and Home offers a radio per platform" width="840">
 </p>
 
 ---
 
-## Install (macOS / Linux)
+## Try it
+
+No music at hand? The online collections are enough to start with. They load in the background, and their tunes appear within minutes of the first start.
+
+### Docker
+
+```bash
+docker run -d --name soniqboom \
+  -p 8080:8080 \
+  -v soniqboom-data:/data \
+  --restart unless-stopped \
+  --stop-timeout 90 \
+  ghcr.io/sfcyris/soniqboom:latest
+```
+
+```bash
+docker logs soniqboom 2>&1 | grep "First-run setup code" | tail -n 1
+```
+
+- Open the link from that log line (nothing yet? The server is still starting: run it again) and create your admin login. The link works for 24 hours.
+- Home's **First start** then takes you to a first tune in three steps, each with **Skip**.
+- **Your own music:** `docker stop soniqboom && docker rm soniqboom`, then run the first command again with the line `-v /path/to/your/music:/music:ro \` above the image name. Your login and settings stay in the `soniqboom-data` volume. Then gear → **Music folders** → add `/music`.
+- Compose, HTTPS, updates, backups and every option: **[DEPLOY.md](DEPLOY.md)**.
+
+<details>
+<summary>More about the Docker image</summary>
+
+- On another machine, use the server's address in place of `localhost` in the setup link; behind another mapped host port, that port in place of `8080`. Until an administrator exists, SoniqBoom refuses everything but its first-run page.
+- Or create the administrator in the terminal: `docker exec -it soniqboom soniqboom-setadm --setup-admin`.
+- **No terminal:** `SONIQBOOM_ADMIN_USER` with `SONIQBOOM_ADMIN_PASSWORD_FILE` (a Docker secret) or `SONIQBOOM_ADMIN_PASSWORD` creates the first administrator at the first start — in Compose under `environment:` (the file as a secret), with `docker run` as `-e` options and a mounted file. Read only while no administrator exists; never a password reset.
+- **Compose:** `docker-compose.yml` pulls this image: `docker compose up -d`. It has the admin and secret lines, commented out.
+- Multi-arch image (x86-64 and ARM64). Tags: `latest`, `<major>.<minor>`, `<major>.<minor>.<patch>`.
+- Everything that must persist lives on `/data`.
+- First start switches on the online collections and downloads the scene information, SoundFonts and game-title lists. Opt out with `-e SONIQBOOM_COLLECTIONS=no`, `-e SONIQBOOM_SCENE_INFO=no`, `-e SONIQBOOM_SOUNDFONTS=no` or `-e SONIQBOOM_GAME_TITLES=no`.
+- **Update:** `docker pull`, then re-create the container with the same command. With [Watchtower](DEPLOY.md#updating-to-a-newer-version) in your compose file, gear → About upgrades in one click.
+</details>
+
+### macOS / Linux
 
 ```bash
 curl -LO https://github.com/SFCyris/SoniqBoom/releases/latest/download/soniqboom-latest.zip
 unzip soniqboom-latest.zip && cd soniqboom-*/
 bash install.sh     # installs Python, ffmpeg and the retro players; asks for your admin login
-                    # (or create it later in the browser with the setup code from the log)
+                    # and offers the online collections: press Enter for yes
 bash run.sh         # starts the server
 ```
 
-- Open **<http://localhost:8080>** and sign in.
+- Open **<http://localhost:8080>**, sign in and follow Home's **First start** to a first tune.
+- **Your own music:** gear icon → add a music folder: local, or an **FTP / SMB / WebDAV** share or web folder (no mounting). A scan takes about 2 minutes per 50,000 tracks.
+- **Update:** gear → About → **Upgrade**.
+
+<details>
+<summary>More about the installer and updates</summary>
+
 - `install.sh` may ask for your computer password to install packages.
+- Without an admin login from the installer, create it in the browser with the setup code from the log.
 - It also offers the **online collections** (Modland, HVSC, Aminet, scene.org) and the **scene information** (HVSC song lengths, Modland checksums, UADE song database, Demozoo; about 250 MB). Press Enter for yes. Run without a terminal, a new install adds both without asking; `--no-collections --no-scene-info` leaves them out.
 - Bare Linux box? Install `curl unzip git` first.
 - Re-running `bash install.sh` is safe: it adds what's missing. libopenmpt, uade, sc68, AdPlug, FluidSynth, lhasa and libgme get the Docker image's versions (Linux: built from source, else the distribution's package, where there is one, with a warning; macOS: an older Homebrew package is upgraded).
-- **Update:** gear → About → **Upgrade** (ZIP and git installs; services and modified clones update by hand). It checks the release's SHA-256 and rolls back by itself if the new version doesn't start.
+- **Update:** gear → About → **Upgrade** (ZIP and git installs; services and modified clones update by hand). It checks the release's SHA-256 and rolls back by itself if the new version doesn't start. New or changed players are then built in the background; About names any that need `bash install.sh`.
+</details>
 
-## Docker
+### On your phone
 
-```bash
-docker run -d --name soniqboom \
-  -p 8080:8080 \
-  -v /path/to/your/music:/music:ro \
-  -v soniqboom-data:/data \
-  --restart unless-stopped \
-  --stop-timeout 90 \
-  ghcr.io/sfcyris/soniqboom:latest
+Open `http://<your server's IP address>:8080` (`localhost` works only on the server itself; [how to find the address](DEPLOY.md#step-3--connect-from-your-phone-or-another-computer)). Desktop Home shows a QR code for the phone once you open it at that address. Subsonic apps sign in with your user name and password, or an app password.
 
-# create the admin login (it asks for a name and a password):
-# until an administrator exists, SoniqBoom refuses everything but its first-run page
-docker exec -it soniqboom soniqboom-setadm --setup-admin
-```
-
-- Open **<http://localhost:8080>** and sign in. Or skip the last command: the first page then creates the administrator with the one-time setup code from `docker logs soniqboom 2>&1 | grep "First-run setup code"`.
-- Multi-arch image (x86-64 and ARM64). Tags: `latest`, `<major>.<minor>`, `<major>.<minor>.<patch>`.
-- Everything that must persist lives on `/data`.
-- First start switches on the online collections and downloads the scene information, SoundFonts and game-title lists. Opt out with `-e SONIQBOOM_COLLECTIONS=no`, `-e SONIQBOOM_SCENE_INFO=no`, `-e SONIQBOOM_SOUNDFONTS=no` or `-e SONIQBOOM_GAME_TITLES=no`.
-- **Update:** `docker pull`, then re-create the container with the same command. With [Watchtower](DEPLOY.md#updating-to-a-newer-version) in your compose file, gear → About upgrades in one click.
-- Compose, HTTPS, backups and every option: **[DEPLOY.md](DEPLOY.md)**.
-
-## First steps
-
-1. Sign in with the admin login you created.
-2. Gear icon → add a music folder: local, or an **FTP / SMB / WebDAV** share or web folder (no mounting).
-3. Wait for the scan (about 2 minutes per 50,000 tracks).
-
-The full guide is built in: **📖** in the header, or <http://localhost:8080/manual/>. Press **?** for keyboard shortcuts.
+The full guide is built in: **📖** in the header, or [read it online](https://sfcyris.github.io/SoniqBoom/manual/index.html). Press **?** for keyboard shortcuts.
 
 ---
 
@@ -123,9 +144,10 @@ The full guide is built in: **📖** in the header, or <http://localhost:8080/ma
 
 ### A complete music server
 
+- **Home:** a start page with a resume card, things to try, platform radio, rediscoveries and what's new, for your own music, the online collections or both.
 - **Fast:** the whole library is held in RAM for browsing and search.
 - **Plays your files untouched:** MP3, FLAC, WAV, Ogg and Opus stream as they are, AAC and ALAC wherever the browser decodes them; the rest is converted.
-- **Listening:** 10-band EQ, ReplayGain levelling, crossfade, smart playlists, Instant Mix radio, "more like this", synced lyrics.
+- **Listening:** 10-band EQ, ReplayGain / Sound Check / measured-loudness levelling, crossfade, smart playlists, Instant Mix radio, "more like this", synced lyrics.
 - **Internet radio:** a curated scene station pack (SceneSat, Nectarine, SLAY Radio, Kohina …) plus the Radio Browser directory.
 - **Everywhere:** phone and iPad page, OpenSubsonic API (Amperfy, Symfonium, DSub …), multi-room sync, AirPlay / Chromecast / DLNA casting *(Beta)*, a DLNA Media Server *(Beta)*.
 - **Sharing:** share links with an embeddable player, and [channels](https://sfcyris.github.io/SoniqBoom/manual/use-cases.html#web-radio) (a playlist as a 24/7 radio stream).
@@ -134,8 +156,9 @@ The full guide is built in: **📖** in the header, or <http://localhost:8080/ma
 - **Two looks:** Modern and Retro hi-fi, which shows the tune on its floppy, tape or cartridge.
 
 <p align="center">
-  <img src="images/ui-modern.png" alt="The library in the Modern style, with the player bar playing a 22-channel tracker module and the Pulse level meter under the title" width="490">
-  <img src="images/ui-retro.png" alt="The same view in the Retro hi-fi style, with the module on a 3½-inch floppy in the player bar's corner" width="490">
+  <img src="images/ui-modern.png" alt="The Modern style: Rob Hubbard's Commando playing from the playlist Chip classics, with the cover and the Pulse level meter in the player bar" width="49%">
+  <img src="images/ui-retro.png" alt="The same moment in the Retro hi-fi style: the tune on its 5¼-inch floppy, LED level columns, an amber waveform and a taped playlist cover" width="49%">
+  <br><sub>The same tune, the same moment: Modern (left) and Retro hi-fi (right).</sub>
 </p>
 
 ---

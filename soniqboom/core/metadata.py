@@ -1322,6 +1322,65 @@ def _vorbis_total(g, pair: str, *keys: str) -> "int | None":
     return t
 
 
+def soundcheck_of(raw) -> "tuple[float, float] | None":
+    """``(gain dB, peak)`` of an iTunes Sound Check value (``iTunNORM``: 10
+    hex words, Apple's undocumented layout as worked out by others).  Words
+    1–2 are the left / right adjustment on a 1/1000 W scale (1000 = 0 dB,
+    gain = −10·log₁₀(v / 1000); the larger — the quieter result — wins),
+    words 7–8 the left / right peak as a 16-bit sample (32768 = full scale;
+    0 when absent or not believable).  None for anything else."""
+    try:
+        w = [int(x, 16) for x in str(raw).split()]
+    except (TypeError, ValueError):
+        return None
+    if len(w) < 10 or max(w[0], w[1]) <= 0:
+        return None
+    gain = round(-10 * math.log10(max(w[0], w[1]) / 1000), 2) + 0.0   # (no −0.0)
+    peak = max(w[6], w[7]) / 32768
+    if not -60.0 <= gain <= 30.0:                 # (not a level a player applies)
+        return None
+    if not 0.0 < peak <= 4.0:                     # (garbage: no peak — never a −60 dB cap)
+        peak = 0.0
+    return gain, round(peak, 6)
+
+
+def _soundcheck_fields(raw) -> dict:
+    sc = soundcheck_of(raw)
+    return {} if sc is None else {"soundcheck_gain": sc[0],
+                                  "soundcheck_peak": sc[1] if sc[1] > 0 else None}
+
+
+def soundcheck_of_file(path) -> dict:
+    """``{"soundcheck_gain", "soundcheck_peak"}`` read from an MP3's ID3 or an
+    MP4's freeform ``iTunNORM``, or {} (none, unreadable).  Blocking."""
+    out = _soundcheck_file_read(path)
+    return {k: v for k, v in out.items() if k != "soundcheck_read"}
+
+
+def _soundcheck_file_read(path) -> dict:
+    try:
+        ext = Path(path).suffix.lower()
+        if ext in (".m4a", ".m4b", ".mp4"):
+            from mutagen.mp4 import MP4
+            tags = MP4(str(path)).tags or {}
+            for k, v in tags.items():
+                if (isinstance(k, str) and k.startswith("----:") and v
+                        and k.split(":", 2)[-1].lower() == "itunnorm"):
+                    x = v[0]
+                    return {"soundcheck_read": True,
+                            **_soundcheck_fields(bytes(x).decode("latin-1")
+                                                 if isinstance(x, (bytes, bytearray)) else x)}
+            return {"soundcheck_read": True}
+        from mutagen.id3 import ID3, ID3NoHeaderError
+        try:
+            tags = ID3(str(path), load_v1=False)
+        except ID3NoHeaderError:
+            return {"soundcheck_read": True}
+        return {k: v for k, v in _replaygain_from_id3(tags).items() if k.startswith("soundcheck_")}
+    except Exception:                                   # noqa: BLE001
+        return {}
+
+
 def _replaygain_from_id3(tags) -> dict:
     """Pull ReplayGain fields out of an ID3 (MP3) tag object.
 
@@ -1352,6 +1411,17 @@ def _replaygain_from_id3(tags) -> dict:
             val = parser(raw)
             if val is not None:
                 out[f"replaygain_{dst}"] = val
+    except Exception:
+        pass
+    try:
+        # iTunes Sound Check: a COMM (iTunes) or TXXX frame described
+        # "iTunNORM" (any case).  ``soundcheck_read``: the tag was looked for.
+        if hasattr(tags, "getall"):
+            out["soundcheck_read"] = True
+            for frame in [*tags.getall("COMM"), *tags.getall("TXXX")]:
+                if str(getattr(frame, "desc", "")).lower() == "itunnorm" and frame.text:
+                    out.update(_soundcheck_fields(frame.text[0]))
+                    break
     except Exception:
         pass
     return out
@@ -2173,6 +2243,11 @@ def _mp4(path: Path, track_id: str) -> dict:
     d.update(_replaygain_from_vorbis(
         {k: [x.decode("utf-8", "replace") if isinstance(x, bytes) else str(x) for x in v]
          for k, v in freeform.items()}))
+    norm = freeform.get("itunnorm")
+    d["soundcheck_read"] = True
+    if norm:                                    # iTunes Sound Check
+        x = norm[0]
+        d.update(_soundcheck_fields(x.decode("latin-1") if isinstance(x, bytes) else x))
     return d
 
 

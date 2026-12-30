@@ -183,7 +183,9 @@ function setStopAtEnd(S) {
   S.calls = [];
   const api = new Function('S', `
     let _stopAtEnd = false, _xf = S.xf, _endlessOn = S.endless, _stationMode = false, _extAudio = false;
+    let _passStop = null, _playSeq = 7;
     const _track = { duration: S.len };
+    ${fnText('_endlessStopPlan')}
     const _armStopAtEnd = (on) => { _stopAtEnd = !!on; };
     const _cancelCrossfade = () => S.calls.push('cancelXf');
     const _dropNextPreload = () => S.calls.push('dropPreload');
@@ -192,7 +194,8 @@ function setStopAtEnd(S) {
     const _cueAfterStop = () => { _stopAtEnd = false; S.calls.push('stopNow'); };
     const emit = (n, d) => S.calls.push([n, d]);
     ${fnText('setStopAtEnd')}
-    return { setStopAtEnd, get armed() { return _stopAtEnd; }, get endless() { return _endlessOn; } };`)(S);
+    return { setStopAtEnd, get armed() { return _stopAtEnd; }, get endless() { return _endlessOn; },
+             get passStop() { return _passStop; } };`)(S);
   return api;
 }
 
@@ -210,16 +213,71 @@ test('arming drops a fade not yet handed over and the preload; a running crossfa
   assert.equal(b.calls.filter((c) => Array.isArray(c) && c[0] === 'stopatendchange').length, 1);
 });
 
-test('arming an endless tune: back to its own length — or, past it, a stop at once', () => {
+test('arming an endless tune: back to its own length — past it, the end of its pass; length unknown, the render\'s end (D32)', () => {
   const a = { xf: null, endless: true, len: 200, at: 120 };
   setStopAtEnd(a).setStopAtEnd(true);
   assert.deepEqual(a.calls.find((c) => Array.isArray(c) && c[0] === 'endless'), ['endless', false, 120]);
+  // past its length: it keeps looping, armed, to the end of the pass it is in (2 × 200 s)
   const b = { xf: null, endless: true, len: 200, at: 260 };
   const x = setStopAtEnd(b);
   x.setStopAtEnd(true);
-  assert.ok(b.calls.includes('stopNow'));
-  assert.equal(x.endless, false);
-  assert.equal(x.armed, false);
+  assert.ok(!b.calls.includes('stopNow'), 'never a stop at once');
+  assert.equal(x.endless, true);
+  assert.equal(x.armed, true);
+  assert.deepEqual(x.passStop, { seq: 7, sec: 400, len: 200 });
+  // a disarm drops that stop
+  x.setStopAtEnd(false);
+  assert.equal(x.passStop, null);
+  // length unknown (0): endless off where it is — its usual stream ends where the render ends
+  const c = { xf: null, endless: true, len: 0, at: 260 };
+  const y = setStopAtEnd(c);
+  y.setStopAtEnd(true);
+  assert.ok(!c.calls.includes('stopNow'));
+  assert.deepEqual(c.calls.find((k) => Array.isArray(k) && k[0] === 'endless'), ['endless', false, 260]);
+  assert.equal(y.armed, true);
+  assert.equal(y.passStop, null);
+});
+
+// The pass stop itself (_checkPassStop, on timeupdate): the end of the pass it
+// is in, again after a seek into another pass; a new start / disarm drops it.
+function passStop(sec, len) {
+  const S = { calls: [] };
+  return new Function('S', `
+    let _stopAtEnd = true, _endlessOn = true, _playSeq = 7;
+    let _passStop = { seq: 7, sec: ${sec}, len: ${len} };
+    ${fnText('_endlessStopPlan')}
+    const _cueAfterStop = () => { _stopAtEnd = false; S.calls.push('stop'); };
+    ${fnText('_checkPassStop')}
+    return { tick: (t) => _checkPassStop(t), calls: S.calls, newStart: () => { _playSeq++; },
+             get endless() { return _endlessOn; }, get pending() { return _passStop && _passStop.sec; } };`)(S);
+}
+test('pass stop: plays on to the pass end, then stops there (endless off)', () => {
+  const p = passStop(400, 200);
+  for (const t of [250, 300, 399.5]) p.tick(t);
+  assert.deepEqual(p.calls, []);
+  p.tick(399.97);
+  assert.deepEqual(p.calls, ['stop']);
+  assert.equal(p.endless, false);
+  assert.equal(p.pending, null);
+});
+test('pass stop: a seek back into an earlier pass stops at that pass\'s end; on past it, at the later one', () => {
+  const p = passStop(600, 200);          // (armed in pass 3)
+  p.tick(50);                            // seek back into pass 1
+  assert.equal(p.pending, 200);
+  assert.deepEqual(p.calls, []);
+  p.tick(199.98);
+  assert.deepEqual(p.calls, ['stop']);
+  const q = passStop(400, 200);
+  q.tick(450);                           // seek on into pass 3
+  assert.equal(q.pending, 600);
+  assert.deepEqual(q.calls, []);
+});
+test('pass stop: a new start drops it, no stop', () => {
+  const p = passStop(400, 200);
+  p.newStart();
+  p.tick(399.99);
+  assert.deepEqual(p.calls, []);
+  assert.equal(p.pending, null);
 });
 
 test('keepLooping (the sleep timer\'s fade): an endless tune keeps looping, armed, past its length too', () => {

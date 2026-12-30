@@ -347,7 +347,8 @@ class ResultSet:
     """The ids a search lists (``ids``, ``total``) and the orders read so far."""
 
     __slots__ = ("rs", "key", "store", "seq", "dedup", "exclude", "swap", "ids",
-                 "total", "orders", "default_attr", "terms", "dyn", "first", "scope")
+                 "total", "orders", "default_attr", "terms", "dyn", "first", "scope",
+                 "heads")
 
     def __init__(self, key: tuple, state: State, ids, default_attr: str,
                  terms: list[str] | None = None, dyn: tuple | None = None,
@@ -376,6 +377,10 @@ class ResultSet:
         # are and whose fields Best match scores (``rank_by``) — None: the
         # free text's terms, every field.
         self.scope = scope if self.terms else None
+        # ``heads``: per account (uid), the Best match order's first rows
+        # re-sorted by prominence (``prominent_head``) — ``(stamp, rows,
+        # how many rows it was made from)``.
+        self.heads: dict = {}
 
     def holds(self, state: State) -> bool:
         """Made in this browse state (see the module docstring)."""
@@ -760,6 +765,61 @@ async def _finish_later(store, rset: ResultSet, o) -> None:
         log.debug("search order read failed", exc_info=True)
     finally:
         o.task = None
+
+
+# ── The prominent head (per account) ─────────────────────────────────────────
+
+def _head_stamp(store) -> tuple:
+    # (what a head reads besides the set: every account's ratings and plays)
+    return (getattr(store, "_rating_seq", 0), getattr(store, "_play_seq", 0))
+
+
+def prominent_head(store, rset: ResultSet, first: list[str], uid: str | None, *,
+                   reuse: bool = False) -> list:
+    """The first rows of ``rset``'s Best match order (``first``: at most
+    ``search_rank.HEAD`` of them) re-sorted by prominence for account
+    ``uid`` (``search_rank.prominent_head``: among lexical ties only) —
+    ``search_rank.HeadRow``s.
+
+    Kept on the set per account, never in the shared ranked order: the
+    order is one per search for every account, the head is each account's.
+    ``reuse`` (a request that pages a set by its handle): the head kept for
+    ``uid`` is served as it is, so a play or a rating between two pages
+    doesn't shift the rows under the list; otherwise one made since the last
+    rating or play is (made again when either changed — the caller first
+    gives such a request a set of its own, ``fork``, so the old handle's
+    pages keep theirs)."""
+    from soniqboom.core import search_rank
+    k = uid or ""
+    stamp = _head_stamp(store)
+    hit = rset.heads.get(k)
+    if hit is not None and (reuse or hit[0] == stamp) and hit[2] == len(first):
+        return hit[1]
+    rows = search_rank.prominent_head(store, first, rset.terms or [], rset.scope, uid)
+    rset.heads[k] = (stamp, rows, len(first))
+    return rows
+
+
+def head_stale(store, rset: ResultSet, uid: str | None) -> bool:
+    """Has account ``uid`` a head kept on ``rset`` that a rating or a play
+    made since outdates?"""
+    hit = rset.heads.get(uid or "")
+    return hit is not None and hit[0] != _head_stamp(store)
+
+
+def fork(store, rset: ResultSet, state: State) -> ResultSet:
+    """The same ids and orders under a new handle with no head kept — for a
+    new request of a search whose kept head is outdated (``head_stale``):
+    the clients paging the old handle keep their head, the new one gets a
+    head of its own."""
+    c = rset.clone(state, "")                   # (no order dropped)
+    if _kept(store) and rset.rs in store._result_sets:
+        _keep(store, c)
+    return c
+
+
+def head_ids(rows) -> list[str]:
+    return [r.tid for r in rows]
 
 
 # ── Rows ─────────────────────────────────────────────────────────────────────

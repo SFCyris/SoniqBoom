@@ -1,0 +1,238 @@
+{
+ "v": 1,
+ "scope": "all",
+ "scopes": {
+  "mine": 0,
+  "online": 447835,
+  "all": 447835
+ },
+ "day": "06-15",
+ "added_week": 0,
+ "plays": 0,
+ "warming": false,
+ "rows": [
+  {
+   "id": "start",
+   "items": [
+    {
+     "k": "start",
+     "id": "piano",
+     "candidates": [
+      {
+       "id": "t-sid-1",
+       "title": "Monty on the Run",
+       "artist": "Rob Hubbard",
+       "album": null,
+       "album_artist": null,
+       "composer": null,
+       "format": "SID",
+       "duration": 338.0,
+       "year": 1985,
+       "genre": [
+        "C64"
+       ],
+       "path": "hvsc://MUSICIANS/H/Hubbard_Rob/Monty_on_the_Run.sid",
+       "source": "hvsc"
+      }
+     ]
+    },
+    {
+     "k": "start",
+     "id": "voices",
+     "candidates": [
+      {
+       "id": "t-sid-1",
+       "title": "Monty on the Run",
+       "artist": "Rob Hubbard",
+       "album": null,
+       "album_artist": null,
+       "composer": null,
+       "format": "SID",
+       "duration": 338.0,
+       "year": 1985,
+       "genre": [
+        "C64"
+       ],
+       "path": "hvsc://MUSICIANS/H/Hubbard_Rob/Monty_on_the_Run.sid",
+       "source": "hvsc"
+      }
+     ]
+    },
+    {
+     "k": "start",
+     "id": "pattern",
+     "candidates": [
+      {
+       "id": "t-mod-1",
+       "title": "Corpsicle",
+       "artist": "#?",
+       "album": null,
+       "album_artist": null,
+       "composer": null,
+       "format": "ProTracker",
+       "duration": 259.0,
+       "year": null,
+       "genre": [
+        "Amiga",
+        "Module"
+       ],
+       "path": "modland://Protracker/#?/corpsicle.mod",
+       "source": "modland"
+      }
+     ]
+    },
+    {
+     "k": "start",
+     "id": "scene_radio",
+     "station": {
+      "sid": "scene:slayradio",
+      "name": "SLAY Radio",
+      "homepage": "https://www.slayradio.org/",
+      "tags": "c64, sid remixes",
+      "streams": [
+       {
+        "url": "http://relay4.slayradio.org:8000/",
+        "codec": "MP3",
+        "bitrate": 128
+       }
+      ],
+      "favorite": false
+     }
+    },
+    {
+     "k": "start",
+     "id": "winners",
+     "q": "place:1",
+     "total": 806
+    },
+    {
+     "k": "start",
+     "id": "add_music"
+    }
+   ]
+  },
+  {
+   "id": "radio",
+   "items": [
+    {
+     "k": "mix",
+     "key": "chip:sid",
+     "q": "chip:sid",
+     "total": 64631,
+     "names": [
+      "Rob Hubbard",
+      "Martin Galway",
+      "Ben Daglish"
+     ]
+    },
+    {
+     "k": "stream",
+     "station": {
+      "sid": "scene:slayradio",
+      "name": "SLAY Radio",
+      "homepage": "https://www.slayradio.org/",
+      "tags": "c64, sid remixes",
+      "streams": [
+       {
+        "url": "http://relay4.slayradio.org:8000/",
+        "codec": "MP3",
+        "bitrate": 128
+       }
+      ],
+      "favorite": false
+     }
+    },
+    {
+     "k": "stream",
+     "station": {
+      "sid": "scene:nectarine",
+      "name": "Nectarine Demoscene Radio",
+      "homepage": "https://scenestream.net/",
+      "tags": "demoscene, tracker, chiptune",
+      "streams": [
+       {
+        "url": "https://scenestream.io/necta128.ogg",
+        "codec": "OGG",
+        "bitrate": 128
+       }
+      ],
+      "favorite": false
+     }
+    }
+   ],
+   "more": {
+    "view": "stations",
+    "tab": "scene"
+   }
+  },
+  {
+   "id": "new_online",
+   "items": [
+    {
+     "k": "track",
+     "track": {
+      "id": "t-mod-1",
+      "title": "Corpsicle",
+      "artist": "#?",
+      "album": null,
+      "album_artist": null,
+      "composer": null,
+      "format": "ProTracker",
+      "duration": 259.0,
+      "year": null,
+      "genre": [
+       "Amiga",
+       "Module"
+      ],
+      "path": "modland://Protracker/#?/corpsicle.mod",
+      "source": "modland"
+     },
+     "badge": "modland",
+     "note": null
+    },
+    {
+     "k": "track",
+     "track": {
+      "id": "t-sid-2",
+      "title": "Commando",
+      "artist": "Rob Hubbard",
+      "album": null,
+      "album_artist": null,
+      "composer": null,
+      "format": "SID",
+      "duration": 285.0,
+      "year": 1985,
+      "genre": [
+       "C64"
+      ],
+      "path": "hvsc://MUSICIANS/H/Hubbard_Rob/Commando.sid",
+      "source": "hvsc"
+     },
+     "badge": "hvsc",
+     "note": null
+    }
+   ],
+   "hint": {
+    "collection": "Modland",
+    "count": 989,
+    "days": 7
+   },
+   "more": {
+    "view": "search",
+    "q": "source:collection added:<7d"
+   }
+  }
+ ],
+ "empty": [
+  "continue",
+  "most_played",
+  "top_rated",
+  "rediscover"
+ ],
+ "notices": [
+  {
+   "id": "add_music",
+   "admin": true
+  }
+ ]
+}

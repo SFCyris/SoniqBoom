@@ -24,11 +24,17 @@
   <link rel="apple-touch-icon" sizes="167x167" href="/assets/icons/apple-touch-icon-167.png">
   <link rel="apple-touch-icon" sizes="152x152" href="/assets/icons/apple-touch-icon-152.png">
   <link rel="apple-touch-icon" sizes="120x120" href="/assets/icons/apple-touch-icon-120.png">
-  <link rel="stylesheet" href="/assets/css/mobile.css?v=41">
+  <link rel="stylesheet" href="/assets/css/mobile.css?v=42">
   <!-- Now Playing's meters and visuals (js/mobile/views/np_visuals.js) -->
   <link rel="stylesheet" href="/assets/css/mobile-visuals.css?v=5">
   <!-- The medium in the deck: the cassette, a floppy, a cartridge, a CD (np_medium.js; shared with the desktop) -->
   <link rel="stylesheet" href="/assets/css/np-medium.css?v=4">
+  <!-- Home (the Library's first chip): the shared shelves, then the phone's look -->
+  <link rel="stylesheet" href="/assets/css/shelf.css?v=1">
+  <link rel="stylesheet" href="/assets/css/mobile-home.css?v=1">
+  <!-- "SoniqBoom on your phone" in Settings: the QR code, the apps (js/phone_card.js;
+       the phone's own colours over it: css/mobile.css) -->
+  <link rel="stylesheet" href="/assets/css/phone-card.css?v=1">
 </head>
 <body>
   <div id="m-app">
@@ -165,6 +171,8 @@
     <div id="m-sheet" class="m-sheet hidden" role="dialog" aria-modal="true" aria-labelledby="m-sheet-title">
       <div class="m-sheet-header" id="m-sheet-title">Actions</div>
       <p class="m-sheet-text" id="m-sheet-text" hidden></p>
+      <!-- A sheet with keys of its own (the VOICES sheet: js/mobile/voices_sheet.js) -->
+      <div class="m-sheet-body" id="m-sheet-body" hidden></div>
       <ul id="m-sheet-actions" class="m-sheet-actions" role="none"></ul>
       <button id="m-sheet-cancel" class="m-sheet-cancel">Cancel</button>
     </div>
@@ -180,7 +188,7 @@
        so visualizers keep twitching — but no sound hits the speakers). -->
   <audio id="audio-el" preload="none" crossorigin="anonymous" playsinline></audio>
 
-  <script type="module" src="/assets/js/mobile/app.js?v=34"></script>
+  <script type="module" src="/assets/js/mobile/app.js?v=35"></script>
   <!-- Same cast picker the desktop shell loads.  Picker is a classic
        script that wires itself to #btn-cast on either route. -->
   <script src="/assets/js/cast_picker.js?v=2" defer></script>

@@ -329,6 +329,23 @@ export const Toast = {
 
 
 /**
+ * Placeholder / "unknown artist" tokens: a name that names nobody ("<?>" is
+ * the SID / NSF header's unknown-author sentinel) — mirrors
+ * artistinfo._PLACEHOLDER_ARTISTS on the backend.  Track Info skips the bio
+ * lookup for them; Home's words treat them as no name ("SX-64 Demo", not
+ * "SX-64 Demo by <?>").  Only the explicit sentinels — NOT "all-symbol"
+ * names: "!!!" (Chk Chk Chk), "☭" etc. are real acts.
+ */
+export const PLACEHOLDER_ARTISTS = new Set([
+  '<?>', '?', '??', '???', '<no artist>', '<unknown>', '<unknown artist>',
+  'unknown', 'unknown artist', 'various', 'various artists', 'va', 'n/a',
+  'none', 'no artist', 'untitled',
+]);
+export function isPlaceholderArtist(name) {
+  return typeof name === 'string' && PLACEHOLDER_ARTISTS.has(name.trim().toLowerCase());
+}
+
+/**
  * Tracker format names as reported by mutagen / openmpt123.
  * Used both for VU-meter detection and for placeholder emoji selection.
  */
@@ -535,6 +552,14 @@ function _loudEntry(e) {
       && e[1] > 0 ? e : null;
 }
 
+/** ``[gain dB, peak | null]`` of the track's iTunes Sound Check tag, or null. */
+export function soundCheck(t) {
+  const g = t ? _rgDb(t.soundcheck_gain) : null;
+  if (g === null) return null;
+  const p = _rgDb(t.soundcheck_peak);
+  return [g, p !== null && p > 0 ? p : null];
+}
+
 /** The measured loudness entry of the tune ``t`` plays, or null. */
 export function measuredLoudness(t) {
   const m = t && t.loudness;
@@ -558,17 +583,21 @@ function _rgDb(val) {
  * that render and its true-peak cap covers it.  ``measured``: an entry learnt
  * this page load, when the track object has none.
  * Tags: the mode's gain, else the other one, each with its OWN peak (else the
- * other peak) as the clip cap 0.99 / peak.  Measured: REF − LUFS, capped at
- * 0.99 / true peak.  Always within −60 … +12 dB (0.001 … 3.98).
+ * other peak) as the clip cap 0.99 / peak; without ReplayGain, an iTunes Sound
+ * Check gain (``soundcheck_gain`` / ``soundcheck_peak``).  ``useTags`` false
+ * (Settings › "Use loudness tags" off): no tag counts, only a measurement.
+ * Measured: REF − LUFS, capped at 0.99 / true peak.  Always within −60 …
+ * +12 dB (0.001 … 3.98).
  */
-export function levelingGain(t, mode, { render = 1, measured = null, albumRun = false } = {}) {
+export function levelingGain(t, mode, { render = 1, measured = null, albumRun = false,
+                                        useTags = true } = {}) {
   const rf = Number.isFinite(render) && render > 0 ? render : 1;
   if (mode === 'off' || !t) return rf;
   const eff = mode === 'auto' ? (albumRun ? 'album' : 'track') : mode;
-  const albumDb = _rgDb(t.replaygain_album_gain);
-  const trackDb = _rgDb(t.replaygain_track_gain);
-  const albumPeak = _rgDb(t.replaygain_album_peak);
-  const trackPeak = _rgDb(t.replaygain_track_peak);
+  const albumDb = useTags ? _rgDb(t.replaygain_album_gain) : null;
+  const trackDb = useTags ? _rgDb(t.replaygain_track_gain) : null;
+  const albumPeak = useTags ? _rgDb(t.replaygain_album_peak) : null;
+  const trackPeak = useTags ? _rgDb(t.replaygain_track_peak) : null;
   let db = null, peak = null, factor = rf;
   if (eff === 'album') {
     if (albumDb !== null) { db = albumDb; peak = albumPeak; }
@@ -579,6 +608,15 @@ export function levelingGain(t, mode, { render = 1, measured = null, albumRun = 
   }
   if (db !== null && (peak === null || peak === undefined)) {
     peak = trackPeak !== null ? trackPeak : (albumPeak !== null ? albumPeak : null);
+  }
+  if (db === null && useTags) {
+    const sc = soundCheck(t);
+    if (sc) {
+      db = sc[0];
+      // (no peak in the tag: a measurement's true peak caps it)
+      const m = sc[1] === null ? (measuredLoudness(t) || _loudEntry(measured)) : null;
+      peak = sc[1] !== null ? sc[1] : (m ? m[1] : null);
+    }
   }
   if (db === null) {
     const e = measuredLoudness(t) || _loudEntry(measured);

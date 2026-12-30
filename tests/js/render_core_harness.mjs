@@ -54,6 +54,10 @@ const FACTORY = new Function('env', `
   // (render-status may carry a measured loudness: player.js _takeLoudness —
   // the levelling itself is tested in its own file)
   function _takeLoudness(t, j) { if (j && j.loudness) env.loudness = j.loudness; }
+  // (Settings › Use loudness tags: env.levelTags false = off; leveling mode)
+  function _hasRg(t) { return !!t && (t.replaygain_track_gain != null || t.replaygain_album_gain != null); }
+  function _levelTags() { return env.levelTags !== false; }
+  function _getRgMode() { return env.rgMode || 'album'; }
   ${extractCore()}
   return {
     // Put the player in the state playTrack leaves it in for track t.

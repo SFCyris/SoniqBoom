@@ -51,7 +51,7 @@ document.addEventListener('soniqboom:art-changed', (e) => {
   const d = (e && e.detail) || {};
   if (d.id && !d.missing) forgetCover(String(d.id)); else forgetAllCovers();
 });
-import { mountLibrary }    from './views/library.js';
+import { mountLibrary, libraryLanding } from './views/library.js';
 import { mountSearch }     from './views/search.js';
 import { mountRadio }      from './views/radio.js';
 import { mountQueue }      from './views/queue.js';
@@ -60,6 +60,15 @@ import { mountSettings }   from './views/settings.js';
 import { viewStep, adoptViewEntry, keepScreenOn, KEEP_SCREEN_KEY } from './nav.js';
 import { castOn, paintCastEntries } from '../cast_entry.js';
 import { registerPhoneWorker, OfflineBanner } from './offline_shell.js';
+import { initRadioSession } from '../radio_session.js';
+import { Stars } from '../stars.js';
+import { createViewScope } from '../scope_key.js';
+import { watchInstallPrompt, maybeShowInstallHint } from './install_hint.js';
+
+// [m-install] The browser's own "install this app" offer (Chromium's
+// ``beforeinstallprompt``) can come at any time after the load: held from
+// here for the one-time install hint (install_hint.js).
+watchInstallPrompt(window);
 
 // [m-config] The page's one /api/ui-config answer, asked for once signed in:
 // ``window.__sbConfigP`` resolves to it (rejects when the request failed).
@@ -91,6 +100,7 @@ const sheetTitle  = document.getElementById('m-sheet-title');
 const sheetList   = document.getElementById('m-sheet-actions');
 const sheetCancel = document.getElementById('m-sheet-cancel');
 const sheetText   = document.getElementById('m-sheet-text');
+const sheetBody   = document.getElementById('m-sheet-body');
 
 
 // ── View routing ──────────────────────────────────────────────────────────
@@ -109,6 +119,22 @@ if (settingsBtn) settingsBtn.addEventListener('click', () => activate('settings'
 
 const _mounted = {};
 let _current = null;
+
+// [m-home-surface] Home (the Library's first chip, views/home.js) is the
+// queue offer's place while it shows: its resume card says "Resume the queue
+// from …" and the floating toast stays away (Player.setOfferSurface).  Asked
+// when an offer is due — at once after the sign-in, before the Library may
+// have mounted: then the Library's own landing rule answers
+// (views/library.js libraryLanding — the chip it will open on).
+let _libHome = null;          // the Library says (setHomeShown) once mounted
+function _homeOnScreen() {
+  if ((_current || initialView()) !== 'library') return false;
+  if (_libHome !== null) return _libHome;
+  let store = null;
+  try { store = localStorage; } catch (_) { /* storage off: Home */ }
+  return libraryLanding(store) === 'home';
+}
+Player.setOfferSurface?.(() => _homeOnScreen());
 
 // [m-view-history] Opening Now Playing or Settings from another view puts one
 // entry in the history, so the system Back returns there (nav.js viewStep —
@@ -160,6 +186,10 @@ function activate(viewName, { push = true, then = null, late = false } = {}) {
     } catch (_) { step = { op: 'replace' }; _viewConsume = false; _viewBackWanted = false; }
   }
 
+  // (the view left: 'viewinactive' — Settings takes a shown app password out)
+  if (prev && prev !== viewName && VIEWS[prev]) {
+    try { VIEWS[prev].el.dispatchEvent(new CustomEvent('viewinactive')); } catch (_) { /* its own */ }
+  }
   views.forEach(el => el.classList.toggle('active', el === v.el));
   tabs.forEach(t => {
     const on = t.dataset.view === viewName;
@@ -181,7 +211,11 @@ function activate(viewName, { push = true, then = null, late = false } = {}) {
   let notify = null;
   if (!_mounted[viewName]) {
     v.mount(v.el, { showSheet, hideSheet, sheetOpen: () => !sheet.classList.contains('hidden'),
-                    toast: showToast, navigate: (name, then) => activate(name, { then }) });
+                    toast: showToast, navigate: (name, then) => activate(name, { then }),
+                    viewScope: ViewScope,
+                    // (the Library: "HOME" over its Home chip, its own name over the others)
+                    setTitle: (t) => { if (_current === viewName) topbarTitle.textContent = t || v.title; },
+                    setHomeShown: (on) => { if (viewName === 'library') _libHome = !!on; } });
     _mounted[viewName] = true;
     // (the Library, mounted while the entry it goes back to was not the
     // current one yet — a reload on Now Playing, then its tab: it looks at
@@ -214,13 +248,21 @@ Player.setWakePolicy?.(() => {
 
 tabs.forEach(t => t.addEventListener('click', () => activate(t.dataset.view)));
 
-// Initial route — accept #view fragment, /m/<view> path, or default to library
-function initialView() {
-  const hash = (location.hash || '').replace(/^#/, '');
-  if (VIEWS[hash]) return hash;
-  const path = location.pathname.replace(/^\/m\/?/, '').split('/')[0];
-  if (VIEWS[path]) return path;
+// Initial route — accept #view fragment, /m/<view> path, or default to library.
+// A desktop route (``#/album/…``, ``#/track/…`` — the desktop's addresses,
+// kept through the redirect to /m) is none of the phone's views: the
+// Library opens, on its own landing (Home, or the list kept).
+// [m-initial-view:begin] — tests/js/m_install_hint.test.mjs runs this region as is
+function initialViewOf(hash, pathname, views) {
+  const h = String(hash || '').replace(/^#/, '');
+  if (!h.startsWith('/') && Object.prototype.hasOwnProperty.call(views, h)) return h;
+  const p = String(pathname || '').replace(/^\/m\/?/, '').split('/')[0];
+  if (Object.prototype.hasOwnProperty.call(views, p)) return p;
   return 'library';
+}
+// [m-initial-view:end]
+function initialView() {
+  return initialViewOf(location.hash, location.pathname, VIEWS);
 }
 
 // ── Mini-player wiring ────────────────────────────────────────────────────
@@ -497,8 +539,59 @@ Player.on('timeupdate', ({ pct }) => {
   miniProg.style.width = `${Math.min(100, Math.max(0, pct))}%`;
 });
 
+// [m-radio-session] One radio session per page (radio_session.js): an
+// Instant Mix, or Autoplay going on after a finite queue (the player asks the
+// session for more: Player.setQueueEndProvider).  Now Playing says it ("Radio:
+// <label>" and Stop); Settings › Playback has Autoplay.  A station played here
+// (MobileRadio, outside the player) ends the session: its mix would otherwise
+// go on behind the station once the station stops.
+const RadioSession = initRadioSession({ player: Player });
+Player.setQueueEndProvider?.(RadioSession.autoplayProvider);
+// Autoplay went on after the last track: say so, with Turn off (its unplayed
+// rows go too), as the desktop does.
+Player.on('queueend', (d) => {
+  if (!d || !d.continued || RadioSession.desc?.origin !== 'autoplay') return;
+  Toast.action(`Autoplay: ${RadioSession.label}`, 'Turn off', () => {
+    RadioSession.setAutoplay(false).then((ok) => {
+      if (!ok) Toast.error('Could not save the setting \u2014 autoplay is off on this page only.');
+    });
+    Player.clearAutoUpcoming?.();          // (before the stop: shuffle may take effect again)
+    RadioSession.stop();
+    Toast.info('Autoplay is off. Turn it on again in Settings \u203a Playback.');
+    document.dispatchEvent(new CustomEvent('sb:autoplay-changed', { detail: { on: false } }));
+  }, 12000);
+});
+// The View key of the lists (All / My music / Online: scope_key.js) — one for
+// the page; the Library and Search read it (their mount's ``viewScope``).
+const ViewScope = createViewScope({
+  fetchImpl: (...a) => fetch(...a), doc: document,
+  signedIn: () => !!Auth.user, authReady: () => Auth.ready,
+});
+
+// The account's own settings and ♥ (another account signing in on this page:
+// its own).
+document.addEventListener('sb:user-changed', () => {
+  Stars.clear();
+  Stars.load();
+  RadioSession.resetPrefs();
+  // (its prefs read: 'sb:m-prefs-read' — the Library's genres follow its
+  // "Games, groups, parties"; a changed View is announced by scope_key.js)
+  Promise.resolve(ViewScope.reset()).catch(() => {}).finally(() => {
+    document.dispatchEvent(new CustomEvent('sb:m-prefs-read'));
+  });
+});
+// The View's two sizes read again when the library changed (a drive came or
+// went, a collection was built or removed): the key shows or goes as on the
+// desktop (scope_key.js refreshKinds; it announces a changed scope itself).
+for (const evt of ['soniqboom:availability-changed', 'soniqboom:catalogue-changed']) {
+  document.addEventListener(evt, () => { ViewScope.refreshKinds().catch(() => {}); });
+}
+
 // Radio drives the mini-player when a station is the active source.
-MobileRadio.on('change', () => renderMini(Player.currentTrack));
+MobileRadio.on('change', () => {
+  if (MobileRadio.active && RadioSession.active) RadioSession.stop();
+  renderMini(Player.currentTrack);
+});
 MobileRadio.on('meta',   () => { if (MobileRadio.active) renderMiniStation(MobileRadio.station); });
 MobileRadio.on('state',  () => {
   if (MobileRadio.active) {
@@ -526,8 +619,22 @@ mini.addEventListener('click', (e) => {
 
 // ── Action sheet ──────────────────────────────────────────────────────────
 // ``text``: a note under the title (a sheet of no actions: only Cancel).
-function showSheet({ title = 'Actions', text = '', actions = [] }) {
+// ``body``: an element of keys of its own under it (the VOICES sheet) — its
+// keys don't close the sheet; ``onHide``: runs once when this sheet closes
+// (or another takes its place); ``cancel``: the bottom key's word.
+let _sheetOnHide = null;
+function _sheetHidden() {
+  const fn = _sheetOnHide;
+  _sheetOnHide = null;
+  if (sheetBody) { sheetBody.replaceChildren(); sheetBody.hidden = true; }
+  if (typeof fn === 'function') { try { fn(); } catch (err) { console.error(err); } }
+}
+function showSheet({ title = 'Actions', text = '', actions = [], body = null, onHide = null, cancel = 'Cancel' }) {
+  _sheetHidden();                            // (the sheet it replaces: its own end)
   sheetTitle.textContent = title;
+  sheetCancel.textContent = cancel;
+  if (sheetBody && body) { sheetBody.appendChild(body); sheetBody.hidden = false; }
+  _sheetOnHide = onHide;
   if (sheetText) {
     sheetText.textContent = text || '';
     sheetText.hidden = !text;
@@ -553,11 +660,13 @@ function showSheet({ title = 'Actions', text = '', actions = [] }) {
     sheetList.appendChild(li);
   });
 
-  _sheetOpener = document.activeElement;     // focus goes back here when the sheet closes
+  // (a sheet opened from another one's action: the focus goes back to what
+  // opened the first)
+  if (sheet.classList.contains('hidden')) _sheetOpener = document.activeElement;
   _swallowClick = _pressDown;                // (opened while a finger is still down: a long-press)
   sheet.classList.remove('hidden');
   sheetBg.classList.remove('hidden');
-  (sheetList.firstElementChild || sheet.querySelector('#m-sheet-cancel'))?.focus?.();
+  (sheetList.firstElementChild || (body && body.querySelector('button:not([hidden])')) || sheet.querySelector('#m-sheet-cancel'))?.focus?.();
   // While it is open the sheet has a history entry of its own: the system Back
   // (Android's, Safari's edge swipe) closes it instead of leaving the page.  (A
   // sheet that opens from another one's action: its entry follows once the
@@ -632,6 +741,7 @@ function hideSheet() {
   if (was) { try { _sheetOpener?.focus?.({ preventScroll: true }); } catch (_) {} _sheetOpener = null; }
   sheet.classList.add('hidden');
   sheetBg.classList.add('hidden');
+  if (was) _sheetHidden();
   // Closed by a tap (Cancel, the backdrop, an action): its entry goes too.
   if (was && !_sheetPopping) {
     if (_sheetEntry) {
@@ -761,6 +871,21 @@ try {
 activate(initialView());
 renderMini(Player.currentTrack);
 _listenForRestart();
+// (signed in: the account's Autoplay setting, its ♥ and its View)
+RadioSession.loadPrefs();
+Stars.load();
+ViewScope.ready().catch(() => {});
+// "Add SoniqBoom to your Home Screen", once (install_hint.js): from the third
+// time the page opens in a browser tab.
+// (only while the page is on screen: a tab switched away from at once keeps
+// it for when it is looked at again — the one showing is not spent unseen)
+setTimeout(function hintWhenSeen() {
+  if (document.visibilityState === 'hidden') {
+    document.addEventListener('visibilitychange', () => setTimeout(hintWhenSeen, 1500), { once: true });
+    return;
+  }
+  maybeShowInstallHint({ toast: Toast });
+}, 4000);
 // Follow "Tracks on unavailable drives" and "Tracks that can't be played"
 // (marks, hidden rows, auto-play skipping); the views re-read their lists on
 // 'soniqboom:availability-changed' (the socket's availability_changed asks).

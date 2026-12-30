@@ -126,6 +126,7 @@ def env(tmp_data_dir, tmp_path, monkeypatch):
     monkeypatch.setattr(cat, "_local", threading.local())
     monkeypatch.setattr(cat, "_stil", None)
     monkeypatch.setattr(cat, "_learned", None)
+    monkeypatch.setattr(cat, "_turns", {})
     monkeypatch.setattr(online_hvsc, "_reconcile_task", None)
     from soniqboom.core import subsonic_state
     subsonic_state.reset_state(tmp_path / "subsonic_state.json")
@@ -679,3 +680,147 @@ async def test_tunes_played_before_get_it_at_start(env):
                                               "user_edited": ["album_artist"]})])
     assert await cat.fill_group_album_artists() == 0
     assert store.get_track(monty)["album_artist"] == "Hubbard Rob"
+
+
+# ── Folder credits turned round when the spelling is known (UX8 P6) ─────────
+
+_TURN_SIDS = {"MUSICIANS/G/Gray_Matt/Driller.sid": (_psid(b"Driller", songs=2), "3:10 1:00"),
+              "MUSICIANS/G/Gray_Matt/Last_Ninja_2.sid": (_psid(b"Last Ninja 2"), "4:00"),
+              "MUSICIANS/L/Lizard_King/Tune.sid": (_psid(b"Tune"), "2:00")}
+_ML = "ftp://ftp.modland.invalid/pub/modules"
+
+
+def _turn_tree(env, monkeypatch) -> None:
+    for rel, (data, lens) in _TURN_SIDS.items():
+        monkeypatch.setitem(SIDS, rel, data)
+        monkeypatch.setitem(LENS, rel, lens)
+    _write_tree(env["web"], list(SIDS))
+
+
+def _credit_row(store, tid: str, artist: str, fmt: str = "ProTracker") -> None:
+    store.upsert_track({"id": tid, "path": f"{_ML}:/Protracker/{artist}/{tid}.mod",
+                        "title": tid, "artist": artist, "format": fmt, "added_at": 1})
+
+
+@pytest.mark.asyncio
+async def test_a_folder_credit_is_turned_only_when_that_spelling_is_known(env, monkeypatch):
+    _turn_tree(env, monkeypatch)
+    await _enable(env)
+    cat, store = env["cat"], env["store"]
+    driller = cat.track_id("MUSICIANS/G/Gray_Matt/Driller.sid")
+    ninja2 = cat.track_id("MUSICIANS/G/Gray_Matt/Last_Ninja_2.sid")
+    lizard = cat.track_id("MUSICIANS/L/Lizard_King/Tune.sid")
+    # nothing knows "Matt Gray" yet: the folder's names stay
+    assert store.get_track(driller)["artist"] == "Gray Matt"
+    assert store.get_track(lizard)["artist"] == "Lizard King"
+    # a Modland credit spells him "Matt Gray": the folder's unplayed tunes follow
+    _credit_row(store, "mg", "Matt Gray")
+    assert await cat.turn_known_credits() == 2
+    assert store.get_track(driller)["artist"] == "Matt Gray"
+    assert store.get_track(ninja2)["artist"] == "Matt Gray"
+    # "Lizard_King" is a handle: "King Lizard" is known from nowhere
+    assert store.get_track(lizard)["artist"] == "Lizard King"
+    assert await cat.turn_known_credits() == 0                     # (once)
+    # the next builds of the folder (a refresh, a restart's apply) keep it
+    t = cat.build_track("MUSICIANS/G/Gray_Matt/Driller.sid", 0, None, added_at=1,
+                        dir_hash="d", root_h="r")
+    assert t["artist"] == "Matt Gray"
+    # the turned tunes don't make the spelling known by themselves: the
+    # Modland row gone, the folder's name comes back
+    store.delete_track("mg")
+    assert await cat.turn_known_credits() == 2
+    assert store.get_track(driller)["artist"] == "Gray Matt"
+    t = cat.build_track("MUSICIANS/G/Gray_Matt/Driller.sid", 0, None, added_at=1,
+                        dir_hash="d", root_h="r")
+    assert t["artist"] == "Gray Matt"
+    assert _sid_gets() == []                                        # (nothing read)
+
+
+@pytest.mark.asyncio
+async def test_an_own_files_tag_makes_a_spelling_known_and_accents_follow_it(env, monkeypatch):
+    _turn_tree(env, monkeypatch)
+    rel = "MUSICIANS/H/Huelsbeck_Chris/Shades.sid"
+    monkeypatch.setitem(SIDS, rel, _psid(b"Shades"))
+    monkeypatch.setitem(LENS, rel, "3:00")
+    _write_tree(env["web"], list(SIDS))
+    await _enable(env)
+    cat, store = env["cat"], env["store"]
+    # an own MP3 tagged with the accented spelling (no scene tune: it joins
+    # the folder's musician by its two-word name)
+    store.upsert_track({"id": "own-ch", "path": "/music/Chris Hülsbeck/Turrican.mp3",
+                        "title": "Turrican", "artist": "Chris Hülsbeck", "format": "MP3",
+                        "added_at": 1})
+    assert await cat.turn_known_credits() >= 1
+    assert store.get_track(cat.track_id(rel))["artist"] == "Chris Hülsbeck"
+
+
+@pytest.mark.asyncio
+async def test_a_learned_credit_wins_over_a_turned_one(env, monkeypatch):
+    _turn_tree(env, monkeypatch)
+    await _enable(env)
+    cat, store = env["cat"], env["store"]
+    driller = cat.track_id("MUSICIANS/G/Gray_Matt/Driller.sid")
+    ninja2 = cat.track_id("MUSICIANS/G/Gray_Matt/Last_Ninja_2.sid")
+    _credit_row(store, "mg", "Matt Gray")
+    assert await cat.turn_known_credits() == 2
+    # a played tune's own author teaches the folder (``learn_from_library``):
+    # the turned sibling takes the learned credit too
+    store.update_track_fields_batch([(driller, {"artist": "MATT GRAY", "mtime": time.time()})])
+    assert await cat.learn_from_library() == 1
+    assert cat._credits()["MUSICIANS/G/Gray_Matt"] == "MATT GRAY"
+    assert store.get_track(ninja2)["artist"] == "MATT GRAY"
+    # after a restart (no turned spellings kept in memory yet) a credit learned
+    # by a play still reaches the turned siblings (``after_merge``'s rule)
+    store.update_track_fields_batch([(ninja2, {"artist": "Matt Gray"})])
+    monkeypatch.setattr(cat, "_turns", {})
+    cat.after_merge(driller, {"artist": "Matt  Gray"}, store.get_track(driller))
+    assert store.get_track(ninja2)["artist"] == "Matt  Gray"
+    # … and the turning leaves a learned folder alone, in builds too
+    assert await cat.turn_known_credits() == 0
+    t = cat.build_track("MUSICIANS/G/Gray_Matt/Last_Ninja_2.sid", 0, None, added_at=1,
+                        dir_hash="d", root_h="r")
+    assert t["artist"] == "Matt  Gray"
+
+
+def test_known_spellings_leave_out_folder_names_and_their_header_order():
+    from soniqboom.core import composers
+    s = TrackStore()
+    hv = "https://hvsc.invalid/C64Music"
+    catalogue.register_root(hv, key="hvsc", label="HVSC")
+    try:
+        s.upsert_scan_dir(hv)
+        for i, (folder, credit) in enumerate((("Lizard_King", "Lizard King"),
+                                              ("Gray_Matt", "Gray Matt"))):
+            s.upsert_track({"id": f"h{i}", "path": f"{hv}:/MUSICIANS/X/{folder}/t{i}.sid",
+                            "title": "t", "artist": credit, "format": "SID", "added_at": 1})
+        s.upsert_track({"id": "sndh", "path": f"{_ML}:/SNDH/Daglish_Ben/x.sndh", "title": "x",
+                        "artist": "Daglish_Ben", "format": "SNDH", "added_at": 1})
+        idx = composers.build(s, use_demozoo=False)
+        # the index "knows" every folder name's header order …
+        assert idx.by_name.get("king lizard") and idx.by_name.get("matt gray")
+        known = composers.known_spellings(idx, s)
+        # … the known spellings don't: an unplayed HVSC credit and an
+        # underscored folder name are no source
+        assert "king lizard" not in known and "matt gray" not in known
+        assert "gray matt" not in known and "daglish ben" not in known
+        s.update_track_fields("h1", {"mtime": 1.7e9})          # (a played tune's own credit)
+        assert "gray matt" in composers.known_spellings(composers.build(s, use_demozoo=False), s)
+    finally:
+        catalogue.unregister_root(hv)
+
+
+@pytest.mark.asyncio
+async def test_the_turning_reads_the_library_as_it_is_not_a_stale_index(env, monkeypatch):
+    """On a big library the composer index serves the one built before a
+    write while its rebuild waits (``composers._REBUILD_GAP`` /
+    ``AWAIT_MAX_S``): the turning builds its own from the library now."""
+    from soniqboom.core import composers
+    monkeypatch.setattr(composers, "_REBUILD_GAP", 1e9)
+    monkeypatch.setattr(composers, "AWAIT_MAX_S", 0.0)
+    _turn_tree(env, monkeypatch)
+    await _enable(env)
+    cat, store = env["cat"], env["store"]
+    _credit_row(store, "mg", "Matt Gray")
+    assert not store.composer_index_fresh()
+    assert await cat.turn_known_credits() == 2
+    assert store.get_track(cat.track_id("MUSICIANS/G/Gray_Matt/Driller.sid"))["artist"] == "Matt Gray"

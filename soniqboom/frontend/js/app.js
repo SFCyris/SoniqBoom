@@ -33,9 +33,14 @@ import { Player }     from './player.js';
 import { sidWasmPlaybackEnabled } from './sid-wasm-player.js';
 // The voice mixer's read-ahead of a tune that starts playing (its Mute / Solo
 // run on the server): with the page, not with Track Info, which loads lazily.
-import { voicesOffered } from './voices/warm.js';
-// The ways to Track Info › Voices: the meter as a button, X, a one-time hint.
-import { syncVoicesButton, takeVoicesHint, VOICES_HINT_TEXT, VOICES_NONE_TEXT } from './voices/discover.js';
+import { voicesOffered, voicesConfirmed } from './voices/warm.js';
+// The ways to Track Info › Voices: the meter as a button, X, the bar's keys.
+import { syncVoicesButton, VOICES_NONE_TEXT } from './voices/discover.js';
+// The player bar's VOICES · PIANO / VOICES · PATTERN keys (UX8 P10, D20).
+import { barKeys, engagedKey, openOnceDue, openOnceTab, openOnceText, fitMode, paintKeys,
+         DONT_OPEN_LABEL } from './player/voices_keys.js';
+import { pianoOffered } from './ti_tabs.js';
+import { patternOffered } from './home_model.js';
 // Expose Player on the global so the cast picker (a plain non-module
 // script — see index.html) can read currentTrackId without becoming
 // an ES module itself.  Module-isolation purists may wince; this is
@@ -57,6 +62,11 @@ import { Equalizer }  from './equalizer.js';
 import { Queue }      from './queue.js';
 import { Playlist }   from './playlist.js';
 import { RadioMode }  from './radio.js';
+// The radio session (outlives its panel; autoplay at a queue's end), the ♥
+// and the offline downloads — shared with the phone (UX8).
+import { initRadioSession } from './radio_session.js';
+import { Stars } from './stars.js';
+import { isDownloaded, downloadTrack, removeDownload } from './offline_audio.js';
 import { Offline }    from './offline.js';
 import { Health, nothingToPlayText } from './health.js';
 
@@ -86,6 +96,7 @@ const loadVisualizer = lazyModule('./visualizer.js', {
   pick: m => m.Visualizer, onFail: panelFailed('The visualizer') });
 import { lazyModule } from './lazy_load.js';
 import { loadStations, panelFailed } from './lazy_panels.js';
+import { readOpenOn, landing, homeNoticeDue } from './open_on.js';
 import { Toast, trapFocus, subsongWireToTune, subsongStartOf, staticArtUrl } from './utils.js';
 // The per-voice VU meter's data (sidecar parse / fetch, eligibility, levels,
 // label thinning, re-ask ladders) — shared with the phone's Now Playing.
@@ -104,6 +115,7 @@ import { getUiStyle, setUiStyle, onUiStyleChange } from './ui_style.js';
 import { styleSwitchText } from './ui_style_switch.js';
 import { welcomeLead } from './welcome_lead.js';
 import { parseSettingsHash } from './settings_link.js';
+import { parseRoute } from './routes.js';
 import { upgradeSettingsPaths } from './settings_open.js';
 import { introWanted, armIntroDismiss } from './startup_intro.js';
 import { multiroomOn, paintMultiroomEntries } from './multiroom_entry.js';
@@ -112,6 +124,7 @@ import { initSidebarFades } from './sidebar_fade.js';
 import { createVuNeedles } from './player/vu_needles.js';
 import { bindWaveSeek } from './player/wave_seek.js';
 import { createBarMedium } from './player/bar_medium.js';
+import { createLiveWave } from './player/live_wave.js';
 import { createScanRate, feedScan, scanLine } from './scan_eta.js';
 // Expose Toast globally so the classic-script cast picker (cast_picker.js,
 // not an ES module) can call ``Toast.info(…)``.  Without this all
@@ -549,6 +562,19 @@ function _drawWaveform(pct = 0) {
 // play of the file): the tune the server plays for it, its default.
 // ``again``: the next ask for a waveform drawn while its audio renders — the
 // bars drawn so far stay up until the answer replaces them.
+// A FLAC with parts of its audio missing (server: core/flac_damage.py) says so
+// once per page and track when it starts — found on this play (the waveform's
+// reply) or before (the track's ``defect``) — instead of only skipping quietly.
+const _damagedTold = new Set();
+function _damagedNotice(trackId, detail) {
+  if (!trackId || _damagedTold.has(trackId)) return;
+  const cur = Player.currentTrack;
+  if (!cur || cur.id !== trackId) return;
+  _damagedTold.add(trackId);
+  const what = String(detail || 'parts of its audio are missing').replace(/[.\s]+$/, '');
+  Toast.warn(`“${cur.title || 'This track'}” is a damaged file: ${what}.`);
+}
+
 async function _fetchWaveform(trackId, subsong = null, attempt = 0, again = false) {
   const ss = Number.isInteger(subsong) ? subsong : null;
   const progressEl = document.querySelector('.player-progress');
@@ -669,6 +695,7 @@ async function _fetchWaveform(trackId, subsong = null, attempt = 0, again = fals
     // prefer peaks (visually higher and more uniform) when available,
     // fall back to the rms list otherwise.  Apply a √ curve so the
     // small bars are still visible without losing the contrast at peaks.
+    if (data && data.damaged) _damagedNotice(trackId, data.damaged.detail);
     let arr = null;
     if (Array.isArray(data.waveform)) {
       arr = data.waveform;
@@ -811,6 +838,13 @@ window.addEventListener('resize', _onSeekResize);
 // The seek bar also changes width without a window resize (the Retro row
 // spanning the meters, a look switch) — the canvas follows it.
 if ('ResizeObserver' in window && seekBar) new ResizeObserver(_onSeekResize).observe(seekBar);
+
+// A station: a live, scrolling waveform in the same canvas (player/live_wave.js
+// runs and stops itself; gated like the VU meter, by _nowPlayingVizOn).
+window.SoniqBoom.liveWave = createLiveWave({
+  canvas: waveformCanvas, bar: document.getElementById('player-bar'), player: Player,
+  vizOn: _nowPlayingVizOn, place: _resizeWaveformCanvas,
+});
 
 // ── VU Meters for tracker/module playback ─────────────────────────────────────
 const vuContainer = document.getElementById('vu-meters');
@@ -2314,10 +2348,19 @@ Promise.resolve().then(() => {
   try { _renderRepeatBtn(Player.repeatMode || 'none'); } catch {}
 });
 
-// ── Instant Mix radio ─────────────────────────────────────────────────────────
-// Build an endless, varied queue around the current track. Perceived-perf play:
-// the seed plays instantly (it's already the one in hand), then the mix streams
-// into "up next" the moment the response lands — the user never waits on it.
+// ── Radio sessions, autoplay, ♥ (UX8) ───────────────────────────────────────
+// One radio session per page (radio_session.js): an Instant Mix seeded from a
+// track or a station of My radio.  It outlives its panel (radio.js is only its
+// view): #btn-radio stays lit and the bar's chip "Radio: <label> · ×" shows
+// while it runs; × (or the panel's Stop) ends it, and so does playing another
+// list or a station.  Autoplay: when a finite queue runs out the player asks
+// the session for more (Player.setQueueEndProvider); the notice says so, with
+// Turn off (the ``autoplay`` pref; Settings › Playback has it too).
+const RadioSession = initRadioSession({ player: Player });
+window.RadioSession = RadioSession;            // (tests / debugging, as window.RadioMode)
+RadioMode.attach(RadioSession);
+Player.setQueueEndProvider?.(RadioSession.autoplayProvider);
+RadioSession.loadPrefs();
 let _radioBusy = false;
 async function startRadio(seed) {
   if (!seed || !seed.id) { window.Toast?.info?.('Play a track first, then start radio.'); return; }
@@ -2325,32 +2368,145 @@ async function startRadio(seed) {
   _radioBusy = true;
   btnRadio?.classList.add('on');
   const label = seed.title || seed.artist || 'this track';
-  // Keep/seed playback instantly; only (re)start if a different track is current.
-  try { if (Player.currentTrackId !== seed.id) Player.setQueue([seed], 0); } catch {}
   window.Toast?.info?.(`Starting radio from “${label}”…`);
   try {
-    const r = await fetch(`/api/smart/radio?seed=${encodeURIComponent(seed.id)}&limit=60`, { cache: 'no-store' });
-    if (!r.ok) throw new Error('HTTP ' + r.status);
-    const mix = await r.json();                  // [seed, ...rest]
-    const rest = Array.isArray(mix) ? mix.slice(1) : [];
-    Player.clearAutoUpcoming?.();                // leftovers of an earlier session
-    // {auto}: the mix plays NEXT (ahead of whatever was already queued) and is
-    // the app's pick, not the listener's — a later shuffle deal may replace it.
-    Player.addAllToQueue(rest.filter(t => t && t.id), { auto: true });
-    RadioMode.start(seed);                       // session bar + radio-mode overlay
+    // (the seed plays at once; the mix lands behind it)
+    const ok = await RadioSession.start({ kind: 'seed', seedTrack: seed });
+    if (ok === null) return;                     // another start / a stop came first
+    if (!ok) throw new Error('no mix');
+    RadioMode.openOverlay();
   } catch (e) {
     window.Toast?.error?.('Could not start radio. Try again.');
-    btnRadio?.classList.remove('on');
   } finally {
     _radioBusy = false;
+    _paintRadioState();
   }
 }
+// Another part of the page starts a radio (``sb:start-radio`` {kind, key,
+// scope, q, label} — the row menu's "Radio from here" sends {kind: 'seed',
+// seedTrack}; a header's Radio key {kind: 'library', q, label}): the session
+// starts and its panel opens, as from the bar's key.
+window.addEventListener('sb:start-radio', async (e) => {
+  const d = (e && e.detail) || {};
+  if (d.kind === 'seed') { startRadio(d.seedTrack || null); return; }
+  if (_radioBusy) return;
+  _radioBusy = true;
+  btnRadio?.classList.add('on');
+  window.Toast?.info?.(`Starting radio${d.label ? `: ${d.label}` : ''}…`);
+  try {
+    const ok = await RadioSession.start({ kind: d.kind, key: d.key, scope: d.scope, q: d.q, label: d.label });
+    if (ok === null) return;                     // another start / a stop came first
+    if (!ok) throw new Error('no station');
+    RadioMode.openOverlay();
+  } catch (_) {
+    window.Toast?.error?.('Could not start radio. Try again.');
+  } finally {
+    _radioBusy = false;
+    _paintRadioState();
+  }
+});
 if (btnRadio) btnRadio.addEventListener('click', () => {
-  // Active session → the button re-opens the radio view; otherwise it starts
-  // a new radio from the current track.
-  if (RadioMode.active) RadioMode.openOverlay();
+  // Active session → the key opens its panel again; otherwise it starts a
+  // radio from the current track.
+  if (RadioSession.active) RadioMode.openOverlay();
   else startRadio(Player.currentTrack);
 });
+
+// The bar's chip: "Radio: <label>" (opens the panel) and × (stops).
+const radioChip = document.getElementById('radio-chip');
+const radioChipLabel = document.getElementById('radio-chip-label');
+function _paintRadioState() {
+  const on = RadioSession.active;
+  btnRadio?.classList.toggle('on', on || _radioBusy);
+  btnRadio?.setAttribute('aria-pressed', on ? 'true' : 'false');
+  if (btnRadio) {
+    btnRadio.title = on ? `Radio: ${RadioSession.label} — open the radio view` : 'Start radio from this track';
+    btnRadio.setAttribute('aria-label', on ? `Radio on: ${RadioSession.label}. Open the radio view`
+                                           : 'Start an endless radio mix from the current track');
+  }
+  if (radioChip) {
+    radioChip.hidden = !on;
+    if (radioChipLabel) radioChipLabel.textContent = on ? `Radio: ${RadioSession.label}` : '';
+  }
+}
+RadioSession.onChange(_paintRadioState);
+radioChipLabel?.addEventListener('click', () => RadioMode.openOverlay());
+document.getElementById('radio-chip-stop')?.addEventListener('click', () => {
+  Player.holdAutoplay?.();       // (no autoplay at the queue's end until the listener plays again)
+  RadioSession.stop();
+  window.Toast?.info?.('Radio stopped — the queue keeps playing.');
+});
+_paintRadioState();
+
+// Autoplay went on after the last track: say so, with Turn off (D9: also the
+// unplayed autoplay rows go).
+Player.on('queueend', (d) => {
+  if (!d || !d.continued || RadioSession.desc?.origin !== 'autoplay') return;
+  window.Toast?.action?.(`Autoplay: ${RadioSession.label}`, 'Turn off', () => {
+    RadioSession.setAutoplay(false).then((ok) => {
+      if (!ok) window.Toast?.error?.('Could not save the setting — autoplay is off on this page only.');
+    });
+    Player.clearAutoUpcoming?.();              // (before the stop: shuffle may take effect again)
+    RadioSession.stop();
+    window.Toast?.info?.('Autoplay is off. Turn it on again in Settings › Playback.');
+    document.dispatchEvent(new CustomEvent('sb:autoplay-changed', { detail: { on: false } }));
+  }, 12000);
+});
+
+// "Scene radio plays now" (Home / the empty library, D7): the first favourite
+// station, else the scene pack's first.
+window.addEventListener('sb:play-scene-radio', async () => {
+  try {
+    let list = [];
+    try {
+      const r = await fetch('/api/stations/favorites');
+      if (r.ok) list = await r.json();
+    } catch (_) { list = []; }
+    if (!Array.isArray(list) || !list.length) {
+      const r = await fetch('/api/stations/scene');
+      list = r.ok ? await r.json() : [];
+    }
+    const st = Array.isArray(list) ? list[0] : null;
+    if (!st) { window.Toast?.error?.('No scene radio station to play.'); return; }
+    (await loadStations()).play(st);
+  } catch (_) {
+    window.Toast?.error?.('Could not start the scene radio.');
+  }
+});
+
+// ♥ for the playing track — or the one cued after a reload, which the bar
+// shows (the account's Subsonic star; stars.js).  Hidden for a station and
+// while there is none.
+const btnLike = document.getElementById('btn-like');
+const _likeTrack = () => Player.currentTrack || Player.cuedTrack || null;
+function _paintLike() {
+  if (!btnLike) return;
+  const t = _likeTrack();
+  const show = !!(t && t.id) && !Player.stationMode;
+  btnLike.hidden = !show;
+  const on = show && Stars.has(t.id);
+  btnLike.classList.toggle('on', on);
+  btnLike.setAttribute('aria-pressed', on ? 'true' : 'false');
+  // (the label stays put; aria-pressed says whether it is loved)
+  btnLike.title = on ? 'Loved — click to remove the ♥' : 'Love this track (♥)';
+}
+btnLike?.addEventListener('click', async () => {
+  const t = _likeTrack();
+  if (!t || !t.id || Player.stationMode) return;
+  const r = await Stars.toggle(t.id);
+  if (r === null) window.Toast?.error?.('Could not save the ♥ — try again.');
+});
+Stars.onChange(_paintLike);
+Player.on('trackchange', _paintLike);
+Player.on('cue', _paintLike);
+Player.on('queuechange', _paintLike);
+Stars.load();
+document.addEventListener('sb:user-changed', () => {
+  Stars.clear();
+  Stars.load();
+  RadioSession.resetPrefs();
+});
+_paintLike();
 
 // ── Smart playlists — save the current search as an auto-updating playlist ─────
 const _searchInputEl = document.getElementById('search-input');
@@ -2386,46 +2542,8 @@ if (btnSaveSmart) btnSaveSmart.addEventListener('click', async () => {
 // Save the playable stream into a stable Cache Storage bucket; the service
 // worker then serves /api/stream/<id> from there — instant when online, and the
 // only source when the network is gone. A localStorage index tracks what's kept.
-const OFFLINE_AUDIO_CACHE = 'soniqboom-offline-audio';
-const OFFLINE_IDX_KEY = 'sb_offline_index';
+// (offline_audio.js: the cache bucket, the index, download / remove.)
 const btnDownload = document.getElementById('btn-download');
-function _offlineIndex() { try { return JSON.parse(localStorage.getItem(OFFLINE_IDX_KEY) || '{}'); } catch { return {}; } }
-function _saveOfflineIndex(ix) { try { localStorage.setItem(OFFLINE_IDX_KEY, JSON.stringify(ix)); } catch {} }
-function isDownloaded(id) { return !!(id && _offlineIndex()[id]); }
-async function downloadTrack(track) {
-  const id = track && track.id;
-  if (!id) return false;
-  const url = `/api/stream/${id}`;
-  const resp = await fetch(url, { cache: 'no-store' });
-  if (!resp.ok) throw new Error('HTTP ' + resp.status);
-  const cache = await caches.open(OFFLINE_AUDIO_CACHE);
-  await cache.put(url, resp.clone());
-  const ix = _offlineIndex();
-  ix[id] = { id, title: track.title || '', artist: track.artist || '', format: track.format || '', ts: Date.now() };
-  _saveOfflineIndex(ix);
-  _offlineChanged();
-  return true;
-}
-// The service worker serves only the tracks it knows are downloaded (sw.js
-// ``_offlineIds``): tell it the set changed.
-function _offlineChanged() {
-  // (The active worker — also when this page isn't controlled by it yet.)
-  try {
-    navigator.serviceWorker?.ready
-      ?.then(r => r.active?.postMessage({ type: 'OFFLINE_AUDIO_CHANGED' }))
-      .catch(() => {});
-  } catch {}
-}
-async function removeDownload(id) {
-  try {
-    const cache = await caches.open(OFFLINE_AUDIO_CACHE);
-    await cache.delete(`/api/stream/${id}`, { ignoreSearch: true });
-  } catch {}
-  const ix = _offlineIndex();
-  delete ix[id];
-  _saveOfflineIndex(ix);
-  _offlineChanged();
-}
 function _renderDownloadBtn() {
   if (!btnDownload) return;
   const t = Player.currentTrack;
@@ -2558,8 +2676,11 @@ function _buildMetaTags(track) {
     link.textContent = name;
     link.addEventListener('click', (e) => {
       e.preventDefault();
-      if (type === 'album_artist') Library.showNameAlbums(name);
-      else Library.showAlbums(name, null, 'artist');
+      // (the playing track may be one the View leaves out: what it opens is whole)
+      Library.drillWhole(() => {
+        if (type === 'album_artist') Library.showNameAlbums(name);
+        else Library.showAlbums(name, null, 'artist');
+      });
     });
     span.appendChild(lab);
     span.appendChild(document.createTextNode(' '));
@@ -2714,6 +2835,7 @@ Player.on('trackchange', (track) => {
 
   // Waveform — fetch and render behind seek bar
   _fetchWaveform(track.id, track.subsong);
+  if (track.defect === 'damaged') _damagedNotice(track.id, track.defect_detail);
 
   // VU meters — show for tracker/module formats
   _handleVU(track);
@@ -2967,19 +3089,170 @@ if (vuContainer) {
     _openVoices();
   });
 }
-// The first time a tune with voices plays in this browser: one quiet hint —
-// once the server has said it mixes them (its answer to the read-ahead).
-function _maybeVoicesHint() {
-  if (!Player.playing || Player.stationMode) return;
-  let ls = null;
-  try { ls = localStorage; } catch (_) { return; }
-  if (takeVoicesHint(Player.currentTrack, ls)) Toast.action(VOICES_HINT_TEXT, 'Voices', () => _openVoices(), 9000, { className: 'sb-toast-tip' });
+// ── The bar's VOICES · PIANO / VOICES · PATTERN keys (js/player/voices_keys.js) ──
+// Shown while a tune with voices is the bar's (the meter's own test, plus
+// Piano for a SID or Pattern for a tracker module); a key is lit while its view
+// is open on that tune; a click on a lit key closes Track Info.  They replace
+// the once-per-browser meter hint (D20).
+const _VK_PREDS = { voices: voicesOffered, piano: pianoOffered, pattern: patternOffered };
+const _vkHost = document.getElementById('pb-voices-keys');
+// Track Info › ``tab`` for the playing tune (Home's Start-here keys, the bar's
+// PIANO); → a promise of true once that tab is showing.
+function _openNowPlayingTab(tab) {
+  return (_openNowPlayingInfo() || Promise.resolve(false)).then((open) => {
+    if (!open) return false;
+    if (!tab || tab === 'info') {
+      const info = document.getElementById('ti-tab-info');
+      if (info && info.getAttribute('aria-selected') !== 'true') info.click();
+      return true;
+    }
+    const el = document.getElementById(`ti-tab-${tab}`);
+    if (!el || el.hidden) {
+      Toast.info(tab === 'piano' ? 'This tune has no piano roll — Track Info shows it.'
+        : 'This tune has no voices to solo — Track Info shows it.');
+      return false;
+    }
+    el.click();
+    return true;
+  });
 }
-Player.on('statechange', ({ playing } = {}) => { if (playing) _maybeVoicesHint(); });
-// The server's word on the playing tune came in: the meter's key follows it.
+// PATTERN: Track Info › Info at its pattern grid (read after the panel opens:
+// up to ~3 s), else at the Module details' pattern count.  The key is lit
+// only for a grid it opened (``_vkPatternFor``: that tune's id) — Track Info
+// on Info by another way (ⓘ) shows the grid too, and leaves it dark.
+let _vkPatternFor = null;
+function _openPatternView() {
+  const id = Player.currentTrack ? Player.currentTrack.id : null;
+  _openNowPlayingTab('info').then((open) => {
+    if (!open) return;
+    let tries = 20;
+    const go = () => {
+      const grid = document.getElementById('ti-section-patterns');
+      if (grid && !grid.hidden) { _vkPatternFor = id; grid.scrollIntoView({ block: 'start' }); _syncVoicesKeys(); return; }
+      if (--tries > 0) { setTimeout(go, 150); return; }
+      const f = document.getElementById('ti-field-patterns');
+      if (f && f.style.display !== 'none') f.scrollIntoView({ block: 'center' });
+    };
+    go();
+  });
+}
+function _vkEngaged() {
+  const t = Player.currentTrack;
+  const sel = (k) => document.getElementById(`ti-tab-${k}`)?.getAttribute('aria-selected') === 'true';
+  const tab = sel('voices') ? 'voices' : sel('piano') ? 'piano' : sel('info') ? 'info' : '';
+  const grid = document.getElementById('ti-section-patterns');
+  return engagedKey({
+    open: !!_tiOverlayEl && !_tiOverlayEl.classList.contains('hidden'),
+    shownId: _modalDisplayedTrackId, trackId: t ? t.id : null,
+    tab, patterns: !!grid && !grid.hidden && !!t && _vkPatternFor === t.id,
+  });
+}
+function _onVoicesKey(key) {
+  if (key === _vkEngaged()) { loadTrackInfo().then((TI) => TI.close()).catch(() => {}); return; }
+  if (key === 'voices') _openVoices();
+  else if (key === 'piano') _openNowPlayingTab('piano');
+  else if (key === 'pattern') _openPatternView();
+}
+// Where the group fits, left of the transport keys: a row, one key over the
+// other, or not at all (measured each time: the bar's columns move with the
+// window, the look and the title's panel).
+function _fitVoicesKeys() {
+  if (!_vkHost || _vkHost.hidden) return;
+  const ctrls = _vkHost.parentElement;
+  const art = document.querySelector('#player-bar .player-art-info');
+  if (!ctrls || !art) return;
+  const GAP = 12;
+  const room = ctrls.getBoundingClientRect().left - art.getBoundingClientRect().right - 2 * GAP;
+  _vkHost.classList.remove('fit-stack', 'fit-none');
+  const rowW = _vkHost.offsetWidth;
+  _vkHost.classList.add('fit-stack');
+  const stackW = _vkHost.offsetWidth;
+  _vkHost.classList.remove('fit-stack');
+  const mode = fitMode(room, rowW, stackW);
+  if (mode !== 'row') _vkHost.classList.add(mode === 'stack' ? 'fit-stack' : 'fit-none');
+}
+function _syncVoicesKeys() {
+  if (!_vkHost) return;
+  const t = Player.stationMode ? null : Player.currentTrack;
+  const shown = paintKeys(_vkHost, barKeys(t, _VK_PREDS), _vkEngaged(), _onVoicesKey);
+  if (shown) _fitVoicesKeys();
+}
+Player.on('trackchange', () => setTimeout(_syncVoicesKeys, 0));
+Player.on('statechange', () => _syncVoicesKeys());
+window.addEventListener('resize', () => _fitVoicesKeys(), { passive: true });
+onUiStyleChange(() => requestAnimationFrame(_fitVoicesKeys));
+if (_tiOverlayEl) {
+  for (const ev of ['trackinfo:open', 'trackinfo:close', 'trackinfo:render', 'trackinfo:tab']) {
+    _tiOverlayEl.addEventListener(ev, (e) => {
+      // (the grid PATTERN opened: until Track Info closes, changes tab or tune)
+      if (ev === 'trackinfo:close' || ev === 'trackinfo:tab'
+          || (ev === 'trackinfo:render' && e.detail && e.detail.trackId !== _vkPatternFor)) _vkPatternFor = null;
+      setTimeout(_syncVoicesKeys, 0);
+    });
+  }
+}
+{
+  const grid = document.getElementById('ti-section-patterns');
+  if (grid && typeof MutationObserver === 'function') {
+    new MutationObserver(() => _syncVoicesKeys()).observe(grid, { attributes: true, attributeFilter: ['hidden'] });
+  }
+}
+
+// The first tune with voices an account plays opens its view once (Piano for
+// a SID, else Voices) — the account's prefs ``voices_open_self`` (on unless
+// "Don't open by itself") and ``voices_opened``; read when such a tune first
+// plays on this page, once the server has said it mixes its voices — only on
+// a play the listener started (Player.startedByUser), never on a track that
+// autoplay, a radio refill or the queue's own advance brought in.  Not
+// while the first start's steps show (they open it themselves) nor when Track
+// Info is open already: then it only counts as opened.
+let _vOnce = 'idle';                  // 'idle' | 'asking' | 'done' (this page)
+function _putPrefs(patch) {
+  return fetch('/api/me/prefs', {
+    method: 'PUT', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(patch), credentials: 'same-origin',
+  }).then((r) => r.ok).catch(() => false);
+}
+async function _maybeOpenVoicesOnce() {
+  if (_vOnce !== 'idle') return;
+  const t = Player.currentTrack;
+  if (!Player.playing || Player.stationMode || !t || !Auth.user || !voicesConfirmed(t)) return;
+  if (Player.startedByUser === false) return;           // (the next tune the listener starts asks)
+  _vOnce = 'asking';
+  let prefs = null;
+  try {
+    const r = await fetch('/api/me/prefs', { credentials: 'same-origin', cache: 'no-store' });
+    if (r.ok) prefs = await r.json();
+  } catch (_) { prefs = null; }
+  if (!prefs) { _vOnce = 'done'; return; }               // (not asked again on this page)
+  if (!openOnceDue(prefs)) { _vOnce = 'done'; return; }
+  // (moved on meanwhile: the next tune with voices asks again)
+  if (Player.currentTrack !== t || !Player.playing || Player.stationMode
+      || Player.startedByUser === false) { _vOnce = 'idle'; return; }
+  _vOnce = 'done';
+  const firstRun = document.querySelector('.first-run:not([hidden])');
+  const tiOpen = !!_tiOverlayEl && !_tiOverlayEl.classList.contains('hidden');
+  _putPrefs({ voices_opened: true });
+  if (tiOpen || (firstRun && firstRun.getClientRects().length)) return;
+  const tab = openOnceTab(t, _VK_PREDS);
+  const opened = tab === 'piano' ? _openNowPlayingTab('piano') : _openNowPlayingTab('voices');
+  Promise.resolve(opened).then((shown) => {
+    if (!shown) return;                  // (not opened: nothing to say)
+    Toast.action(openOnceText(tab), DONT_OPEN_LABEL, () => {
+      _putPrefs({ voices_open_self: false }).then((ok) => {
+        if (ok) Toast.info('Voices and Piano won\u2019t open by themselves again.');
+        else Toast.error('Couldn\u2019t save that — try again.');
+      });
+    }, 9000, { className: 'sb-toast-tip' });
+  });
+}
+Player.on('statechange', ({ playing } = {}) => { if (playing) _maybeOpenVoicesOnce(); });
+// The server's word on the playing tune came in: the meter's key and the bar's
+// keys follow it.
 window.addEventListener('sb:voices-offer', () => {
   if (vuContainer) syncVoicesButton(vuContainer, Player.currentTrack);
-  _maybeVoicesHint();
+  _syncVoicesKeys();
+  _maybeOpenVoicesOnce();
 });
 playerArt.addEventListener('click', _openSongOverview);
 playerArt.addEventListener('keydown', (e) => {
@@ -3092,7 +3365,7 @@ npArtBtn?.addEventListener('click', toggleNowPlayingArt);
   }
 }
 // Another view chosen (one of #content's views shown / hidden — not a badge): it closes.
-const _NP_ART_VIEWS = new Set(['track-list-wrap', 'album-grid', 'stations-view', 'galaxy-view', 'browse-header']);
+const _NP_ART_VIEWS = new Set(['track-list-wrap', 'album-grid', 'stations-view', 'galaxy-view', 'home-view', 'browse-header']);
 if (npArt?.parentElement) {
   new MutationObserver((recs) => {
     if (!npArt.hidden && recs.some(r => _NP_ART_VIEWS.has(r.target.id))) closeNowPlayingArt();
@@ -3225,6 +3498,9 @@ _setVolumeUi(parseFloat(volBar.value));
 
 // ── Sidebar navigation ────────────────────────────────────────────────────────
 const views = {
+  // Home (library.js showHome → js/home.js): the landing view.  Item 10's
+  // #/home will call this one entry.
+  home:          () => Library.showHome(),
   all:           () => Library.showAll(),
   folders:       () => { _cancelAncillaryFetches(); return Library.showFolders(); },
   artists:       () => Library.showArtists(),
@@ -3255,7 +3531,9 @@ const smartViews = {
  *  view opened from elsewhere (a search, a player-bar link) doesn't pass here. */
 function _deactivateAllNav(keepTree = false) {
   document.dispatchEvent(new CustomEvent('sb:library-pick'));
-  document.querySelectorAll('#nav-library li, #nav-smart li').forEach(x => x.classList.remove('active'));
+  // (aria-current goes with the highlight: a 1–6 key or a folder pick left the
+  // entry before it — Home, since it is the landing — marked as the page)
+  document.querySelectorAll('#nav-library li, #nav-smart li').forEach(x => { x.classList.remove('active'); x.removeAttribute('aria-current'); });
   if (!keepTree) document.querySelectorAll('.tree-node.active').forEach(n => n.classList.remove('active'));
 }
 
@@ -3290,8 +3568,11 @@ function _bindNav(rootSel, viewMap) {
         });
       }
       // Remember the last-active view across reloads so power-users land
-      // back where they were (UX/UI #1 #17).
-      try {
+      // back where they were (UX/UI #1 #17).  Not for the boot landing's own
+      // click: the view kept is the one the user last picked ("Open on: The
+      // last view" — and D9's notice, read before it — would otherwise find
+      // Home there after a page load that merely landed on it).
+      if (!_restoringBootView) try {
         localStorage.setItem('sb_last_view', JSON.stringify({
           section: rootSel === '#nav-library' ? 'library' : 'smart',
           view,
@@ -3323,16 +3604,52 @@ _bindNav('#nav-smart',   smartViews);
 // a track list — the "Scene-groups restore shows tracks" bug.  The nav <li>s are
 // already wired (\_bindNav ran above), so we can resolve the target synchronously
 // to decide whether to suppress showAll; only the click itself is deferred.
+// The landing (open_on.js): Home, unless "Open on: The last view" is chosen
+// in this browser (Settings › Appearance) and a known view was saved — then
+// that view (All Tracks: the boot showAll() below).  Home is opened the same
+// way, through its sidebar entry, so the highlight and sb_last_view follow.
 let _bootRestoreView = false;
+// The view the page's address names (``#/albums``, ``#/track/<id>`` …: routes.js);
+// null for none — a Settings address, the first-run link, nothing.  Desktop only:
+// the phone page (/m) reads no route (index.html keeps the hash through its
+// redirect for the first-run link; mobile/app.js opens its own first view).
+// A page reloaded with Settings open: the view under it, from its entry (sbRoute).
+const _bootRoute = (() => {
+  try {
+    return parseRoute(location.hash)
+      || (parseSettingsHash(location.hash) && history.state ? parseRoute(history.state.sbRoute || '') : null);
+  } catch (_) { return null; }
+})();
+// D9: this browser had another landing before Home (a saved view, or an
+// account with plays; no "Open on" choice yet) — Home says once where to
+// change it.  Home asks with the account's play count once its reply lands.
+let _homeNotice = false;
 try {
-  const saved = JSON.parse(localStorage.getItem('sb_last_view') || 'null');
+  // (an unreadable saved view counts as none — index.html's boot prefetch
+  // reads it the same way: both land on Home)
+  let saved = null;
+  try { saved = JSON.parse(localStorage.getItem('sb_last_view') || 'null'); } catch (_) { saved = null; }
+  if (saved && typeof saved !== 'object') saved = null;
   // (Scene groups became a list of the Scene view)
   if (saved && saved.view === 'scene_groups') saved.view = 'scene';
-  if (saved && saved.view && saved.view !== 'all') {
-    const sel = saved.section === 'smart'
-      ? `#nav-smart li[data-view="${saved.view}"]`
-      : `#nav-library li[data-view="${saved.view}"]`;
-    const li = document.querySelector(sel);
+  const navLi = (v) => (v && v.view ? document.querySelector(v.section === 'smart'
+    ? `#nav-smart li[data-view="${v.view}"]`
+    : `#nav-library li[data-view="${v.view}"]`) : null);
+  _homeNotice = (plays) => homeNoticeDue(saved, undefined, { plays });
+  const target = landing(readOpenOn(), saved, { known: (v) => !!navLi(v) });
+  if (_bootRoute) {
+    // A page opened at a view's address (routes.js) opens that view: it beats
+    // "Open on" (D30).  (Library.openRoute marks its sidebar entry.)
+    _bootRestoreView = true;   // synchronous → the boot showAll() below is skipped
+    Promise.resolve().then(() => {
+      _restoringBootView = true;      // (a sidebar entry's click: a failed view falls back to All Tracks)
+      let p = null;
+      try { p = Library.openRoute(_bootRoute); } catch (_) { p = null; }
+      _restoringBootView = false;
+      Promise.resolve(p).catch(() => {});
+    });
+  } else if (target && target.view && target.view !== 'all') {
+    const li = navLi(target);
     if (li) {
       _bootRestoreView = true;   // synchronous → the boot showAll() below is skipped
       Promise.resolve().then(() => {
@@ -3343,6 +3660,30 @@ try {
     }
   }
 } catch {}
+// The page opens on All Tracks (the boot showAll() below): its entry takes the
+// highlight index.html gives Home.
+if (!_bootRestoreView) {
+  document.querySelectorAll('#nav-library li[data-view="home"]').forEach((li) => { li.classList.remove('active'); li.removeAttribute('aria-current'); });
+  const allLi = document.querySelector('#nav-library li[data-view="all"]');
+  if (allLi) { allLi.classList.add('active'); allLi.setAttribute('aria-current', 'page'); }
+}
+
+// ── Home: what the page hands it, and the queue offer it takes ───────────────
+// (library.js adds the library's own: the views a card opens, an album's rows.)
+Library.setHomeDeps({
+  homeNotice: _homeNotice,
+  user: () => Auth.user || null,
+  isAdmin: () => !!Auth.isAdmin,
+  playStation: (station) => loadStations().then((S) => S.play(station)).catch(() => {}),
+  openStations: (tab) => _openStationsView(tab || 'scene'),
+  // Track Info for the tune just started, on ``tab`` (piano / voices; info
+  // stays on Info).  A tab this tune doesn't offer: Info, and a word why.
+  openTab: (tab) => { _openNowPlayingTab(!tab || tab === 'info' ? null : tab); },
+});
+// While Home is the view on screen, the "Resume the queue from …?" offer is
+// its resume card, not a toast (player.js setOfferSurface: asked once the
+// offer is due; anywhere else the toast, as before).
+Player.setOfferSurface?.(() => !!Library.homeTakesOffer?.());
 
 // Reveal the "Scene groups" browse facet only when the library actually carries
 // Demozoo scene enrichment — it stays hidden (and out of the way) for a library
@@ -3681,12 +4022,19 @@ function _syncPanelButtons() {
 // [panel-dock:begin] — tests/js/queue_feedback.test.mjs runs this region as is
 // The queue / playlists panel docks beside the list (the list narrows, the
 // header stays uncovered) when the list keeps at least DOCK_MIN_LIST px —
-// windows of about 1,450 px and up (1,600 with a playlist open); narrower, it floats over the list as
-// before (the columns a narrow list hides go by the window's width, so a
-// docked panel at 1,280–1,440 px would cram them).
+// windows of about 1,445 px and up (with the 224 px sidebar: 224 + 320 + 900);
+// narrower, it floats over the list as before (the columns a narrow list hides
+// go by the window's width, so a docked panel at 1,280–1,440 px would cram
+// them).  A playlist opened in the docked panel widens it only as far as the
+// list keeps its DOCK_MIN_LIST px (dockPanelWidth: 320–480 px — 480 from about
+// 1,605 px), so opening one never flips docked → floating (D31).
 const DOCK_MIN_LIST = 900;
+const DOCK_PANEL_MIN = 320, DOCK_PANEL_OPEN = 480;
 function dockFits(winW, listLeft, panelW) {
   return panelW > 0 && winW - listLeft - panelW >= DOCK_MIN_LIST;
+}
+function dockPanelWidth(winW, listLeft, want = DOCK_PANEL_OPEN) {
+  return Math.max(DOCK_PANEL_MIN, Math.min(want, Math.floor(winW - listLeft - DOCK_MIN_LIST)));
 }
 // [panel-dock:end]
 const _contentEl = document.getElementById('content');
@@ -3694,9 +4042,17 @@ let _dockW = -1;
 function _syncPanelDock() {
   const open = [_queuePanel, _playlistPnl].find((p) => p && !p.classList.contains('hidden')) || null;
   const root = document.documentElement;
-  const panelW = open ? open.offsetWidth : 0;
   // (the list's left edge: past the sidebar and its splitter; 0 with the drawer)
   const left = _contentEl ? _contentEl.getBoundingClientRect().left : 0;
+  // An open playlist in a panel that docks at its narrow width: as wide as
+  // the list leaves room for (dockPanelWidth), so it stays docked.
+  if (_playlistPnl) {
+    const clamp = open === _playlistPnl && _playlistPnl.classList.contains('plx-open')
+      && dockFits(window.innerWidth, left, DOCK_PANEL_MIN);
+    const w = clamp ? `${dockPanelWidth(window.innerWidth, left)}px` : '';
+    if (_playlistPnl.style.width !== w) _playlistPnl.style.width = w;
+  }
+  const panelW = open ? open.offsetWidth : 0;
   const dock = !!open && dockFits(window.innerWidth, left, panelW);
   const w = dock ? panelW : 0;
   if (w === _dockW) return;
@@ -3788,9 +4144,34 @@ document.getElementById('btn-track-info').addEventListener('click', _openNowPlay
 // ── Track Info via right-click on library rows ────────────────────────────────
 Library.onInfo((tracks, idx) => loadTrackInfo().then(TI => TI.open(tracks, idx)).catch(() => {}));
 
+// ── The logo opens Home (as its sidebar entry; index.html makes it a key) ────
+(() => {
+  const logo = document.querySelector('#header .logo');
+  // (the focus moves to the pane only for a key press — §3.5; a mouse click
+  // leaves it where it was, as on the sidebar entries)
+  const goHome = (byKey) => {
+    document.querySelector('#nav-library li[data-view="home"]')?.click();
+    if (byKey) document.getElementById('content')?.focus({ preventScroll: true });
+  };
+  if (!logo) return;
+  logo.addEventListener('click', (e) => goHome(e.detail === 0));
+  logo.addEventListener('keydown', (e) => {
+    if (e.key !== 'Enter' && e.key !== ' ') return;
+    e.preventDefault();
+    e.stopPropagation();          // (Space is not play / pause here)
+    if (!e.repeat) goHome(true);
+  });
+})();
+
 // ── Stations (internet radio) — lazy module on first sidebar click ───────────
+// (each list has an address, ``#/stations/<list>``: Back / Forward and a reload open it)
+function _openStationsView(sview) {
+  Library.noteRoute('stations', { sview });
+  return loadStations().then((S) => S.show(sview)).catch(() => {});
+}
+Library.setRouteDeps({ openStations: _openStationsView });
 document.querySelectorAll('#nav-stations li').forEach(li => {
-  const go = () => loadStations().then(S => S.show(li.dataset.sview)).catch(() => {});
+  const go = () => _openStationsView(li.dataset.sview);
   li.addEventListener('click', go);
   li.addEventListener('keydown', (e) => {
     if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); go(); }
@@ -3849,6 +4230,12 @@ async function _refreshTrack(id) {
     const perVoice = !!vu && vu.dataset.source === 'vumr';
     // (a 2SID / 3SID tune's chips stored once its file is local: a meter of
     // its 6 / 9 voices, not the browser's 3-voice one)
+    // (found damaged while it plays — the server checks a FLAC whose stored
+    // waveform it served: the warning, and the waveform with its gaps)
+    if (changed.defect === 'damaged') {
+      _damagedNotice(id, changed.defect_detail || cur.defect_detail);
+      _fetchWaveform(id);
+    }
     if ('channels' in changed && multiSidTrack(cur)) _sidChipsLearned(cur);
     else if (!perVoice && ('format' in changed || 'genre' in changed)) _handleVU(cur);
   }
@@ -4350,6 +4737,7 @@ function connectWS() {
       pending.add(msg.track_id);
       if (pending.size > 8000) pending.clear();   // bound it
       _bustArtImg(msg.track_id);
+      document.dispatchEvent(new CustomEvent('sb:art-ready', { detail: { id: msg.track_id } }));   // (Home's cards)
       // The player bar dropped its <img> for the placeholder: paint it again.
       if (_barArtTrack && _barArtTrack.id === msg.track_id && playerArt.querySelector('.art-placeholder')) {
         _paintBarArt(_barArtTrack, true);
@@ -4365,9 +4753,12 @@ function connectWS() {
       // (24h) old cover via the bare URL.
       window.__sbArtEpoch = Date.now();
       _bustAllArt();
+      document.dispatchEvent(new CustomEvent('sb:art-refresh'));   // (Home's cards)
       return;
     }
     if (msg.event === 'scan_progress') {
+      // (Home's scan line, and its re-read when a scan ends)
+      document.dispatchEvent(new CustomEvent('sb:scan-progress', { detail: msg }));
       // The state on (re)connect is not an event: a ``running:false`` snapshot
       // is not "a scan just finished".  Data is re-read only when the library
       // changed since this page last synced (lib_sync.js); a scan still running
@@ -4485,7 +4876,8 @@ function connectWS() {
       // A drive / share went offline or came back (or the setting changed):
       // offline.js re-reads the state and fires soniqboom:availability-changed.
       Offline.refresh();
-    } else if (msg.event === 'update_available' || msg.event === 'update_progress') {
+    } else if (msg.event === 'update_available' || msg.event === 'update_progress'
+               || msg.event === 'players_update') {
       // (admins only: the server sends these to admin pages alone)
       import('./update_notice.js').then((m) => m.onUpdateEvent(msg)).catch(() => {});
     } else if (msg.event === 'server_restarting') {
@@ -4841,7 +5233,17 @@ const _bootGuide = new Promise((res) => { _bootGuideDone = res; });
 Player.setOfferGate?.(() => _bootGuide);
 // Called from the startup-intro IIFE (after the splash, or immediately when the
 // splash is disabled) so first-run users see the guide exactly once.
-function _maybeShowFirstRunWelcome() {
+// The first start lives on Home: a page that landed elsewhere ("Open on: The
+// last view") opens Home for it — whenever the server reports ``first_run``
+// (first_run.js firstRunWanted), even in a browser that has seen the guide.
+function _homeForFirstRun() {
+  const home = document.querySelector('#nav-library li[data-view="home"]');
+  if (!_bootSettingsLink && home && !home.classList.contains('active')) home.click();
+}
+function _maybeShowFirstRunWelcome(cfg = null) {
+  // (a server's first start — first_run.js on Home — replaces the guide; the
+  // page's opening is over all the same: the resume-offer gate opens)
+  if (cfg && cfg.first_run === true) { _bootGuideDone(); _homeForFirstRun(); return; }
   let seen = true;
   try { seen = !!localStorage.getItem(ONBOARDED_KEY); } catch (_) { /* storage blocked */ }
   if (!seen && !_bootSettingsLink) _openWelcome();
@@ -5462,14 +5864,21 @@ document.addEventListener('keydown', (e) => {
     return;
   }
 
-  // 1-6 — Library views.  Alt+1..6 — Smart views (overlap-free with the
+  // 0 — Home, 1-6 — Library views.  Alt+1..6 — Smart views (overlap-free with the
   // numeric Library shortcuts above; the Alt-namespace was empty).
-  const viewKeys = { 'Digit1': 'all', 'Digit2': 'artists', 'Digit3': 'album_artists', 'Digit4': 'albums', 'Digit5': 'genres', 'Digit6': 'years' };
+  const viewKeys = { 'Digit0': 'home', 'Digit1': 'all', 'Digit2': 'artists', 'Digit3': 'album_artists', 'Digit4': 'albums', 'Digit5': 'genres', 'Digit6': 'years' };
   if (!e.altKey && viewKeys[e.code]) {
     const view = viewKeys[e.code];
-    _deactivateAllNav();
     const li = document.querySelector(`#nav-library li[data-view="${view}"]`);
-    if (li) { li.classList.add('active'); li.setAttribute('aria-current', 'page'); }
+    // (through its entry, as a click: the highlight, aria-current and
+    // sb_last_view follow — "Open on: The last view" restores it; Home's
+    // keyboard lands in the pane — PLAN §3.5)
+    if (li) {
+      li.click();
+      if (view === 'home') document.getElementById('content')?.focus({ preventScroll: true });
+      return;
+    }
+    _deactivateAllNav();
     if (views[view]) views[view]();
     return;
   }
@@ -5484,9 +5893,9 @@ document.addEventListener('keydown', (e) => {
   if (e.altKey && !e.metaKey && !e.ctrlKey && smartKeys[e.code]) {
     const view = smartKeys[e.code];
     e.preventDefault();
-    _deactivateAllNav();
     const li = document.querySelector(`#nav-smart li[data-view="${view}"]`);
-    if (li) { li.classList.add('active'); li.setAttribute('aria-current', 'page'); }
+    if (li) { li.click(); return; }       // (as a click: sb_last_view follows)
+    _deactivateAllNav();
     if (smartViews[view]) smartViews[view]();
     return;
   }
@@ -5525,7 +5934,7 @@ document.addEventListener('keydown', (e) => {
       new Promise((_, rej) => setTimeout(() => rej(new Error('timeout')), 8000))]);
   } catch (_) { /* no logo */ }
   // (a page opened at a Settings address goes straight to Settings)
-  if (_bootSettingsLink || !introWanted(cfg, window)) { _maybeShowFirstRunWelcome(); return; }
+  if (_bootSettingsLink || !introWanted(cfg, window)) { _maybeShowFirstRunWelcome(cfg); return; }
 
   const overlay = document.createElement('div');
   overlay.id = 'sb-intro-overlay';

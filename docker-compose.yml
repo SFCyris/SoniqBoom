@@ -1,21 +1,26 @@
 # SoniqBoom — simplest self-host. `docker compose up -d`, then open :8080.
 #
 #   1. Put (or symlink) your music under ./music — or edit the bind below.
-#   2. docker compose up -d
-#   3. Open http://<host>:8080 and create the first admin with the setup code from
+#   2. docker compose up -d        (pulls the prebuilt image; later updates:
+#                                   docker compose pull && docker compose up -d)
+#   3. Create the first admin: the line
 #        docker compose logs soniqboom 2>&1 | grep "First-run setup code"
-#      (or run  docker compose exec soniqboom soniqboom-setadm --setup-admin ; see DEPLOY.md),
-#      then under gear → Library → Music Folders add  /music  (one click: "Add /music").
+#      shows a link (http://localhost:8080/#setup=…) that opens the setup page
+#      with the code filled in (on another machine, put this host's name or
+#      address and port in place of localhost:8080) — or set SONIQBOOM_ADMIN_USER below before the
+#      first start (or run  docker compose exec soniqboom soniqboom-setadm --setup-admin ;
+#      see DEPLOY.md), then under gear → Library → Music Folders add  /music
+#      (one click: "Add /music").
 #
 # For automatic HTTPS over the internet, see deploy/docker-compose.https.yml.
 
 services:
   soniqboom:
-    build: .
-    # ── Skip the local build — use the prebuilt multi-arch image instead: ──
-    #   comment out `build: .` above, uncomment the line below, then
-    #   `docker compose pull && docker compose up -d`
-    # image: ghcr.io/sfcyris/soniqboom:latest
+    image: ghcr.io/sfcyris/soniqboom:latest
+    # ── Build from this source tree instead of pulling the image: ──
+    #   uncomment `build: .` below and comment out the `image:` line above,
+    #   then `docker compose up -d --build`
+    # build: .
     container_name: soniqboom
     ports:
       - "8080:8080"
@@ -24,6 +29,13 @@ services:
       - soniqboom-data:/data    # index, users, settings, caches, SoundFonts, logs (back this up)
     environment:
       - SONIQBOOM_DATA_DIR=/data
+      # The first administrator without the setup code.  Read only while no
+      # administrator exists: once one does, these change nothing (never a
+      # password).  The password from a Docker secret (the secrets: lines
+      # below), or in plain text with SONIQBOOM_ADMIN_PASSWORD=… instead (then
+      # it stays readable in `docker inspect`):
+      # - SONIQBOOM_ADMIN_USER=admin
+      # - SONIQBOOM_ADMIN_PASSWORD_FILE=/run/secrets/soniqboom_admin_password
       # A new deployment's first start switches on the online collections and
       # downloads the scene information (both "yes" when not set): set "no", or
       # a list such as hvsc,aminet / hvsc,demozoo.  Later: soniqboom collections add
@@ -40,6 +52,13 @@ services:
     # it part-way. Docker waits only as long as the stop takes.
     stop_grace_period: 90s
     restart: unless-stopped
+    # secrets:
+    #   - soniqboom_admin_password
 
 volumes:
   soniqboom-data:
+
+# (with SONIQBOOM_ADMIN_PASSWORD_FILE above: the password in ./admin_password.txt)
+# secrets:
+#   soniqboom_admin_password:
+#     file: ./admin_password.txt

@@ -94,6 +94,69 @@ def test_the_code_is_logged_at_warning_with_60_bits_and_only_without_an_admin(fr
     assert not setup_code.active()
 
 
+def test_the_line_carries_the_setup_link_on_the_same_line(fresh):
+    """``issue(base_url=…)``: the link that fills the code in, on the line
+    ``grep "First-run setup code"`` shows (README / DEPLOY), and the code
+    still right after "setup code: " (run.sh's banner reads it there)."""
+    shown = setup_code.issue(base_url="http://localhost:8190")
+    msg = [r.getMessage() for r in fresh.records() if "First-run setup code" in r.getMessage()][-1]
+    assert f"First-run setup code: {shown} —" in msg
+    assert f"http://localhost:8190/#setup={shown}" in msg and "\n" not in msg
+    assert "from another device" not in msg and "Do not share this code" in msg
+    assert re.findall(r"setup code: ([A-Z2-7-]*)", msg) == [shown]        # (run.sh)
+    # With a Public address: both links; the same address twice: once.
+    shown = setup_code.issue(base_url="http://localhost:8190",
+                             public_url="https://music.example.org")
+    msg = [r.getMessage() for r in fresh.records() if "First-run setup code" in r.getMessage()][-1]
+    assert f"open http://localhost:8190/#setup={shown}" in msg
+    assert f"from another device: https://music.example.org/#setup={shown}" in msg
+    shown = setup_code.issue(base_url="http://localhost:8190", public_url="http://localhost:8190/")
+    msg = [r.getMessage() for r in fresh.records() if "First-run setup code" in r.getMessage()][-1]
+    assert msg.count("#setup=") == 1
+    assert setup_code.setup_url("ABCD-EFGH-IJKL", "https://x.example/sb/") == \
+        "https://x.example/sb/#setup=ABCD-EFGH-IJKL"
+    # The link's code is the one the endpoint takes.
+    assert fresh.setup(shown).status_code == 200
+
+
+def test_at_start_passes_the_links_and_main_names_localhost_and_the_public_address(tmp_data_dir, caplog):
+    setup_code._reset_for_tests()
+    caplog.set_level(logging.INFO)
+    st = UserStore(tmp_data_dir)
+    assert setup_code.at_start(st, base_url="http://localhost:9999",
+                               public_url="https://pub.example") is True
+    msg = [r.getMessage() for r in caplog.records if "First-run setup code" in r.getMessage()][-1]
+    code = _CODE_RE.findall(msg)[-1]
+    assert f"http://localhost:9999/#setup={code}" in msg
+    assert f"https://pub.example/#setup={code}" in msg
+    # (a host port mapped to another one — Docker — is named; the Public link
+    # stays as it is)
+    assert ("(it fills the code in; where another host port maps to it, as with Docker, "
+            f"use that port; from another device: https://pub.example/#setup={code})") in msg
+    setup_code._reset_for_tests()
+    from pathlib import Path
+    src = (Path(__file__).resolve().parents[1] / "soniqboom" / "main.py").read_text(encoding="utf-8")
+    assert ('setup_code.at_start(_users, base_url=f"http://localhost:{settings.port}",\n'
+            '                        public_url=_public_address() or None)') in src
+
+
+def test_the_log_viewer_masks_the_code_in_the_setup_link_too(fresh):
+    code = fresh.code()
+    log_dir = fresh.data_dir / "log"
+    log_dir.mkdir(parents=True, exist_ok=True)
+    (log_dir / "soniqboom.log").write_text(
+        f"2026-12-21 10:00:00 WARNING soniqboom.core.setup_code — First-run setup code: {code} "
+        f"— to create the first administrator, open http://localhost:8080/#setup={code} "
+        f"(it fills the code in; from another device: https://m.example/#setup={code}) or\n")
+    c = fresh.client()
+    assert c.post("/api/auth/setup", json={"code": code, "username": "owner",
+                                           "password": _PW}).status_code == 200
+    r = c.get("/api/admin/logs")
+    assert r.status_code == 200
+    assert code not in r.text and code.replace("-", "") not in r.text
+    assert "#setup=****-****-****" in r.text and "setup code: ****-****-****" in r.text
+
+
 def test_no_code_in_recovery(tmp_data_dir, monkeypatch):
     setup_code._reset_for_tests()
     st = UserStore(tmp_data_dir)
@@ -446,6 +509,21 @@ def test_issuing_the_code_makes_the_log_and_a_new_data_dir_owner_only(tmp_path, 
     assert mode(live) == 0o600 and mode(log_dir) == 0o700
     assert mode(old) == 0o400 and mode(other) == 0o644
     assert mode(data) == 0o700                              # a first run: no users.json
+
+
+def test_a_log_sent_to_dev_null_leaves_dev_alone(monkeypatch):
+    """As root the device and /dev lost their permissions for everyone else."""
+    touched = []
+    monkeypatch.setattr(setup_code, "_owner_only", lambda p: touched.append(str(p)))
+    h = logging.FileHandler(os.devnull)
+    root = logging.getLogger()
+    root.addHandler(h)
+    try:
+        setup_code._restrict_log_files()
+    finally:
+        root.removeHandler(h)
+        h.close()
+    assert not [p for p in touched if p == "/dev" or p.startswith("/dev/")]
 
 
 def test_an_existing_data_dir_with_accounts_keeps_its_permissions(tmp_path):

@@ -5,9 +5,12 @@
  * stations.js — internet-radio Stations view.  Lazy module: app.js
  * imports it on the first Stations sidebar click.
  *
- * Views: Favorites (server-side list, seeded with Nectarine), Scene (the
- * curated demoscene/chiptune pack) and World (Radio Browser directory:
- * continent → country → Top 10 / 11–50 / Remaining).
+ * Views: My radio (radio from the account's own library — Library Radio,
+ * Deep cuts, platforms, Compo winners: GET /api/smart/stations; a card starts
+ * a radio session, radio_session.js), Favorites (server-side list, seeded
+ * with Nectarine), Scene (the curated demoscene/chiptune pack) and World
+ * (Radio Browser directory: continent → country → Top 10 / 11–50 /
+ * Remaining).
  *
  * Playback goes through ``Player.playStation`` against the server relay.
  * A station's quality ladder is reordered for THIS browser (canPlayType),
@@ -36,6 +39,7 @@ import { getUiStyle, onUiStyleChange } from './ui_style.js';
 import { createDial } from './stations/dial.js';
 import { createLive } from './stations/live.js';
 import { STATIONS_LOAD_ERROR } from './station_lookup.js';
+import { radioSession } from './radio_session.js';
 // The numbers and helpers of a stream's recovery, shared with the phone's radio.
 import { STALL_SUSTAINED_MS, STARTUP_GRACE_MS, MAX_RECONNECTS, GOOD_PLAY_RESET_MS,
          bufferedAhead as _bufferedAhead, reconnectDelay, rebufferReady } from './stream_recovery.js';
@@ -546,7 +550,7 @@ async function _toggleFavorite(station, btn) {
 
 // ── Rendering ─────────────────────────────────────────────────────────────────
 
-let _sview = null;       // 'favorites' | 'scene' | 'world' | 'search'
+let _sview = null;       // 'mine' | 'favorites' | 'scene' | 'world' | 'search'
 // Monotonic render token — bumped on every view switch (_enterView).  Each
 // async list renderer captures it and re-checks after its await, so a slow
 // response (Radio Browser can lag seconds) can't paint into a view the user
@@ -777,7 +781,7 @@ function _syncUi() {
   const sid = _current ? _current.station.sid : null;
   const body = $('st-body');
   if (body) {
-    for (const c of body.querySelectorAll('.st-card')) {
+    for (const c of body.querySelectorAll('.st-card[data-sid]')) {
       const on = c.dataset.sid === sid;
       c.classList.toggle('playing', on);
       if (on) c.setAttribute('aria-current', 'true'); else c.removeAttribute('aria-current');
@@ -983,6 +987,94 @@ async function _renderFavorites() {
     }
     _stationRows($('st-body'), favs, { label: 'Favorites' });
   } catch (e) { if (gen === _renderGen) _loadError($('st-body'), _renderFavorites, e); }
+}
+
+// ── My radio: stations from the account's own library ───────────────────────
+// GET /api/smart/stations → {stations: [{kind, key, label, total, names}],
+// scope}: Library Radio, Deep cuts, the platforms, Compo winners (each listed
+// once it has enough tunes).  A card starts that radio as the page's session
+// (it outlives this view; the bar's chip and the 📻 key show it) and opens
+// the radio view.
+const MINE_GLYPH = { library: '📻', deep: '🔎', platform: '🕹️', winners: '🏆' };
+let _mineScope = '';
+function _mineDesc(st) { return { kind: st.kind, key: st.kind === 'platform' ? st.key : '', label: st.label, scope: _mineScope }; }
+function _mineOn(st) {
+  const d = radioSession()?.desc;
+  return !!d && d.kind === st.kind && (st.kind !== 'platform' || d.key === st.key);
+}
+function _markMine() {
+  if (_sview !== 'mine') return;
+  for (const c of document.querySelectorAll('#st-body .st-mine-card')) {
+    const on = !!c.__sbStation && _mineOn(c.__sbStation);
+    c.classList.toggle('playing', on);
+    if (on) c.setAttribute('aria-current', 'true'); else c.removeAttribute('aria-current');
+  }
+}
+async function _startMine(st, card) {
+  const rs = radioSession();
+  if (!rs || card?.classList.contains('is-starting')) return;   // (a double click: once)
+  card?.classList.add('is-starting');
+  try {
+    const ok = await rs.start(_mineDesc(st));
+    if (ok === null) return;                       // another start came first
+    if (!ok) { Toast?.error?.(`Could not start ${st.label}. Try again.`); return; }
+    window.RadioMode?.openOverlay?.();
+  } finally {
+    card?.classList.remove('is-starting');
+    _markMine();
+  }
+}
+async function _renderMine() {
+  const gen = _renderGen;
+  _setCrumbs([{ label: 'My radio' }]);
+  _dialFallback();
+  _loading();
+  try {
+    const body = await _fetchJson('/api/smart/stations');
+    if (gen !== _renderGen) return;
+    _mineScope = (body && body.scope) || '';
+    const list = (body && Array.isArray(body.stations)) ? body.stations : [];
+    const host = $('st-body');
+    if (!list.length) {
+      host.innerHTML = '<div class="st-empty">No radio from your music yet — Library Radio starts at 25 tunes. '
+        + 'Add a music folder in <strong>Settings › Music folders</strong>.</div>';
+      return;
+    }
+    host.innerHTML = '';
+    const grid = document.createElement('div');
+    grid.className = 'st-grid st-mine-grid';
+    for (const st of list) {
+      const card = document.createElement('div');
+      card.className = 'st-card st-mine-card';
+      card.dataset.kind = st.kind;
+      if (st.key) card.dataset.key = st.key;
+      card.tabIndex = 0;
+      card.setAttribute('role', 'button');
+      card.__sbStation = st;
+      const names = Array.isArray(st.names) ? st.names.filter(Boolean).slice(0, 3).join(', ') : '';
+      const total = Number(st.total) || 0;
+      card.innerHTML = `
+        <span class="st-card-art st-mine-art" aria-hidden="true">${MINE_GLYPH[st.kind] || '📻'}</span>
+        <span class="st-card-body">
+          <span class="st-card-name">${esc(st.label || 'Radio')}</span>
+          ${names ? `<span class="st-card-genre">${esc(names)}</span>` : ''}
+          <span class="st-card-meta">${esc(total.toLocaleString('en-US'))} tune${total === 1 ? '' : 's'}</span>
+        </span>`;
+      card.title = `Play ${st.label}`;
+      card.addEventListener('click', () => _startMine(st, card));
+      card.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); _startMine(st, card); }
+      });
+      grid.appendChild(card);
+    }
+    host.appendChild(grid);
+    _markMine();
+  } catch (e) { if (gen === _renderGen) _loadError($('st-body'), _renderMine, e); }
+}
+let _mineSub = null;
+function _watchMine() {
+  if (_mineSub || !radioSession()) return;
+  _mineSub = radioSession().onChange(_markMine);
 }
 
 async function _renderScene() {
@@ -1201,6 +1293,9 @@ function _enterView(sview) {
   const tt = $('track-table'); if (tt) tt.style.display = 'none';
   const ag = $('album-grid'); if (ag) ag.hidden = true;
   const gx = $('galaxy-view'); if (gx) gx.hidden = true;
+  const hv = $('home-view'); if (hv) hv.hidden = true;
+  // (the library entry that was the page is no longer it)
+  document.querySelectorAll('#nav-library li[aria-current], #nav-smart li[aria-current]').forEach((li) => li.removeAttribute('aria-current'));
   // …and the list's own chrome (Play all / Shuffle / crumb, the group filter,
   // the A–Z rail) — a library view sets them again.
   for (const id of ['browse-header', 'group-filter-bar', 'az-rail', 'scene-panel']) {
@@ -1215,7 +1310,9 @@ function _enterView(sview) {
 
 function show(sview) {
   _enterView(sview);
-  if (sview === 'favorites') _renderFavorites();
+  _watchMine();
+  if (sview === 'mine') _renderMine();
+  else if (sview === 'favorites') _renderFavorites();
   else if (sview === 'scene') _renderScene();
   else _renderWorld();
 }

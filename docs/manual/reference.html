@@ -164,11 +164,14 @@
           <li><b>Native installer:</b> asks for a name and password.</li>
           <li><b>Docker:</b> <code>soniqboom-setadm --setup-admin</code>.</li>
           <li><b>Script:</b> <code>bash setup-admin.sh</code> from the SoniqBoom folder (asks for name and password).</li>
-          <li><b>Browser</b> (if none of the above was used): the first page, <b>Set up SoniqBoom</b> — enter the one-time setup code, a username and a password.</li>
+          <li><b>Docker, without a terminal:</b> <code>SONIQBOOM_ADMIN_USER</code> and its password (<a href="#ref-docker-admin">from a secret</a>) at the first start.</li>
+          <li><b>Browser</b> (if none of the above was used): the first page, <b>Set up SoniqBoom</b> — the setup link fills in the one-time code; enter a username and a password.</li>
         </ul>
         <h4>The setup code</h4>
         <dl class="kv">
-          <dt>Where</dt><dd>log line <b>First-run setup code</b>, written at every start while no admin exists; shown in the <code>bash run.sh</code> banner</dd>
+          <dt>Where</dt><dd>log line <b>First-run setup code</b>, written at every start while no admin exists; the code is in the <code>bash run.sh</code> banner too</dd>
+          <dt>Setup link</dt><dd>on the same line: <code>http://localhost:&lt;port&gt;/#setup=CODE</code> opens the setup page with the code filled in and takes it out of the address bar. <code>&lt;port&gt;</code> is the server's own: where the host maps another port to it (Docker <code>ports: "8090:8080"</code>), use that port. <code>run.sh</code> prints the link with the port it started the server on. With a <b>Public address</b> (gear → <b>Services</b>), that address's link follows, <em>from another device</em>. On a phone it opens the phone page's setup, code filled in.</dd>
+          <dt>Link after setup</dt><dd>the sign-in page: <em>SoniqBoom is set up already: an administrator exists. Sign in.</em></dd>
           <dt>Docker</dt><dd><code>docker compose logs soniqboom 2>&amp;1 | grep "First-run setup code"</code></dd>
           <dt>Valid</dt><dd>24 hours (restart for a new one), only until an admin exists. Don't share it.</dd>
           <dt>Wrong codes</dt><dd>half a second each; after 50 from one address, it waits up to 15 minutes</dd>
@@ -177,11 +180,54 @@
         </dl>
       </div>
     </details>
+
+    <details class="drawer" id="ref-first-start">
+      <summary><svg class="i chev" aria-hidden="true"><use href="icons.svg#chevron"/></svg>First start: three steps on Home<span class="tag">first run</span></summary>
+      <div class="body">
+        <p class="tldr">An admin on a server with no music folder of its own gets <b>First start</b> on Home. Each step has <b>Skip</b>.</p>
+        <ol>
+          <li><b>Where is your music?</b> A folder path on the server, <b>Browse…</b>, or <b>Add /music</b> in Docker. <b>A network share (SMB, FTP, WebDAV…)</b> opens Settings → Music folders. It scans at once. Skip reads <b>Skip — explore the online collections</b> while online collections are on.</li>
+          <li><b>What do you listen to?</b> C64, Amiga, Consoles, PC and AdLib, Just my own music — any number. <b>Just my own music</b> alone sets the <a href="#ref-view-scope">View</a> to My music; anything else, All.</li>
+          <li><b>Press play.</b> One tune of what you picked — your own files first, then a known classic — in Track Info, on its piano roll or voices where it has them. While the scan runs it looks again for a while. <b>Done</b> ends the steps.</li>
+        </ol>
+        <ul>
+          <li><b>Kept:</b> a reload in the same browser goes on at the step you were on. <b>Skip</b> or <b>Done</b> ends them for the account.</li>
+          <li><b>Set up again</b> at the foot of Home (admins) runs them once more; step 1 lists <em>Already added:</em> folders with <b>Next</b>.</li>
+          <li><b>Other accounts</b>, and a server with folders, get the welcome tips instead.</li>
+        </ul>
+      </div>
+    </details>
   </section>
 
   <!-- ── Docker ────────────────────────────────────────────────────── -->
   <section class="ref-group" id="ref-docker" aria-labelledby="ref-docker-h">
     <h2 id="ref-docker-h"><svg class="i" aria-hidden="true"><use href="icons.svg#container"/></svg>Docker</h2>
+
+    <details class="drawer" id="ref-docker-admin">
+      <summary><svg class="i chev" aria-hidden="true"><use href="icons.svg#chevron"/></svg>The first admin from <code>docker-compose.yml</code><span class="tag">no terminal</span></summary>
+      <div class="body">
+        <p class="tldr"><code>SONIQBOOM_ADMIN_USER</code> and a password create the first administrator at the start — no setup code, no terminal.</p>
+        <dl class="kv">
+          <dt><code>SONIQBOOM_ADMIN_USER</code></dt><dd>the administrator's name</dd>
+          <dt><code>SONIQBOOM_ADMIN_PASSWORD_FILE</code></dt><dd>a file with the password, such as a Docker secret; a trailing line break is dropped. Wins over the plain variable.</dd>
+          <dt><code>SONIQBOOM_ADMIN_PASSWORD</code></dt><dd>the password in plain text; readable in <code>docker inspect</code></dd>
+          <dt>When</dt><dd>at a start while no administrator exists. Afterwards the variables change nothing (one line in the log) and never reset a password.</dd>
+          <dt>Refused</dt><dd>a name or password the rules refuse: one log line with the reason, never the password; the setup code is written as usual</dd>
+        </dl>
+<pre><span class="c"># docker-compose.yml — the commented lines, uncommented</span>
+services:
+  soniqboom:
+    environment:
+      - SONIQBOOM_ADMIN_USER=admin
+      - SONIQBOOM_ADMIN_PASSWORD_FILE=/run/secrets/soniqboom_admin_password
+    secrets:
+      - soniqboom_admin_password
+
+secrets:
+  soniqboom_admin_password:
+    file: ./admin_password.txt</pre>
+      </div>
+    </details>
 
     <details class="drawer" id="ref-docker-data">
       <summary><svg class="i chev" aria-hidden="true"><use href="icons.svg#chevron"/></svg>What the <code>/data</code> volume keeps<span class="tag">volume</span></summary>
@@ -199,22 +245,22 @@
     <details class="drawer" id="ref-docker-update">
       <summary><svg class="i chev" aria-hidden="true"><use href="icons.svg#chevron"/></svg>Update commands for each setup<span class="tag">update</span></summary>
       <div class="body">
-        <p class="tldr">Run only the block for your setup.</p>
-<pre><span class="c"># Compose, built from source</span>
-git pull
-docker compose up -d --build
-
-<span class="c"># Compose, prebuilt image (image: line enabled)</span>
+        <p class="tldr">Run only the block for your setup. Both compose files pull the prebuilt image.</p>
+<pre><span class="c"># Compose, prebuilt image (as shipped)</span>
 docker compose pull
 docker compose up -d
 
-<span class="c"># HTTPS setup, built from source</span>
+<span class="c"># Compose, built from source (image: commented out, build: . uncommented)</span>
 git pull
-docker compose -p soniqboom -f deploy/docker-compose.https.yml up -d --build
+docker compose up -d --build
 
-<span class="c"># HTTPS setup, prebuilt image (image: line enabled, build: .. commented out)</span>
+<span class="c"># HTTPS setup, prebuilt image (as shipped)</span>
 docker compose -p soniqboom -f deploy/docker-compose.https.yml pull
-docker compose -p soniqboom -f deploy/docker-compose.https.yml up -d</pre>
+docker compose -p soniqboom -f deploy/docker-compose.https.yml up -d
+
+<span class="c"># HTTPS setup, built from source (image: commented out, build: .. uncommented)</span>
+git pull
+docker compose -p soniqboom -f deploy/docker-compose.https.yml up -d --build</pre>
         <p>More: <code>DEPLOY.md</code> in the SoniqBoom folder.</p>
       </div>
     </details>
@@ -255,6 +301,69 @@ docker compose -p soniqboom -f deploy/docker-compose.https.yml up -d</pre>
   <section class="ref-group" id="ref-library" aria-labelledby="ref-library-h">
     <h2 id="ref-library-h"><svg class="i" aria-hidden="true"><use href="icons.svg#folder"/></svg>Library &amp; browsing</h2>
 
+    <details class="drawer" id="ref-home">
+      <summary><svg class="i chev" aria-hidden="true"><use href="icons.svg#chevron"/></svg>Home: rows, switch, keys and drag<span class="tag">Library · 0</span></summary>
+      <div class="body">
+        <p class="tldr">SoniqBoom opens on Home: rows of cards that scroll sideways. A row without anything to show is left out.</p>
+        <h4>Rows</h4>
+        <div class="f-tbl-wrap"><table class="f-tbl">
+          <thead><tr><th>Row</th><th>Shows</th></tr></thead>
+          <tbody>
+            <tr><td>Continue where you left off</td><td>The resume card, then the albums, composers and folders you played last. <b>History ›</b> opens History.</td></tr>
+            <tr><td>Start here</td><td>Watch a SID play (Piano), Solo a voice (Voices), Follow the pattern, Scene radio, Shuffle the compo winners, Your own music. The Piano, Voices and pattern tiles play a tune and open its Track Info. Shown while the account has fewer than 20 plays; <b>Hide</b> removes it for the account.</td></tr>
+            <tr><td>Radio</td><td><a href="#ref-radio-mine">Library Radio</a> and Deep cuts (once you have plays). C64, Amiga, Console … Radio: every tune of that platform, shuffled, until you stop (25 tunes or more). Then your favourite internet stations and the scene pack, live. <b>Stations ›</b> opens Stations.</td></tr>
+            <tr><td>Rediscover</td><td>On this day (parties on today's date), compo winners you haven't played, forgotten favourites (rated 4★ or more, or played 5 times or more, not heard for six months), more by the composers you play most.</td></tr>
+            <tr><td>Recently added to your folders</td><td>The newest albums of your music folders and shares; files without an album by folder. <b>See all ›</b> opens them as a search.</td></tr>
+            <tr><td>New in the online collections</td><td>The newest tunes of HVSC, Modland, Aminet and scene.org, with the collection that gained most this week beside the title. <b>See all ›</b> opens them as a search.</td></tr>
+            <tr><td>Most played · Top rated</td><td>Your own plays and ratings.</td></tr>
+            <tr><td>SoniqBoom on your phone</td><td>Desktop: a QR code of the server's Public address while <a href="#ref-public-address">External access</a> is on (else of the address the page is open at, none for a loopback address such as <code>localhost</code> or <code>127.0.0.1</code>), the Subsonic apps and <b>Create an app password</b>. <b>Hide</b> removes it for the account; an admin turns it off for everyone in gear → <b>Services</b> → <b>External access</b>.</td></tr>
+          </tbody></table></div>
+        <ul>
+          <li><b>Notices</b> above the rows: <em>Add your music</em> while there is no music folder of your own; <em>Your music folders are offline</em> while every folder is away and its tunes are hidden (admins: <b>Open Music folders</b>).</li>
+          <li><b>Set up again</b> (admins) at the foot: the <a href="#ref-first-start">First start</a> steps.</li>
+        </ul>
+        <h4>My music · Online collections · Everything</h4>
+        <ul>
+          <li><b>Every row</b> but Continue and the internet stations draws from the chosen part; <em>Recently added to your folders</em> shows in My music and Everything, <em>New in the online collections</em> in Online collections and Everything.</li>
+          <li><b>Remembered</b> for your account, on every device and the phone page (there: <b>My music · Online · All</b>).</li>
+          <li><b>Shown</b> when the account sees both its own music and the online collections; otherwise Home shows everything.</li>
+          <li><b>Shuffle</b> (the first key) shuffles the chosen part.</li>
+        </ul>
+        <h4>Resume card</h4>
+        <ul>
+          <li><b>Paused here</b>: the queue this browser was playing; <b>Paused on …</b>: a queue saved on another device.</li>
+          <li><b>▶ Resume</b> plays from where it stopped; <b>Queue · <i>n</i> more</b> opens the Queue panel. While Home shows, the card stands in for the <em>Resume the queue</em> notice.</li>
+          <li><b>Browser holds back the sound</b> (no click on the page yet): the queue is cued and the card stays, <em>Paused here</em>, for the next <b>▶ Resume</b>.</li>
+        </ul>
+        <h4>Cards</h4>
+        <ul>
+          <li><b>Click</b> an album, composer or folder card to open it; <b>Back</b> returns to Home as you left it. <b>▶</b> plays.</li>
+          <li><b>Right-click</b> (or the menu key, <span class="kbd">Shift</span>+<span class="kbd">F10</span>): Play and Open … on every card; Play next, Add to queue and Add to playlist… on a track, album or folder; Track info on a track. The resume card: Resume, Show the queue.</li>
+          <li><b>Drag</b> a track, album or folder card into an open playlist or the Queue panel. An album or folder drags once its tracks have loaded, a moment after the pointer rests on it.</li>
+          <li><b>Sideways:</b> <b>‹</b> / <b>›</b> show on the row under a mouse pointer; a trackpad or a sideways wheel scrolls the row; on touch, swipe. The mouse wheel scrolls the page.</li>
+        </ul>
+        <h4>Keys</h4>
+        <dl class="kv">
+          <dt><span class="kbd">0</span></dt><dd>Home (also <b>Home</b> in the sidebar, or the logo)</dd>
+          <dt><span class="kbd">Tab</span></dt><dd>One stop per row</dd>
+          <dt><span class="kbd">←</span> / <span class="kbd">→</span>, <span class="kbd">Home</span> / <span class="kbd">End</span></dt><dd>The card before / after, the first / last</dd>
+          <dt><span class="kbd">↑</span> / <span class="kbd">↓</span></dt><dd>The row above / below</dd>
+          <dt><span class="kbd">Enter</span> · <span class="kbd">Space</span></dt><dd>Open or play the card · play it</dd>
+          <dt><span class="kbd">F2</span></dt><dd>The card's other keys (its ▶, the resume card's Queue key) join <span class="kbd">Tab</span>; <span class="kbd">Esc</span> or <span class="kbd">F2</span> goes back to the card</dd>
+        </dl>
+        <h4>Open on</h4>
+        <ul>
+          <li>gear → <b>Appearance</b> → <b>Open on</b>: <b>Home</b> or <b>The last view</b>. On the phone page: Settings → <b>Library</b> → <b>Open on</b>: <b>Home</b> or <b>The last list</b>. One choice per browser, shared by both pages.</li>
+        </ul>
+        <h4>On the phone page</h4>
+        <ul>
+          <li><b>Home</b> is the Library's first key; the top bar reads HOME. <em>Continue</em> is called <b>Recent</b>.</li>
+          <li><b>Tap</b> a card to play or open it, <b>▶</b> to play; <b>long-press</b> a track card for its menu, an album, composer or folder card for Play / Open. Start here tiles play and open Now&nbsp;Playing. The Library Radio and Deep cuts cards start that radio.</li>
+          <li>No phone card on the phone page.</li>
+        </ul>
+      </div>
+    </details>
+
     <details class="drawer" id="ref-folders">
       <summary><svg class="i chev" aria-hidden="true"><use href="icons.svg#chevron"/></svg>Folder tree, Folders view and the sidebar<span class="tag">Library</span></summary>
       <div class="body">
@@ -289,7 +398,8 @@ docker compose -p soniqboom -f deploy/docker-compose.https.yml up -d</pre>
           <li><b>Play all / Shuffle</b> in All Tracks, genre, artist, album, folder, search and smart views; <span class="kbd">P</span> plays, <span class="kbd">Shift</span>+<span class="kbd">P</span> shuffles.</li>
           <li><b>Whole lists:</b> a genre, year, artist, composer, chip or search lists every track or match; a header sorts all.</li>
           <li><b>Back</b> keeps scroll, selection, filter text and grid / list layout (the album grid choice also sticks).</li>
-          <li><b>Browser Back</b>: up one level. <b>Reload</b> reopens your sidebar view (Artists, Albums, the Galaxy, a smart view …).</li>
+          <li><b>Browser Back / Forward</b> walk the views you opened. <b>Reload</b> opens the view in the address bar, where you were (<a href="#ref-routes">addresses</a>); a view without an address opens <a href="#ref-home">Home</a>, or with <b>Open on</b> → <b>The last view</b>, your sidebar view.</li>
+          <li><b>Row ▶</b> (on hover): one click plays from that row, as a double-click does; the selection stays.</li>
           <li><b>Album</b> link / <b>Go to album</b>: the whole album; a compilation without album artist tag lists every artist.</li>
           <li><b>Same-named albums</b> of two artists (two <em>Greatest Hits</em>) stay apart.</li>
           <li><b>◎ Locate</b> (player bar) or <span class="kbd">G</span>: scroll to what's playing, marked by a small animated equalizer.</li>
@@ -299,6 +409,7 @@ docker compose -p soniqboom -f deploy/docker-compose.https.yml up -d</pre>
         </ul>
         <h4>View keys</h4>
         <dl class="kv">
+          <dt><span class="kbd">0</span></dt><dd><a href="#ref-home">Home</a></dd>
           <dt><span class="kbd">1</span>–<span class="kbd">6</span></dt><dd>All Tracks, Artists, Album Artists, Albums, Genres, Years</dd>
           <dt><span class="kbd">Alt</span>+<span class="kbd">1</span>–<span class="kbd">6</span></dt><dd>History, Most Played, Recently Added, Top Rated, Unplayed, Duplicates</dd>
         </dl>
@@ -311,6 +422,68 @@ docker compose -p soniqboom -f deploy/docker-compose.https.yml up -d</pre>
         <ul>
           <li><b>A–Z rail:</b> left edge of track lists over 40 rows sorted by title, artist, album or album artist, and long group lists except Years.</li>
           <li><b>Click a letter</b> to jump; <b>#</b> (at its foot) jumps to titles starting with a digit or sign.</li>
+          <li><b>Name lists</b> are letters first: accented names with their letter (<em>Ångström</em> under A), other scripts after Z, digits and signs (<b>#</b>) last, <em>[No Artist]</em> and the like at the end.</li>
+        </ul>
+        <h4>Empty library</h4>
+        <ul>
+          <li><em>Your library is empty</em> — <em>Add a music folder to get started.</em> Admins get <b>Open Music folders settings</b>; <em>Scene radio plays now ▶</em> plays scene radio (not in offline mode).</li>
+          <li>An account that sees no music: <em>No music for your account yet</em>. A list with nothing in it yet: <em>No albums yet</em>, <em>Nothing here yet</em> …</li>
+        </ul>
+      </div>
+    </details>
+
+    <details class="drawer" id="ref-view-scope">
+      <summary><svg class="i chev" aria-hidden="true"><use href="icons.svg#chevron"/></svg>View, sorts and the genres switch<span class="tag">Library</span></summary>
+      <div class="body">
+        <p class="tldr"><b>View: My music · Online · All</b>, beside the search box, picks what the lists show. Remembered for your account.</p>
+        <h4>View</h4>
+        <ul>
+          <li><b>Narrows</b> All Tracks, Artists, Album Artists, Albums, Genres, Years, the Scene lists (not Chips and Discover), Composers, Recently Added, the sidebar counts, Play all and Shuffle, and <a href="#ref-radio-mine">My radio</a>.</li>
+          <li><b>Drills</b> from those lists (an album, a composer, a genre's tracks …) follow it; opened from a search, the player bar, Track Info, a link, or a track row outside All Tracks and Recently Added, they open whole.</li>
+          <li><b>Search</b> looks everywhere; a line under the heading counts <em>24 in my music · 10 online</em>.</li>
+          <li><b>Shown</b> when the account sees both its own music and online collections; not on Home (its own switch), and the label <em>View</em> hides in windows under 1,100&nbsp;px.</li>
+          <li><b>Keys:</b> <span class="kbd">←</span> / <span class="kbd">→</span> move between the three.</li>
+          <li><b>Phone page:</b> a <b>View: All</b> key beside a list's filter and in All's head opens a sheet with the three.</li>
+        </ul>
+        <h4>Sort</h4>
+        <div class="f-tbl-wrap"><table class="f-tbl">
+          <thead><tr><th>List</th><th>Sorts</th><th>Default</th></tr></thead>
+          <tbody>
+            <tr><td>Albums</td><td>Recently added, Recently played, Most played, A–Z, Year, Random</td><td>Recently added</td></tr>
+            <tr><td>Artists, Album Artists, Composers</td><td>A–Z, Most tunes, Most played</td><td>A–Z</td></tr>
+          </tbody></table></div>
+        <ul>
+          <li><b>Where:</b> beside the list's filter box. Remembered in this browser, per list.</li>
+          <li><b>Recently played</b> and <b>Most played</b> are your account's; albums you haven't played follow, newest first. <b>Year</b>: newest first, albums without a year last.</li>
+          <li><b>Random:</b> <b>↻</b> (<em>Another random order</em>) deals again.</li>
+          <li><b>Albums</b> open as a cover grid until you pick the list (<b>☰</b>); the choice is kept.</li>
+        </ul>
+        <h4>Genres</h4>
+        <ul>
+          <li><b>Real genres</b> by default: the genres a track's own tag names, and the formats, platforms and kinds SoniqBoom derives.</li>
+          <li><b>Show all <i>n</i> genres</b> adds genres of a single track; <b>Hide <i>n</i> one-track genres</b> takes them out again. Kept in this browser.</li>
+          <li><b>Games, groups, parties</b> (key above the list) adds the game, group and party names derived from scene tunes. Saved for your account; shown while the server's <em>Game and group names as genres</em> is on and you are signed in. The phone's Genres have the same key.</li>
+        </ul>
+      </div>
+    </details>
+
+    <details class="drawer" id="ref-routes">
+      <summary><svg class="i chev" aria-hidden="true"><use href="icons.svg#chevron"/></svg>Addresses, track links and Back<span class="tag">Library</span></summary>
+      <div class="body">
+        <p class="tldr">Each view has its own address: bookmark it, reload it, send it. Back and Forward walk the views.</p>
+        <h4>Views with an address</h4>
+        <p>Home, All Tracks, Folders and a folder, Artists, Album Artists, Albums, Genres, Years, the Galaxy, the smart views, the Scene lists and a scene name, an album, an artist, a genre, a composer, a year, a search, the Stations lists, a track — for example <code>#/album/Commando</code>, <code>#/composer/Rob%20Hubbard</code>, <code>#/search?q=hubbard</code>.</p>
+        <ul>
+          <li><b>Reload</b> or a typed address opens that view, scrolled and filtered as you left it. An address beats <b>Open on</b>.</li>
+          <li><b>Back / Forward:</b> one step per view; the header's <b>← Back</b> walks the same history.</li>
+          <li><b>No address</b> for compo, winners, on this day, coming up, series, format and untagged lists, and for a share folder whose address holds a user name and password. A reload there opens Home.</li>
+          <li><b>Phone page</b> (<code>/m</code>): a desktop address opens the phone's Library as usual, not that view; a setup link works there.</li>
+        </ul>
+        <h4>Track links</h4>
+        <ul>
+          <li><b>Copy link:</b> right-click a track, or Track Info's <b>Copy link</b> beside <b>Share…</b>. Copied from the playing track, the link holds its place: <code>#/track/&lt;id&gt;?t=42</code>.</li>
+          <li><b>Opening one</b> shows the track's album (or folder) with the track picked and in view, and the notice <b>▶ Play</b> or <b>▶ Play from 0:42</b>. Nothing plays, and no audio is fetched, until you press it.</li>
+          <li><b>Who can open it:</b> any account that sees the track, on this server. Without an account use a <a href="#ref-share-make">share link</a>.</li>
         </ul>
       </div>
     </details>
@@ -320,8 +493,11 @@ docker compose -p soniqboom -f deploy/docker-compose.https.yml up -d</pre>
       <div class="body">
         <p class="tldr">Right-click a track or selection; entries in order:</p>
         <ol>
-          <li><b>Play</b> (selection: <b>Play 3 tracks</b>), <b>Play next</b>, <b>Add to queue</b>, <b>Add to playlist…</b></li>
+          <li><b>Play</b> (selection: <b>Play 3 tracks</b>), <b>Play next</b>, <b>Add to queue</b>.</li>
+          <li><b>Single track:</b> <b>Radio from here</b> (a <a href="#ref-instant-mix">radio</a> seeded from it), <b>More like this</b> (it and 29 like it, as a list).</li>
+          <li><b>Add to playlist…</b></li>
           <li><b>Share a link…</b> while link sharing is on (admins also see it when off, saying how to turn it on).</li>
+          <li><b>Single track:</b> <b>Copy link</b> — this server's <a href="#ref-routes">address</a> of the track.</li>
           <li><b>Save audio</b> (server-rendered tunes); under it <b>Save audio and source (ZIP)</b>, <b>Save Logic Pro project (ZIP)</b>, <b>Save MIDI file</b> (tracker module, game MIDI song); <b>Save General MIDI file</b> for DMX MUS, HMI, HMP.</li>
           <li><b>Selection:</b> <b>Save audio of 3 tunes (ZIP)</b>. See <a href="index.html#create">Save audio, stems, Logic Pro and MIDI</a>.</li>
           <li><b>Single track:</b> rating stars, <em>Problem</em> report, <b>Go to artist</b> / <b>Go to album</b> (all by that artist / on that album).</li>
@@ -536,6 +712,7 @@ docker compose -p soniqboom -f deploy/docker-compose.https.yml up -d</pre>
         <ul>
           <li><b>Whole word</b> beats word start: <code>ghost</code> lists the artist Ghost before “Ghostbusters”.</li>
           <li><b>Ties:</b> title &gt; artist / album artist &gt; album &gt; composer, scene group, game; then newest first.</li>
+          <li><b>Originals first</b> — among equal matches in the first 200: remixes, covers, arrangements and packs last (unless your words name one), then your rating (3★ and up above unrated, 1–2★ below), your plays, your own files before online collections, and the composer's own tune. Per account.</li>
           <li><b>Operators only</b> (<code>format:SID year:&gt;2020</code>): newest first. With words too, operators narrow and words rank.</li>
           <li><b>Operators only with <code>artist:</code></b>: album-artist matches first, then artist-only, each newest first; button reads <b>Album artist first</b>.</li>
         </ul>
@@ -544,6 +721,16 @@ docker compose -p soniqboom -f deploy/docker-compose.https.yml up -d</pre>
           <li><b>Header click</b> (Title, Artist, Album Artist, Album, Year, Duration, Type) sorts all matches; again reverses.</li>
           <li><b>Track</b> and <b>Location</b> sort searches of up to 2,000 matches.</li>
           <li><b>Best match</b> button restores best-first (reads <b>Newest first</b> for operator-only searches).</li>
+        </ul>
+        <h4>Top result</h4>
+        <ul>
+          <li><b>When:</b> your words are a track's title or its game, and that track clearly leads — backed by its composer or game in your words, your own file, your rating or plays. Not a remix or a pack.</li>
+          <li><b>Card</b> above the results: cover, <em>Original · Rob Hubbard · SID · 1985</em>, <b>▶</b> and <b>Show all versions</b>. Otherwise a game named by your words: <em>Game · 6 tunes</em>, <b>Show the game</b>.</li>
+          <li><b>Full results only</b>, not the preview.</li>
+        </ul>
+        <h4>Counts</h4>
+        <ul>
+          <li><em>24 in my music · 10 online</em> beside the heading and at the foot of the preview, while the account sees both its own music and online collections.</li>
         </ul>
       </div>
     </details>
@@ -640,6 +827,7 @@ docker compose -p soniqboom -f deploy/docker-compose.https.yml up -d</pre>
             <tr><td><code>status:broken</code> · <code>status:glitched</code></td><td>Marked by a listener.</td></tr>
             <tr><td><code>status:corrupt</code></td><td>No player can read the file.</td></tr>
             <tr><td><code>status:partial</code></td><td>Plays with some parts substituted.</td></tr>
+            <tr><td><code>status:damaged</code></td><td>A FLAC file with parts of its audio missing; the gaps play as silence.</td></tr>
             <tr><td><code>status:unplayable</code></td><td>The “can't play” badge.</td></tr>
             <tr><td><code>status:empty</code></td><td>The “no tunes” badge (a package holding no tune).</td></tr>
             <tr><td><code>status:cantplay</code></td><td>Broken, corrupt or can't play — what Settings → <b>Tracks that can't be played</b> covers.</td></tr>
@@ -735,10 +923,12 @@ docker compose -p soniqboom -f deploy/docker-compose.https.yml up -d</pre>
         <p class="tldr">The <b>📻 radio button</b> in the player toolbar builds an endless queue around what's playing.</p>
         <ul>
           <li><b>Picks</b> by genre, artist, era, tempo and format, spread across artists. A SID radio stays chiptune; a FLAC radio follows the genre.</li>
-          <li><b>Refills</b> itself as you listen, seeded from what's playing now.</li>
+          <li><b>Start:</b> 📻, or right-click a track → <b>Radio from here</b>; <b>◉ Radio</b> on an album, composer or folder plays a radio of its tunes.</li>
+          <li><b>Refills</b> itself as you listen: 30 more once fewer than 8 are left. A mix that runs dry goes on as Library Radio.</li>
           <li><b>Radio view:</b> opens on start — large cover with a live oscilloscope, the current track, upcoming tracks with covers (fading at the bottom).</li>
-          <li><b>Click an entry</b> to jump to it. <b>Save as playlist</b> keeps the mix.</li>
-          <li><b>Leaving</b> — <b>Stop radio</b>, <span class="kbd">Esc</span>, <b>×</b> or a click beside it — ends the radio; queued tracks keep playing.</li>
+          <li><b>Click an entry</b> to jump to it. <b>Not this</b> skips the track and plays it less for 90 days. <b>Save as playlist</b> keeps the mix.</li>
+          <li><b>Closing</b> the view — <span class="kbd">Esc</span>, <b>×</b> or a click beside it — leaves the radio playing; the player bar shows <b>Radio: <i>label</i></b> and 📻 stays lit.</li>
+          <li><b>Ending</b> it — <b>Stop radio</b>, the chip's <b>×</b>, or playing another list or a station; queued tracks keep playing.</li>
           <li><b>Shuffle</b> stays off while a radio runs; the radio picks the order.</li>
         </ul>
       </div>
@@ -974,7 +1164,8 @@ docker compose -p soniqboom -f deploy/docker-compose.https.yml up -d</pre>
         </ul>
         <h4>Switch stations</h4>
         <ul>
-          <li><b>Player bar:</b> <b>● LIVE</b> and a scrolling now-playing line replace the seek bar.</li>
+          <li><b>Player bar:</b> <b>● LIVE</b> and a scrolling now-playing line replace the seek bar. Under them the station's sound scrolls by as bars, newest on the right, scaled to the recent loudness.</li>
+          <li><b>Flat</b> while paused, tuning in or silent; <b>empty</b> while cast <span class="badge beta">Beta</span> and with <em>Enable visualizations</em> or <em>Now-playing</em> off; with reduced motion, one still frame.</li>
           <li><b>◀◀</b> / <b>▶▶</b>: previous / next station of the list you started from (names beside the buttons); the needle follows.</li>
         </ul>
       </div>
@@ -1002,6 +1193,42 @@ docker compose -p soniqboom -f deploy/docker-compose.https.yml up -d</pre>
             <img src="img/25-stationinfo.png" alt="The station details panel for Nectarine Demoscene Radio showing tags, a website link, the current track title, and a list of streams from MP3 192 kbps down to MP3 64 kbps with the playing one marked" width="2560" height="1640"></div>
           <figcaption><b>Station details</b> — tags, website, the live track, every quality.</figcaption>
         </figure>
+      </div>
+    </details>
+
+    <details class="drawer" id="ref-radio-mine">
+      <summary><svg class="i chev" aria-hidden="true"><use href="icons.svg#chevron"/></svg>My radio, autoplay, ♥ and Not this<span class="tag">Stations · My radio</span></summary>
+      <div class="body">
+        <p class="tldr"><b>Stations → My radio</b> deals endless radios from your library; one radio runs per page, with the player bar's chip.</p>
+        <table>
+          <thead><tr><th>Station</th><th>Plays</th><th>Listed from</th></tr></thead>
+          <tbody>
+            <tr><td>Library Radio</td><td>your whole library; under <b>All</b>, three picks in four are your own music while there are any</td><td>25 tunes</td></tr>
+            <tr><td>Deep cuts</td><td>tunes you haven't played, by the 20 composers you play most</td><td>25 tunes</td></tr>
+            <tr><td>C64 Radio, Amiga Radio …</td><td>one platform; the six largest are listed</td><td>25 tunes</td></tr>
+            <tr><td>Compo winners</td><td>tunes that placed first</td><td>25 tunes</td></tr>
+          </tbody>
+        </table>
+        <ul>
+          <li><b>The deal:</b> your ratings, plays and ♥ lift a tune; your last 40 plays and Not this tunes come last. At most four by one artist and not two in a row, while others are left.</li>
+          <li><b>A new account</b> (no plays, no ratings): Library Radio and the platform radios start with compo winners, then the composers with the most tunes.</li>
+          <li><b>View:</b> the list and its stations follow your <a href="#ref-view-scope">View</a>.</li>
+          <li><b>Chip:</b> <b>Radio: <i>label</i></b> on the player bar opens the radio view; its <b>×</b> stops the radio. A card of the running station is marked.</li>
+        </ul>
+        <h4>Autoplay</h4>
+        <ul>
+          <li><b>On</b> by default, for your account (gear → <b>Playback</b> → <b>Autoplay</b>; the phone's Settings → Playback).</li>
+          <li>When a queue runs out, a radio like its last track goes on: <em>Autoplay: like “title”</em>, with <b>Turn off</b>, which also takes out autoplay's tracks not played yet.</li>
+          <li><b>A queue you played:</b> a list, an album, a playlist or a queue you built — even of one track. Not a single tune you played on its own (search's Top result, a preview row, Track Info's tunes, Home's <em>Start here</em>, the first start's ▶); adding to its queue makes it a queue again.</li>
+          <li><b>STOP</b> beside <em>Radio: …</em> (or the radio view's Stop): no autoplay at the queue's end until you play again — Play, a track or a list. The Autoplay setting stays as it is.</li>
+          <li><b>Not after</b> a station, with Repeat on, or a stop by the sleep timer (its <em>End of this track</em> included).</li>
+          <li><b>Not on</b> the <a href="#ref-multiroom-rooms"><code>/multiroom</code></a> page: its master plays the room's own queue, which stops at its end.</li>
+        </ul>
+        <h4>♥ and Not this</h4>
+        <ul>
+          <li><b>♥</b> (player bar; the phone's Now&nbsp;Playing) loves the playing track for your account. It is the Subsonic star: apps show it, and a star in an app shows here. A tune of a multi-tune file loves its file. Radios and mixes weigh it like five stars.</li>
+          <li><b>Not this</b> (radio view): the next track now; this one comes last in your radios and mixes, fading back over 90 days. Kept with your account, in backups.</li>
+        </ul>
       </div>
     </details>
   </section>
@@ -1068,6 +1295,12 @@ docker compose -p soniqboom -f deploy/docker-compose.https.yml up -d</pre>
       <summary><svg class="i chev" aria-hidden="true"><use href="icons.svg#chevron"/></svg>Voices: how Mute and Solo work<span class="tag">voices</span></summary>
       <div class="body">
         <p class="tldr">Track Info's <b>Voices</b> tab mutes or solos single voices of a SID, libgme, AdLib / OPL or libopenmpt tune.</p>
+        <h4>Keys on the player bar</h4>
+        <ul>
+          <li><b>VOICES</b> shows while a tune with voices plays, with <b>PIANO</b> beside it for a SID or <b>PATTERN</b> for a tracker module with a pattern grid: VOICES opens the Voices tab, PIANO the Piano tab, PATTERN Track Info at the pattern grid. A key is lit (Retro hi-fi: its amber lamp) while that view is open.</li>
+          <li><b>Once per account,</b> the first tune with voices that you start (not one that autoplay, a radio or the queue moving on brings in) opens Voices by itself (a SID: the Piano), with the notice <em>Opened Voices for this tune</em> (or <em>Opened Piano…</em>) and <b>Don’t open by itself</b>.</li>
+          <li><b>Phone page:</b> VOICES on Now&nbsp;Playing opens a sheet with <b>Mute</b> and <b>Solo</b> per voice.</li>
+        </ul>
         <ul>
           <li><b>Tunes</b> — C64 SID; console chiptune via libgme; AdLib / OPL; tracker module via libopenmpt (MOD, XM, S3M, IT, MPTM and the other module formats it reads).</li>
           <li><b>2SID / 3SID</b> — a row per voice of every chip: 6 or 9.</li>
@@ -1348,7 +1581,8 @@ docker compose -p soniqboom -f deploy/docker-compose.https.yml up -d</pre>
         <p class="tldr">Loudness leveling, a full-width <strong>visualizer</strong> behind the track list, and a large cover on <span class="kbd">N</span>.</p>
         <dl class="kv">
           <dt><b>Volume leveling</b></dt><dd><b>Per album</b> (default), <b>Per track</b>, <b>Auto</b> (per album while an album plays in order, else per track), <b>Off</b>. Phone: <b>Settings → Playback</b>.</dd>
-          <dt>Loudness source</dt><dd>ReplayGain tags; SID, module, chip tunes and untagged files: measured EBU R128 (retro on first render, untagged music-folder files in the background).</dd>
+          <dt>Loudness source</dt><dd>ReplayGain or R128 tags, else an iTunes Sound Check tag; SID, module, chip tunes and untagged files: measured EBU R128 (retro on first render, untagged music-folder files in the background).</dd>
+          <dt>Use loudness tags</dt><dd><b>Settings → Playback</b>, on by default. Off: measured loudness only — a tagged file in a local folder is measured when it plays or plays next, and levelled from its next play; files on network shares play at their own level. Sound Check (MP3, MP4) has a track value only.</dd>
           <dt>Moving spectrum</dt><dd>Still with <em>reduce motion</em>; <em>Enable visualizations</em> or <em>Now-playing</em> off: curve only (Retro hi-fi LED columns dark).</dd>
         </dl>
         <h4>Visualizer</h4>
@@ -1395,6 +1629,10 @@ docker compose -p soniqboom -f deploy/docker-compose.https.yml up -d</pre>
           <li><b>Long title</b> — hover shows it in full.</li>
           <li><b>Nothing playing</b> (Modern style) — the bar reads <em>Nothing playing · Pick a track to play it</em>; <b>Download</b>, <b>EQ</b> and <b>Lyrics</b> are dimmed.</li>
           <li><b>Media keys</b>, lock screen, system controls — show the track; play, pause, skip, seek. Display stays awake while playing on screen.</li>
+          <li><b>♥</b> — beside the title (not for stations): <a href="#ref-radio-mine">loves the track</a>; filled while loved.</li>
+          <li><b>Radio chip</b> — <b>Radio: <i>label</i></b> while a radio runs; click for the radio view, <b>×</b> to stop it.</li>
+          <li><b>Station</b> — <b>● LIVE</b>, the song on air, and the <a href="#ref-radio-view">live waveform</a> behind them.</li>
+          <li><b>VOICES</b> (with <b>PIANO</b> or <b>PATTERN</b>) — while a tune with voices plays (<a href="#ref-voices">Voices</a>).</li>
         </ul>
         <h4>Retro hi-fi <a href="index.html#ui-style">style</a>: cassette deck</h4>
         <ul>
@@ -1429,6 +1667,7 @@ docker compose -p soniqboom -f deploy/docker-compose.https.yml up -d</pre>
           <dt>At the time</dt><dd>Fades out over a few seconds, pauses (a station stops); volume restores for the next play.</dd>
           <dt>Cancelled by</dt><dd>Volume change or another track during the fade.</dd>
           <dt><b>End of this track</b></dt><dd>Finishes, stops, cues the next for Play. Not for stations or casting <span class="badge beta">Beta</span>, where the timed stop pauses the cast device.</dd>
+          <dt>Endless tunes</dt><dd>With <em>Play looping tunes endlessly</em>: chosen past the tune's length, it stops at the end of the pass under way; a tune of unknown length plays to its end once and stops.</dd>
           <dt>Lifetime</dt><dd>Survives moving around the app; a reload ends it.</dd>
         </dl>
       </div>
@@ -1640,7 +1879,7 @@ docker compose -p soniqboom -f deploy/docker-compose.https.yml up -d</pre>
             <tr><td><span class="kbd">V</span> / <span class="kbd">Shift</span> <span class="kbd">V</span></td><td>Next / previous visualizer</td></tr>
             <tr><td><span class="kbd">N</span></td><td>Show / hide the now-playing cover</td></tr>
             <tr><td><span class="kbd">?</span></td><td>Shortcut sheet</td></tr>
-            <tr><td><span class="kbd">Esc</span></td><td>Close Track Info, shortcut sheet, now-playing cover, Find music, an overlay, search preview, queue or playlists panel; leave the radio view or a list's filter box</td></tr>
+            <tr><td><span class="kbd">Esc</span></td><td>Close Track Info, shortcut sheet, now-playing cover, Find music, an overlay, search preview, queue or playlists panel; close the radio view (the radio plays on) or leave a list's filter box</td></tr>
             <tr><th colspan="2">Lists</th></tr>
             <tr><td><span class="kbd">J</span> / <span class="kbd">K</span></td><td>Move the keyboard row down / up — in a track list, and in a list of names such as Artists, Albums, Genres or Years</td></tr>
             <tr><td><span class="kbd">Enter</span></td><td>Play the keyboard row's track; on Artists, Albums, Genres or Years, open the row</td></tr>
@@ -1650,9 +1889,15 @@ docker compose -p soniqboom -f deploy/docker-compose.https.yml up -d</pre>
             <tr><td><span class="kbd">↓</span> (in a list's filter box)</td><td>Go down into the list; with text typed, <span class="kbd">Enter</span> opens the keyboard row, else the first match</td></tr>
             <tr><td>Letters (in a list's filter box)</td><td>Type into the box; <span class="kbd">↓</span> or <span class="kbd">Esc</span> goes back to the list and its keys</td></tr>
             <tr><th colspan="2">Jump to a view</th></tr>
+            <tr><td><span class="kbd">0</span></td><td><a href="#ref-home">Home</a></td></tr>
             <tr><td><span class="kbd">1</span>–<span class="kbd">6</span></td><td>All Tracks, Artists, Album Artists, Albums, Genres, Years</td></tr>
             <tr><td><span class="kbd">⌥</span> <span class="kbd">1</span>–<span class="kbd">6</span></td><td>History, Most Played, Recently Added, Top Rated, Unplayed, Duplicates</td></tr>
             <tr><td><span class="kbd">H</span> · <span class="kbd">D</span></td><td>History · Duplicates</td></tr>
+            <tr><th colspan="2">In a Home row</th></tr>
+            <tr><td><span class="kbd">←</span> / <span class="kbd">→</span>, <span class="kbd">Home</span> / <span class="kbd">End</span></td><td>The card before / after, the first / last</td></tr>
+            <tr><td><span class="kbd">↑</span> / <span class="kbd">↓</span></td><td>The row above / below</td></tr>
+            <tr><td><span class="kbd">Enter</span> / <span class="kbd">Space</span></td><td>Open or play the card / play it</td></tr>
+            <tr><td><span class="kbd">F2</span>, <span class="kbd">Esc</span></td><td>Reach the card's other keys with <span class="kbd">Tab</span>; back to the card</td></tr>
             <tr><th colspan="2">On a queue row</th></tr>
             <tr><td><span class="kbd">↑</span> / <span class="kbd">↓</span>, <span class="kbd">Home</span> / <span class="kbd">End</span></td><td>The row above / below, the first / last</td></tr>
             <tr><td><span class="kbd">Enter</span></td><td>Play the row</td></tr>
@@ -1709,11 +1954,12 @@ docker compose -p soniqboom -f deploy/docker-compose.https.yml up -d</pre>
         <ul>
           <li><b>Play next</b>, <b>Add to queue</b>, the selection bar's <b>+ Queue</b> and <span class="kbd">A</span> each show a short notice of what went in.</li>
           <li><b>Clear</b> empties the queue; asks first at five or more tracks; offers <b>Undo</b> for five seconds.</li>
+          <li><b>Radio and Autoplay</b> add their tracks at the end as they go.</li>
         </ul>
         <h4>Layout</h4>
         <ul>
           <li><b>Wide windows:</b> Queue and Playlists panels sit beside the list (not over it) when the list keeps at least 900&nbsp;px.</li>
-          <li>That is about 1,450&nbsp;px and up (about 1,600&nbsp;px while a playlist is open).</li>
+          <li>That is about 1,450&nbsp;px and up. An open playlist narrows (to 320&nbsp;px at least) to stay beside the list.</li>
           <li><b>Retro hi-fi</b> <a href="index.html#ui-style">style</a>: a programme on a metal faceplate; each track has a numbered key whose lamp lights while it plays.</li>
           <li>Its display shows tracks to come, time left on a tape counter, and Shuffle and Repeat lamps.</li>
           <li>With <b>Visualizations</b> off, or reduced motion, the waveform's shimmer stays still; the playing track's progress still shows.</li>
@@ -1759,6 +2005,7 @@ docker compose -p soniqboom -f deploy/docker-compose.https.yml up -d</pre>
           <li><b>Phone:</b> a track's sheet → <b>Rate…</b>.</li>
           <li><b>Average:</b> Track Info's <b>Rating</b> row shows yours and, once three or more accounts rated the track, the average of every account's rating; Subsonic apps get yours as <code>userRating</code> and the average as <code>averageRating</code>.</li>
           <li><b>Who:</b> every account, read-only ones included.</li>
+          <li><b>♥</b> (player bar, the phone's Now&nbsp;Playing) is the Subsonic star, apart from the rating; radios and mixes weigh it like five stars (<a href="#ref-radio-mine">♥ and Not this</a>).</li>
         </ul>
       </div>
     </details>
@@ -2733,7 +2980,7 @@ docker compose -p soniqboom -f deploy/docker-compose.https.yml up -d</pre>
         <table>
           <thead><tr><th>Tab</th><th>Holds</th></tr></thead>
           <tbody>
-            <tr><td><em>Library</em></td><td>All, Folders, Artists, Album Artists, Albums, Genres, Years, Playlists</td></tr>
+            <tr><td><em>Library</em></td><td><a href="#ref-home">Home</a>, All, Folders, Artists, Album Artists, Albums, Genres, Years, Playlists</td></tr>
             <tr><td><em>Search</em></td><td>looks in the field you pick, narrows by filters, shows the match count, loads more as you scroll</td></tr>
             <tr><td><b>Radio</b></td><td>★&nbsp;Favorites, Scene, Browse; streams <a href="index.html#radio">internet radio</a> straight to the phone</td></tr>
             <tr><td>Queue, Now&nbsp;Playing</td><td>the play queue; the playing track (Now Playing drawer below)</td></tr>
@@ -2751,6 +2998,7 @@ docker compose -p soniqboom -f deploy/docker-compose.https.yml up -d</pre>
         <ul>
           <li><b>▶ Play now</b>: plays right after the current track; the rest of the queue stays.</li>
           <li><b>↪ Play next</b>, <b>+ Add to end of queue</b>, <b>♫ Add to Playlist…</b>.</li>
+          <li><b>↓ Keep on this phone</b> / <b>✕ Remove from this phone</b>: a copy in the browser (<a href="#ref-offline">offline</a>); for a library track, not a single tune of a multi-tune file.</li>
           <li><b>⚠︎ Report a problem…</b>: with edit rights.</li>
           <li><b>↗︎ Share…</b>: admin and edit accounts, while public share links are on; while off, an admin's entry says where to turn them on.</li>
         </ul>
@@ -2801,8 +3049,13 @@ docker compose -p soniqboom -f deploy/docker-compose.https.yml up -d</pre>
           <li><b>Filter</b> field under the keys: typing must begin a word of the name; case and accents don't count.</li>
           <li>Japanese, Chinese or Korean names match any part.</li>
           <li><b>A–Z strip</b> at the right edge for more than 40 entries: touch or slide to a letter.</li>
-          <li><b>#</b>: names starting with a digit or a sign. Letters with no names are dimmed.</li>
+          <li><b>#</b>, at the foot: names starting with a digit or a sign. Letters with no names are dimmed. Names in other scripts sit after Z.</li>
           <li>A phone held sideways has no room for the strip.</li>
+        </ul>
+        <h4>View and Genres</h4>
+        <ul>
+          <li><b>View: All</b> — beside a name list's filter and in All's head — opens a sheet: <b>My music</b>, <b>Online</b>, <b>All</b>. It narrows All and the name lists, for your account (<a href="#ref-view-scope">as on the desktop</a>). All narrowed to nothing says so, and keeps the key.</li>
+          <li><b>Genres:</b> <b>Show all <i>n</i> genres</b> adds genres of a single track; <b>Games, groups, parties</b> adds those names.</li>
         </ul>
         <h4>Track lists and albums</h4>
         <ul>
@@ -2813,7 +3066,7 @@ docker compose -p soniqboom -f deploy/docker-compose.https.yml up -d</pre>
         </ul>
         <h4>Memory and errors</h4>
         <ul>
-          <li>The Library opens on the list chosen last on that device.</li>
+          <li>The Library opens on <a href="#ref-home">Home</a>; with <b>Open on</b> → <b>The last list</b> (Settings → <b>Library</b>), on the list chosen last on that device.</li>
           <li><b>Load failure:</b> says so with <b>Try again</b>; reloads by itself when the connection is back or the page shows again.</li>
         </ul>
       </div>
@@ -2851,6 +3104,7 @@ docker compose -p soniqboom -f deploy/docker-compose.https.yml up -d</pre>
           <li>The chosen key and filters are remembered on that device.</li>
           <li><b>Artists and albums</b> starting with your words list above the tracks (without filters): two of each with <b>All</b>, artists only with <b>Artist</b>, albums only with <b>Album</b>.</li>
           <li>Tap one to open it in the Library; Back returns to the search.</li>
+          <li><em>33 in my music · 10 online</em> under the field, while the account sees both (not with a <code>source:</code> word).</li>
         </ul>
       </div>
     </details>
@@ -2905,6 +3159,13 @@ docker compose -p soniqboom -f deploy/docker-compose.https.yml up -d</pre>
           <li><b>Time:</b> two small windows beside the position slider (<b>● LIVE</b> for a station).</li>
           <li><b>Play, Shuffle, Repeat</b> keys light while on; Play's blinks amber with STARTING while a track starts.</li>
           <li><b>Sideways:</b> the cassette sits beside the controls.</li>
+          <li><b>♥</b> at the display's corner loves the track (<a href="#ref-radio-mine">as on the desktop</a>).</li>
+        </ul>
+        <h4>VOICES and the radio line</h4>
+        <ul>
+          <li><b>VOICES</b>, under the medium, for a SID, chiptune, AdLib or tracker tune: a sheet with a row per voice, <b>Mute</b> and <b>Solo</b>; <b>All voices</b> (<b>All channels</b>) shows while something is engaged. The key's lamp is lit while a voice is off. Kept per tune.</li>
+          <li><b>Radio: <i>label</i></b> with <b>STOP</b> beside it while a radio or Autoplay runs (not for a station of the Radio tab). After STOP no autoplay goes on until you play again.</li>
+          <li><b>Autoplay</b> and its notice, <b>Turn off</b>, work as on the desktop; Settings → <b>Playback</b> → <b>Autoplay</b>.</li>
         </ul>
         <h4>Menu and timer</h4>
         <ul>
@@ -2987,6 +3248,12 @@ docker compose -p soniqboom -f deploy/docker-compose.https.yml up -d</pre>
       <summary><svg class="i chev" aria-hidden="true"><use href="icons.svg#chevron"/></svg>Subsonic apps: sign-in, web apps and shares<span class="tag">OpenSubsonic</span></summary>
       <div class="body">
         <p class="tldr">SoniqBoom speaks the OpenSubsonic API: point Amperfy, Symfonium, DSub or Feishin at your server's address.</p>
+        <dl class="kv">
+          <dt>Tested</dt><dd>Amperfy (iPhone and iPad), tested 2026-10-30</dd>
+          <dt>Reported compatible</dt><dd>DSub, Symfonium, Tempo (Android); Substreamer (iPhone, iPad, Android); play:Sub (iPhone, iPad); Feishin, Sublime Music (computer)</dd>
+          <dt>Phone card</dt><dd>gear → <b>Account</b> → <b>Subsonic apps</b> and desktop Home: a QR code of the server's Public address while External access is on — else of the page's address, none for a loopback address such as <code>localhost</code> or <code>127.0.0.1</code> — the apps, on desktop Home a link to <a href="#ref-public-address">External access</a> for admins, and <b>Create an app password</b>. The phone's Settings → <b>Apps on this phone</b>: the server address to type into an app (the Public address, else the one the phone opened), the apps, and <b>Create an app password</b></dd>
+          <dt>App password</dt><dd>asks your login password; shown once with the server, user and <b>Copy</b>. A new one replaces the one before. Accounts without a login password of their own (single sign-on only) don't get the key.</dd>
+        </dl>
         <dl class="kv">
           <dt>Switch</dt><dd><b>OpenSubsonic REST API</b>, gear → <b>Services</b>; on by default; a change applies after a restart</dd>
           <dt>Sign-in</dt><dd>SoniqBoom username and password (token sign-in works too), or a Subsonic app password or OpenSubsonic API key from gear → <b>Account</b></dd>
@@ -3120,15 +3387,18 @@ docker compose -p soniqboom -f deploy/docker-compose.https.yml up -d</pre>
     </details>
 
     <details class="drawer" id="ref-public-address">
-      <summary><svg class="i chev" aria-hidden="true"><use href="icons.svg#chevron"/></svg>The address in share links and channel URLs<span class="tag">Public address</span></summary>
+      <summary><svg class="i chev" aria-hidden="true"><use href="icons.svg#chevron"/></svg>The address in share links and channel URLs<span class="tag">External access</span></summary>
       <div class="body">
-        <p class="tldr">Links start with the address you reached SoniqBoom by, unless a <b>Public address</b> is set.</p>
+        <p class="tldr">Links start with the address you reached SoniqBoom by, unless <b>External access</b> is on: then with the <b>Public address</b> you entered.</p>
         <dl class="kv">
           <dt>Default</dt><dd>the <code>Host</code> your browser or app sent; a proxy's <code>X-Forwarded-Host</code> is not used</dd>
-          <dt>Set it when</dt><dd>visitors use another name (e.g. a public domain in front of a home server), or your proxy changes the <code>Host</code> header</dd>
-          <dt>Example</dt><dd><code>https://music.example.com</code></dd>
-          <dt>Where</dt><dd>gear → <b>Users</b> → <b>Sign-in</b> → <b>Public address</b>; shown with <b>Edit</b> in gear → <b>Services</b> → <b>Public address</b></dd>
-          <dt>Stored as</dt><dd><code>"share_base_url"</code> in <code>SoniqBoom.conf</code></dd>
+          <dt>Turn it on when</dt><dd>people reach the server from outside your network, by another name (e.g. a public domain in front of a home server), or your proxy changes the <code>Host</code> header; SoniqBoom can't see which address a proxy answers at</dd>
+          <dt>Example</dt><dd><code>https://music.example.com</code>; without <code>https://</code> or <code>http://</code>, a name gets <code>https://</code> and an IP address <code>http://</code></dd>
+          <dt>Where</dt><dd>gear → <b>Services</b> → <b>External access</b>; applies at once, in pages already open elsewhere after a reload</dd>
+          <dt>Used by</dt><dd>the phone QR code and app address, share links, channel URLs</dd>
+          <dt>Turned off</dt><dd>the address stays saved for the next time; OpenID Connect goes on returning to it (also edited in gear → <b>Users</b> → <b>Sign-in</b>, which leaves the switch as it is)</dd>
+          <dt>What it doesn't do</dt><dd>open a port or set up a proxy: see <code>DEPLOY.md</code></dd>
+          <dt>Stored as</dt><dd><code>"external_access"</code> and <code>"share_base_url"</code> in <code>SoniqBoom.conf</code></dd>
           <dt>Subsonic</dt><dd>apps get links with that address too</dd>
           <dt>Local devices</dt><dd>need a reachable address — not <code>localhost</code></dd>
         </dl>
@@ -3237,11 +3507,11 @@ docker compose -p soniqboom -f deploy/docker-compose.https.yml up -d</pre>
         </ul>
         <h4>Phone page</h4>
         <ul>
-          <li>No download button.</li>
-          <li><b>Over HTTPS or on <code>localhost</code></b> it keeps a copy of itself in the browser; none of your library is kept.</li>
+          <li><b>Long-press a track → ↓ Keep on this phone</b> keeps a copy, as the desktop's ⤓ does; <b>✕ Remove from this phone</b> drops it. Library tracks only, not stations or a single tune of a multi-tune file.</li>
+          <li><b>Over HTTPS or on <code>localhost</code></b> it keeps a copy of itself in the browser, and the tracks you keep.</li>
           <li><b>Started offline:</b> <em>Can’t reach SoniqBoom</em> and a <b>Retry</b> key instead of sign-in; carries on once the server answers.</li>
         </ul>
-        <p><b>App (PWA):</b> add SoniqBoom to your home screen or dock for a full-screen, app-like window.</p>
+        <p><b>App (PWA):</b> add SoniqBoom to your home screen or dock for a full-screen, app-like window. On the phone page, from the third visit, a notice says how, once: <b>Install</b> where the browser offers it, else Share → <em>Add to Home Screen</em> or the browser's menu.</p>
       </div>
     </details>
   </section>
@@ -3272,6 +3542,7 @@ docker compose -p soniqboom -f deploy/docker-compose.https.yml up -d</pre>
         <ul>
           <li><b>Browse:</b> <b>Tracks</b>, <b>Playlists</b>, <b>Albums</b>, plus search.</li>
           <li><b>Control:</b> play/pause, next/previous, shuffle, repeat; <b>Up next</b> shows the room's queue.</li>
+          <li><b>Its own queue:</b> the room plays what the master queued and stops at its end; <a href="#ref-radio-mine">Autoplay</a> doesn't go on here.</li>
           <li><b>Skips</b> what the main player skips: offline, reported broken or undecodable tracks, and short tunes while <em>Skip short tunes</em> is on.</li>
           <li><b>Stations:</b> the <b>📻 Radio</b> tab plays a favourite <a href="index.html#radio">internet-radio station</a> to every device; the card shows live <b>artist</b> and <b>track</b>.</li>
         </ul>
@@ -4243,7 +4514,7 @@ docker compose start</pre>
     <details class="drawer" id="ref-set-playback">
       <summary><svg class="i chev" aria-hidden="true"><use href="icons.svg#chevron"/></svg>Playback<span class="tag">You · this browser</span></summary>
       <div class="body">
-        <p class="tldr">Saved in this browser as you change it; other browsers and devices keep their own.</p>
+        <p class="tldr">Saved in this browser as you change it; other browsers and devices keep their own. Autoplay is your account's.</p>
         <div class="f-tbl-wrap"><table class="f-tbl">
           <thead><tr><th>Setting</th><th>Default</th><th>What it does</th></tr></thead>
           <tbody>
@@ -4254,6 +4525,7 @@ docker compose start</pre>
             <tr><td>Stereo width of retro tunes</td><td>Same as server</td><td>This browser's width for chip, tracker and Amiga tunes: Mono (0 %) to Wider (150 %); Headphones is 60 %.</td></tr>
             <tr><td>Play looping tunes endlessly</td><td>off</td><td>Tracker modules, console and Amiga tunes go through their own loop, no fade, until you skip. SID tunes repeat from their start.</td></tr>
             <tr><td>Let shuffle repeat tracks you've heard</td><td>off</td><td>Off: shuffle plays each track once before anything repeats. From the next time shuffle is turned on.</td></tr>
+            <tr><td>Autoplay</td><td>on</td><td>When the queue runs out, a radio of similar music goes on from the last track (<a href="#ref-radio-mine">Autoplay</a>). Saved for your account: your other devices follow it.</td></tr>
             <tr><td>Sync the play queue across devices</td><td>on</td><td>Keeps this browser's queue on the server for your other devices and Subsonic apps; offers to resume a newer queue saved elsewhere.</td></tr>
             <tr><td>Logic Pro export: audio tracks</td><td>Per channel</td><td>Tracker module audio tracks: <em>Per channel</em> or <em>Per channel and instrument</em> (one per instrument a channel plays). MIDI tracks: always per channel and instrument. From the next export.</td></tr>
           </tbody></table></div>
@@ -4276,12 +4548,13 @@ docker compose start</pre>
     <details class="drawer" id="ref-set-appearance">
       <summary><svg class="i chev" aria-hidden="true"><use href="icons.svg#chevron"/></svg>Appearance<span class="tag">You · this browser</span></summary>
       <div class="body">
-        <p class="tldr">Look, theme and animations; choices apply at once to this device.</p>
+        <p class="tldr">Look, theme, the view to open on and animations; choices apply to this device, Open on from the next page load.</p>
         <div class="f-tbl-wrap"><table class="f-tbl">
           <thead><tr><th>Setting</th><th>Default</th><th>What it does</th></tr></thead>
           <tbody>
             <tr><td>Style</td><td>Retro hi-fi</td><td>Retro hi-fi or Modern, for the whole page.</td></tr>
             <tr><td>Theme</td><td>Dark</td><td>Dark or Light colours.</td></tr>
+            <tr><td>Open on</td><td>Home</td><td><a href="#ref-home">Home</a> or The last view, when SoniqBoom opens.</td></tr>
             <tr><td>Enable visualizations</td><td>on</td><td>Switches every animation on or off.</td></tr>
             <tr><td>Now-playing</td><td>on</td><td>Animates what is playing (below).</td></tr>
             <tr><td>Play SID in browser</td><td>off</td><td>Experimental (below).</td></tr>
@@ -4320,7 +4593,8 @@ docker compose start</pre>
         <h4>Subsonic apps</h4>
         <ul>
           <li><b>Sign-in:</b> copy your server URL here; use your <b>SoniqBoom username and password</b> — token apps (salt + hash) too.</li>
-          <li><b>Shown:</b> API version (1.16.1 / OpenSubsonic); tested clients DSub, Substreamer, play:Sub, Symfonium, Tempo, Feishin, Sublime Music.</li>
+          <li><b>Shown:</b> API version (1.16.1 / OpenSubsonic); <b>Tested clients</b> Amperfy (tested 2026-10-30); <b>Reported compatible</b> DSub, Substreamer, play:Sub, Symfonium, Tempo, Feishin, Sublime Music.</li>
+          <li><b>QR code</b> of the Server URL beside the card, for a phone: the Public address while External access is on, else this page's address; on <code>localhost</code>, no code: admins are told to open SoniqBoom at its network address or set the external address in gear → <b>Services</b>, others to ask for the address.</li>
           <li><b>Subsonic app password</b> (optional): <em>Generate new password</em>, enter your SoniqBoom password, copy it into the app. Shown once; token apps must then use it.</li>
           <li><b>API keys</b> (apps with OpenSubsonic API keys sign in with one instead): <em>Create key</em> (asks your SoniqBoom password), copy into the app (shown once); <em>Revoke</em> signs that app out.</li>
           <li><b>New SoniqBoom password</b> revokes API keys and a generated app password: make new ones. See <a href="#ref-set-subsonic">Subsonic apps: what they see</a>.</li>
@@ -4641,7 +4915,7 @@ docker compose start</pre>
           <li><b>Docker:</b> <code>docker compose exec soniqboom soniqboom services list</code>.</li>
         </ul>
         <dl class="kv">
-          <dt>Public address</dt><dd>start of share-link and channel URLs; OpenID Connect return; <b>Edit</b> opens Users → Sign-in — <a href="#ref-public-address">The address in share links and channel URLs</a></dd>
+          <dt>External access</dt><dd>off: the phone QR code, share links and channel URLs start with the address the page is open at; on: with the <b>Public address</b> you enter. <b>Show “SoniqBoom on your phone” on Home</b>: the card for every account (<code>"phone_card"</code> in <code>SoniqBoom.conf</code>) — <a href="#ref-public-address">The address in share links and channel URLs</a></dd>
           <dt>Channels</dt><dd>every account's: now playing, <b>Stop</b>, <b>Revoke URL</b>, <b>Delete</b> — <a href="#ref-channel-manage">Channels: your list, the admin list</a></dd>
           <dt>Cast (Beta)</dt><dd><em>Longest cast link (hours)</em>, 24 by default — <a href="#ref-cast-links">Cast links</a></dd>
           <dt>Subsonic / OpenSubsonic API</dt><dd><em>Group album-less tracks into folder albums</em> (on) — <a href="#ref-set-subsonic">Subsonic apps: what they see</a>, <a href="index.html#apps">Listen anywhere</a></dd>
@@ -4769,7 +5043,7 @@ docker compose start</pre>
     <details class="drawer" id="ref-set-about">
       <summary><svg class="i chev" aria-hidden="true"><use href="icons.svg#chevron"/></svg>About<span class="tag">Server · updates · restart</span></summary>
       <div class="body">
-        <p class="tldr">Version, daily update check, one-click upgrade with rollback, server restart.</p>
+        <p class="tldr">Version, daily update check, one-click upgrade with rollback, player updates, server restart.</p>
         <dl class="kv">
           <dt>Version</dt><dd>running version and its database version, linked to its source code</dd>
         </dl>
@@ -4784,12 +5058,21 @@ docker compose start</pre>
         <ul>
           <li><b>For</b> release-ZIP or <code>git clone</code> installs, after you confirm: downloads from GitHub, checks the SHA-256 checksum (missing or different: nothing installed).</li>
           <li><b>Keeps</b> <code>.venv</code>, SoundFonts, plugins and files and folders you added to the install folder; files the release ships are replaced.</li>
-          <li><b>Then</b> updates Python packages and restarts. New system packages or players: the result says to run <code>bash install.sh</code>.</li>
+          <li><b>Then</b> updates Python packages and restarts. New players follow in the background (below).</li>
           <li><b>Previous version</b> stays as <code>&lt;folder&gt;.previous</code> (git clone: previous commit, and <code>.venv.previous</code>).</li>
           <li><b>No answer</b> within five minutes (twenty when converting the library database): put back and restarted. Passed its health check: never rolled back.</li>
           <li><b>Converted database:</b> the old one returns from the conversion's backup, <code>backups/db-v&lt;N&gt;-&lt;date-time&gt;</code> in the data folder.</li>
           <li><b>Restore:</b> checksum-checked, swapped file by file; an interruption never leaves half a database (the next start finishes it).</li>
           <li><b>Converted files</b> kept, never deleted: <code>backups/db-v&lt;N+1&gt;-failed-&lt;date-time&gt;</code>; the result names both folders.</li>
+        </ul>
+        <h4>Players</h4>
+        <ul>
+          <li><b>For</b> release-ZIP and <code>git clone</code> installs, however they were updated: after each start SoniqBoom looks for players that are missing or older than this version uses.</li>
+          <li><b>Built</b> in the background from their pinned sources into <code>players/bin</code> in the data folder; no administrator password. A new player is used once it has started and stated its version; until then the old one plays.</li>
+          <li><b>Mac:</b> Homebrew's players (openmpt123, FluidSynth, uade, …) that are too old are upgraded with Homebrew.</li>
+          <li><b>Linux:</b> those need administrator rights, so they are named with both versions: run <code>bash install.sh</code>.</li>
+          <li><b>Failed:</b> the reason is shown; tried again a day later, or with <b>Try again</b>. Full output in <code>players/log</code> in the data folder.</li>
+          <li><em>Update players automatically</em> (on) disables it (<code>"players_auto": false</code> in <code>SoniqBoom.conf</code>); <b>Update players now</b> does it once.</li>
         </ul>
         <h4>Updated by hand</h4>
         <ul>
@@ -4964,7 +5247,7 @@ docker compose start</pre>
           <thead><tr><th>You see</th><th>Cause · fix</th></tr></thead>
           <tbody>
             <tr><td>No <b>Make a channel…</b> in the menu</td><td>read-only account or empty playlist. Channels off: an admin's entry offers <b>Open Services settings</b>, others see none. Tab opened before the switch: reload.</td></tr>
-            <tr><td>Yellow note <i>This URL names this computer (localhost)…</i></td><td>copy the URL from SoniqBoom's network address, or set the <a href="#ref-public-address">public address</a> (<code>share_base_url</code> in <code>SoniqBoom.conf</code>)</td></tr>
+            <tr><td>Yellow note <i>This URL names this computer (localhost)…</i></td><td>copy the URL from SoniqBoom's network address, or turn on <a href="#ref-public-address">External access</a> and set the Public address</td></tr>
             <tr><td><i>Not found</i> or <i>This channel doesn't exist or its URL was revoked.</i></td><td>Channels is off, or the URL was revoked or replaced</td></tr>
             <tr><td><i>Too many…</i>, <i>…already has as many channels playing as it may</i>, <i>This channel has as many listeners as it can take.</i></td><td>a limit was reached (below)</td></tr>
             <tr><td><i>Nothing in this channel's playlist can play right now.</i></td><td>check the playlist's tracks play in SoniqBoom</td></tr>
@@ -5018,7 +5301,7 @@ docker compose start</pre>
         <dl class="kv">
           <dt>Who</dt><dd>an admin switches <b>Public share links</b> on (off by default, applies at once); admin and edit accounts make links</dd>
           <dt>A public site</dt><dd>serve over HTTPS (DEPLOY.md, <i>Automatic HTTPS</i>)</dd>
-          <dt>Other host name</dt><dd>set the <a href="#ref-public-address">public address</a> (<code>share_base_url</code>)</dd>
+          <dt>Other host name</dt><dd>turn on <a href="#ref-public-address">External access</a> and set the Public address</dd>
           <dt>Reverse proxy</dt><dd>set <code>FORWARDED_ALLOW_IPS</code> (<a href="#ref-share-limits">visitor limits and reverse proxies</a>)</dd>
           <dt>Single sign-on</dt><dd>leave <code>/s/</code> and <code>/assets/</code> out of the proxy's sign-in</dd>
           <dt>Filling the playlist</dt><dd>select rows with Shift-click or Ctrl/⌘-click, then <b>+ Playlist</b></dd>
@@ -5033,7 +5316,7 @@ docker compose start</pre>
             <tr><td>No <b>Share a link…</b> in the menu</td><td>read-only account, or a smart or empty playlist. Sharing off: an admin's entry explains it and offers <b>Open Services settings</b>; others see none.</td></tr>
             <tr><td>New tracks missing</td><td>a link holds the playlist's tracks as of its making: make a new link, replace the embed code</td></tr>
             <tr><td>The player stopped working</td><td>link expired or revoked, or a password change outside that browser session ended it: make a new link, replace the embed code</td></tr>
-            <tr><td>Wrong address in the code</td><td>set <code>share_base_url</code> in <code>SoniqBoom.conf</code></td></tr>
+            <tr><td>Wrong address in the code</td><td>set the Public address in gear → <b>Services</b> → <a href="#ref-public-address">External access</a></td></tr>
             <tr><td>Stopping a link</td><td><b>Account → Share links</b>, <b>Revoke</b>, then <b>Revoke</b> again to confirm. Admins see every account's links under <b>Users → Share links</b>.</td></tr>
           </tbody>
         </table>

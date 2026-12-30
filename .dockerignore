@@ -39,6 +39,7 @@ tests
 # (served from docs/manual/) references those 25 screenshots (~12 MB); excluding
 # them 404s every image in the container's documentation.
 internal
+windows_internal
 .pytest_cache
 .mypy_cache
 .ruff_cache

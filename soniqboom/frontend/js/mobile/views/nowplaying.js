@@ -17,6 +17,9 @@ import { vuExpectedVoices } from '../../vu/vumr.js';
 import { attachSeekGesture } from '../seek_gesture.js';
 import { mediumFor, mediumMarkup, mediumArtBox, mediumGlyph, CASSETTE } from '../np_medium.js';
 import { attachSleepTimer, SLEEP_CHOICES } from '../../player/sleep_timer.js';
+import { Stars } from '../../stars.js';
+import { radioSession } from '../../radio_session.js';
+import { openVoicesSheet, voicesKeyShown, voicesEngaged, onVoicesChange } from '../voices_sheet.js';
 
 export function mountNowPlaying(root, ctx) {
   // A portable cassette player's face (Retro hi-fi, the phone's only look —
@@ -42,6 +45,13 @@ export function mountNowPlaying(root, ctx) {
             <span class="m-np-reel"><i></i></span>
           </div>
           <div class="m-npd" id="m-npd" aria-hidden="true"></div>
+        </div>
+        <div class="m-np-strip" id="m-np-strip" hidden>
+          <button type="button" class="m-np-btn m-np-voices" id="m-np-voices" aria-haspopup="dialog" data-engaged="off" hidden>VOICES</button>
+          <div class="m-np-radio" id="m-np-radio" hidden>
+            <span class="m-np-radio-label" id="m-np-radio-label"></span>
+            <button type="button" class="m-np-btn m-np-radio-stop" id="m-np-radio-stop">STOP</button>
+          </div>
         </div>
         <div class="m-npm" id="m-npm" data-mode="meter" data-viz="on">
           <div class="m-npm-legend" role="group" aria-label="Meter display picker">
@@ -72,6 +82,7 @@ export function mountNowPlaying(root, ctx) {
             <div class="m-np-title"  id="m-np-title">No track playing</div>
             <div class="m-np-artist" id="m-np-artist"></div>
           </div>
+          <button type="button" class="m-np-like" id="m-np-like" aria-pressed="false" aria-label="Love" hidden>♥︎</button>
         </div>
         <div class="m-np-scrubber-wrap">
           <div class="m-npw" id="m-npw" aria-hidden="true" hidden><canvas></canvas><canvas></canvas></div>
@@ -424,7 +435,7 @@ export function mountNowPlaying(root, ctx) {
     const wire = parseInt(b.dataset.wire, 10);
     if (!(wire >= 0)) return;
     Player.setQueue([subsongVirtualTrack(st.base, wire,
-                     { count: st.count, start: st.start, lengths: st.lengths, def: st.def })], 0);
+                     { count: st.count, start: st.start, lengths: st.lengths, def: st.def })], 0, { oneOff: true });
   });
 
   Player.on('trackchange', renderTrack);
@@ -646,10 +657,71 @@ export function mountNowPlaying(root, ctx) {
     mirror();
   } else if (castBtn) castBtn.remove();
 
+  // ── Under the medium: VOICES (mute / solo the playing tune's voices:
+  // ../voices_sheet.js — its lamp amber while a voice is muted or soloed) and
+  // the radio session's line, "Radio: <label>" with STOP, while an Instant
+  // Mix or Autoplay runs (radio_session.js; a station of the Radio tab is no
+  // session).  The strip shows only with one of them (data-strip: the
+  // cassette gives way for it, css/mobile.css).  ♥ on the VFD: the playing
+  // (or cued) track's Loved (stars.js), not for a station.
+  const strip = root.querySelector('#m-np-strip');
+  const voicesBtn = root.querySelector('#m-np-voices');
+  const radioBox = root.querySelector('#m-np-radio');
+  const radioLabel = root.querySelector('#m-np-radio-label');
+  const radioStop = root.querySelector('#m-np-radio-stop');
+  const likeBtn = root.querySelector('#m-np-like');
+  const _likeTrack = () => (MobileRadio.active ? null : (Player.currentTrack || Player.cuedTrack || null));
+  function paintExtras() {
+    const t = MobileRadio.active ? null : Player.currentTrack;
+    const vOn = !!t && voicesKeyShown(t);
+    const engaged = vOn && voicesEngaged();
+    voicesBtn.hidden = !vOn;
+    voicesBtn.dataset.engaged = engaged ? 'on' : 'off';
+    voicesBtn.setAttribute('aria-label', engaged ? 'Voices — some muted or soloed' : 'Voices — mute or solo');
+    const RS = radioSession();
+    const rOn = !!(RS && RS.active) && !MobileRadio.active;
+    radioBox.hidden = !rOn;
+    const lbl = rOn ? `Radio: ${RS.label || 'Instant Mix'}` : '';
+    if (radioLabel.textContent !== lbl) radioLabel.textContent = lbl;
+    radioStop.setAttribute('aria-label', rOn ? `Stop ${lbl}` : 'Stop the radio');
+    strip.hidden = !(vOn || rOn);
+    np.dataset.strip = strip.hidden ? 'off' : 'on';
+    const lt = _likeTrack();
+    const likeOn = !!(lt && lt.id && !lt.station && !Player.stationMode);
+    likeBtn.hidden = !likeOn;
+    const loved = likeOn && Stars.has(lt.id);
+    likeBtn.setAttribute('aria-pressed', loved ? 'true' : 'false');
+  }
+  voicesBtn.addEventListener('click', () => {
+    if (!Player.currentTrack) return;
+    openVoicesSheet({ showSheet: ctx.showSheet, track: Player.currentTrack });
+  });
+  radioStop.addEventListener('click', () => {
+    const RS = radioSession();
+    if (!RS || !RS.active) return;
+    Player.holdAutoplay?.();       // (no autoplay at the queue's end until the listener plays again)
+    RS.stop();
+    ctx.toast('Radio stopped — the queue keeps playing.');
+  });
+  likeBtn.addEventListener('click', async () => {
+    const t = _likeTrack();
+    if (!t || !t.id) return;
+    const r = await Stars.toggle(t.id);
+    if (r === null) Toast.error('Could not save the ♥ — try again.');
+  });
+  onVoicesChange(paintExtras);
+  Stars.onChange(paintExtras);
+  radioSession()?.onChange?.(paintExtras);
+  for (const ev of ['trackchange', 'cue', 'queuechange']) Player.on(ev, paintExtras);
+  MobileRadio.on('change', paintExtras);
+  // (the server's word on a tune's voices came: the key follows it)
+  window.addEventListener('sb:voices-offer', paintExtras);
+
   visuals = mountNpVisuals({ root, np, ctx });
 
   // Initial paint
   paintSleep();
+  paintExtras();
   renderTrack(Player.currentTrack);
   renderTunes(Player.currentTrack);
   paintRepeat();

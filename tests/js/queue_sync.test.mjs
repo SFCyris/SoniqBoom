@@ -339,3 +339,276 @@ test('a resumed queue saved again keeps its place (it used to be overwritten wit
   await p2.settle();
   assert.equal(p2._qsyncBody().position, 0);
 });
+
+// ── Home's resume card: the offer surface (setOfferSurface / whenQueueOffer) ──
+
+// Microtasks and pending I/O only — the page's timers (the 2.5 s check, the
+// debounced saves) are NOT run, unlike p.settle().
+const flush = async () => { for (let i = 0; i < 40; i++) await new Promise((r) => setImmediate(r)); };
+const offerGet = (over = {}) => ({ get: { ids: ['t00002', 't00003~1', 't00004'], current_index: 1, position: 9000,
+                                          changed: 5e9, changed_by: 'DSub', ...over } });
+const actions = (p) => p.env.toasts.filter((x) => x[0] === 'action');
+const queueGets = (srv) => srv.requests.filter((r) => r === 'GET /api/me/play-queue').length;
+// A promise that must settle soon (a broken check would otherwise hang the run).
+const soon = (pr, ms = 2000) => Promise.race([pr, new Promise((_, rej) => {
+  const id = setTimeout(() => rej(new Error('still pending')), ms); id.unref?.(); })]);
+
+test('no surface: the offer is the toast, asked 2.5 s after load and after the gate (as before)', async (t) => {
+  signedIn(t);
+  const srv = withQueueEndpoint(makeServer(100), offerGet());
+  const p = makePlayer({ server: srv });
+  let open;
+  p.setOfferGate(() => new Promise((r) => { open = r; }));
+  await flush();
+  assert.equal(queueGets(srv), 0, 'nothing asked before the timer');
+  assert.ok(p.env.delays.includes(2500), 'the first check waits 2.5 s');
+  const seen = p.whenQueueOffer();
+  await p.settle();                                      // the 2.5 s timer
+  await flush();
+  assert.equal(queueGets(srv), 1);
+  assert.equal(actions(p).length, 0, 'no toast while the gate is shut');
+  open();
+  await flush();
+  assert.equal(actions(p).length, 1);
+  assert.equal(actions(p)[0][1], 'Resume the queue from DSub?');
+  const info = await soon(seen);
+  assert.equal(info.who, 'DSub');
+  assert.equal(p.queueOffer, 'DSub');
+});
+
+test('a surface that takes the offer: asked at once, no toast, the offer open for the card and the Queue panel', async (t) => {
+  signedIn(t);
+  const srv = withQueueEndpoint(makeServer(100), offerGet());
+  const p = makePlayer({ server: srv });
+  p.setOfferGate(() => new Promise(() => {}));          // the guide never closes: the card does not wait for it
+  const asked = [];
+  p.setOfferSurface((info) => { asked.push(info); return true; });
+  await flush();
+  assert.equal(queueGets(srv), 1, 'asked without waiting for the 2.5 s timer');
+  assert.equal(actions(p).length, 0, 'no toast');
+  assert.equal(asked.length, 1);
+  assert.equal(asked[0].who, 'DSub');
+  assert.equal(asked[0].currentId, 't00003');
+  assert.equal(p.queueOffer, 'DSub');
+  assert.deepEqual(p.env.events.filter((e) => e[0] === 'queueoffer').map((e) => e[1].who), ['DSub']);
+  const info = await soon(p.whenQueueOffer());
+  assert.deepEqual(info, p.queueOfferInfo);
+  assert.equal(info.index, 1);
+  await p.settle();                                      // the 2.5 s timer: no second check, no toast later
+  await flush();
+  assert.equal(queueGets(srv), 1);
+  assert.equal(actions(p).length, 0);
+});
+
+test('a surface that declines or throws: the toast, as without one', async (t) => {
+  for (const fn of [() => false, () => { throw new Error('view gone'); }, () => 'yes']) {
+    signedIn(t);
+    const p = makePlayer({ server: withQueueEndpoint(makeServer(100), offerGet()) });
+    p.setOfferSurface(fn);
+    await flush();
+    assert.equal(actions(p).length, 1, String(fn));
+    assert.equal(p.queueOffer, 'DSub');
+    assert.equal((await soon(p.whenQueueOffer())).who, 'DSub');
+  }
+});
+
+test('Home coming on screen while the guide is open takes the offer once the gate opens', async (t) => {
+  signedIn(t);
+  const p = makePlayer({ server: withQueueEndpoint(makeServer(100), offerGet()) });
+  let open, onHome = false;
+  p.setOfferGate(() => new Promise((r) => { open = r; }));
+  p.setOfferSurface(() => onHome);
+  await flush();
+  assert.equal(p.queueOffer, null, 'declined, waiting for the gate');
+  onHome = true;
+  open();
+  await flush();
+  assert.equal(actions(p).length, 0);
+  assert.equal(p.queueOffer, 'DSub');
+});
+
+test('whenQueueOffer resolves null when nothing is offered (none saved / this browser\'s own)', async (t) => {
+  signedIn(t);
+  let p = makePlayer({ server: withQueueEndpoint(makeServer(100), {}) });
+  p.setOfferSurface(() => true);
+  assert.equal(await soon(p.whenQueueOffer()), null);
+  assert.equal(p.queueOfferInfo, null);
+  p = makePlayer({ server: withQueueEndpoint(makeServer(100), offerGet({ changed: 1700000000 })),
+                   storage: makeStorage({ sb_queue_sync_own: '1700000000' }) });
+  p.setOfferSurface(() => true);
+  assert.equal(await soon(p.whenQueueOffer()), null);
+  // No surface: resolved by the 2.5 s check.
+  p = makePlayer({ server: withQueueEndpoint(makeServer(100), {}) });
+  const w = p.whenQueueOffer();
+  await p.settle();
+  assert.equal(await soon(w), null);
+});
+
+test('a surface registered before the sign-in asks once signed in', async (t) => {
+  delete globalThis.window;
+  const srv = withQueueEndpoint(makeServer(100), offerGet());
+  const p = makePlayer({ server: srv });
+  p.setOfferSurface(() => true);
+  await flush();
+  assert.equal(queueGets(srv), 0, 'not signed in: not asked');
+  assert.ok(p.env.delays.includes(250));
+  signedIn(t);
+  await p.settle();                                      // the 250 ms wait runs, finds the sign-in
+  await flush();
+  assert.equal(queueGets(srv), 1);
+  assert.equal(p.queueOffer, 'DSub');
+  assert.equal(actions(p).length, 0);
+});
+
+test('queueOfferInfo: a queue of 24 at index 3 (a pinned tune), 61.5 s in', async (t) => {
+  signedIn(t);
+  const ids = rows(0, 24).map((r) => r.id);
+  ids[3] = 't00003~2';
+  const p = makePlayer({ server: withQueueEndpoint(makeServer(100),
+    { get: { ids, current_index: 3, position: 61500, changed: 1765000000.25, changed_by: 'SoniqBoom Mobile · Safari on iPhone' } }) });
+  p.setOfferSurface(() => true);
+  await flush();
+  assert.deepEqual(p.queueOfferInfo, { who: 'SoniqBoom Mobile · Safari on iPhone', changed: 1765000000250,
+                                       count: 24, index: 3, position: 61.5, currentId: 't00003', subsong: 2 });
+  // A different input: the first entry, no place, a plain id.
+  signedIn(t);
+  const p2 = makePlayer({ server: withQueueEndpoint(makeServer(100),
+    { get: { ids: ['t00009', 't00010'], current_index: 0, position: 0, changed: 5e9, changed_by: '' } }) });
+  p2.setOfferSurface(() => true);
+  await flush();
+  assert.deepEqual(p2.queueOfferInfo, { who: 'another device', changed: 5e12, count: 2, index: 0, position: 0,
+                                        currentId: 't00009', subsong: 0 });
+});
+
+test('resumeQueueOffer() works from the toast\'s offer and from the card\'s: cued, "Press Play"', async (t) => {
+  for (const surface of [null, () => true]) {
+    signedIn(t);
+    const p = makePlayer({ server: withQueueEndpoint(makeServer(100), offerGet()) });
+    if (surface) p.setOfferSurface(surface);
+    else { await p.settle(); }
+    await flush();
+    assert.equal(p.queueOffer, 'DSub');
+    assert.equal(p.resumeQueueOffer(), true, 'still a boolean');
+    await flush();
+    assert.deepEqual(p.ids(), ['t00002', 't00003', 't00004']);
+    assert.equal(p.cuedTrack, p.queue[1]);
+    assert.equal(p.cuedSec, 9);
+    assert.equal(p.env.plays.length, 0);
+    assert.ok(p.env.toasts.some((x) => x[0] === 'ok' && /Press Play\.$/.test(x[1])));
+    assert.equal(p.queueOffer, null);
+  }
+});
+
+test('resumeQueueOffer({play: true}) starts the saved entry at its place once the tracks are in', async (t) => {
+  for (const surface of [null, () => true]) {
+    signedIn(t);
+    const srv = withQueueEndpoint(makeServer(100), offerGet());
+    const p = makePlayer({ server: srv });
+    if (surface) p.setOfferSurface(surface);
+    else { await p.settle(); }
+    await flush();
+    let release;
+    srv.gate = () => new Promise((r) => { release = r; });   // hold /meta/batch open
+    const res = p.resumeQueueOffer({ play: true });
+    assert.ok(res && typeof res.then === 'function', 'a promise');
+    await flush();
+    assert.equal(p.env.plays.length, 0, 'nothing starts before the rows are in');
+    release();
+    for (let i = 0; i < 50 && !p.env.plays.length; i++) await flush();
+    p.settleStart(true);                                     // (the element's play() resolved)
+    assert.equal(await soon(res), 'playing');
+    assert.deepEqual(p.ids(), ['t00002', 't00003', 't00004']);
+    assert.deepEqual(p.env.plays, ['t00003'], 'the saved entry');
+    assert.equal(p.queueIdx, 1);
+    assert.deepEqual(p.resumeSeek && p.resumeSeek.sec, 9, 'at its saved place');
+    assert.equal(p.explicitPick, true);
+    assert.equal(p.queueOffer, null);
+    assert.equal(p.env.toasts.filter((x) => x[0] === 'ok').length, 0, 'no "Press Play"');
+  }
+});
+
+test('resumeQueueOffer({play: true}) with the click\'s activation spent: left cued, Play starts it', async (t) => {
+  const had = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+  t.after(() => { if (had) Object.defineProperty(globalThis, 'navigator', had); else delete globalThis.navigator; });
+  Object.defineProperty(globalThis, 'navigator', { value: { userAgent: '', userActivation: { isActive: false } }, configurable: true });
+  signedIn(t);
+  const p = makePlayer({ server: withQueueEndpoint(makeServer(100), offerGet()) });
+  p.setOfferSurface(() => true);
+  await flush();
+  assert.equal(await soon(p.resumeQueueOffer({ play: true })), 'cued');
+  assert.equal(p.env.plays.length, 0);
+  assert.equal(p.cuedTrack, p.queue[1]);
+  assert.equal(p.cuedSec, 9);
+  assert.equal(p.cuedSavedAt, 5e12, 'the card then reads "paused … ago" from the other device\'s save');
+  assert.ok(p.env.toasts.some((x) => x[0] === 'ok' && /Press Play\.$/.test(x[1])));
+  // Nothing left to resume: 'none' (and the boolean form says false).
+  assert.equal(await soon(p.resumeQueueOffer({ play: true })), 'none');
+  assert.equal(p.resumeQueueOffer(), false);
+});
+
+test('a start clears the offer, the card\'s as the toast\'s', async (t) => {
+  for (const surface of [null, () => true]) {
+    signedIn(t);
+    const p = makePlayer({ server: withQueueEndpoint(makeServer(100), offerGet()) });
+    if (surface) p.setOfferSurface(surface);
+    else { await p.settle(); }
+    await flush();
+    assert.ok(p.queueOfferInfo);
+    p.setQueue(rows(40, 3), 0);
+    assert.equal(p.queueOffer, null);
+    assert.equal(p.queueOfferInfo, null);
+    assert.equal(await soon(p.whenQueueOffer()), null);
+    assert.deepEqual(p.env.events.filter((e) => e[0] === 'queueoffer').map((e) => e[1].who), ['DSub', null]);
+    assert.equal(p.env.dismissed.length, surface ? 0 : 1, 'the toast, where there was one, is closed');
+    assert.equal(await soon(p.resumeQueueOffer({ play: true })), 'none');
+    assert.deepEqual(p.ids(), ['t00040', 't00041', 't00042']);
+  }
+});
+
+test('cuedSavedAt: a restored queue\'s save time as found at load; none without a queue', async () => {
+  const p = makePlayer({ storage: makeStorage({ sb_queue: JSON.stringify({ tracks: rows(0, 3), idx: 1, savedAt: 1765000000000 }) }) });
+  await p.settle();                                      // (a restore may save again: the load-time stamp stays)
+  assert.equal(p.cuedTrack, p.queue[1]);
+  assert.equal(p.cuedSavedAt, 1765000000000);
+  p.addToQueue(rows(50, 1));                             // a queue edit saves again (now), nothing starts
+  await p.settle();
+  assert.ok(JSON.parse(p.storage.getItem('sb_queue')).savedAt > 1765000000000, 'saved again');
+  assert.equal(p.cuedSavedAt, 1765000000000, 'still the pause before the reload');
+  const p2 = makePlayer({ storage: makeStorage({ sb_queue: JSON.stringify({ tracks: rows(5, 2), idx: 0, savedAt: 1700000000000 }) }) });
+  await p2.settle();
+  assert.equal(p2.cuedSavedAt, 1700000000000);
+  p2.setQueue(p2.queue, 0);                              // Play: nothing cued
+  assert.equal(p2.cuedSavedAt, null);
+  const p3 = makePlayer();
+  await p3.settle();
+  assert.equal(p3.cuedTrack, null);
+  assert.equal(p3.cuedSavedAt, null);
+});
+
+test('cuedSavedAt follows the queue: a replaced restored queue, a resumed queue played here', async (t) => {
+  // The restored queue cleared and another one queued, nothing started: not the old stamp.
+  const p = makePlayer({ storage: makeStorage({ sb_queue: JSON.stringify({ tracks: rows(0, 3), idx: 1, savedAt: 1765000000000 }) }) });
+  await p.settle();
+  p.setQueue([]);
+  p.addToQueue(rows(60, 2));
+  await p.settle();
+  assert.ok(p.cuedTrack && p.cuedTrack.id !== 't00001', 'another queue is cued');
+  const saved = JSON.parse(p.storage.getItem('sb_queue')).savedAt;
+  assert.ok(saved > 1765000000000);
+  assert.equal(p.cuedSavedAt, saved, 'that queue\'s own save');
+  // A resumed queue that played here and was parked back (radio took the output):
+  // this browser's save, no longer the other device's.
+  signedIn(t);
+  const p2 = makePlayer({ server: withQueueEndpoint(makeServer(100), offerGet()) });
+  p2.setOfferSurface(() => true);
+  await flush();
+  assert.equal(p2.resumeQueueOffer(), true);
+  await p2.settle();
+  assert.equal(p2.cuedSavedAt, 5e12);
+  p2.setQueue(p2.queue, 1);                              // Play
+  await p2.settle();
+  p2.setTrackId(null);                                   // …parked: cued again, nothing loaded
+  assert.equal(p2.cuedTrack, p2.queue[1]);
+  assert.equal(p2.cuedSavedAt, JSON.parse(p2.storage.getItem('sb_queue')).savedAt);
+  assert.notEqual(p2.cuedSavedAt, 5e12);
+});

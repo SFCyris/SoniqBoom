@@ -20,6 +20,7 @@ const SRC = (() => {
   return m[1];
 })();
 const sbBootPrefetch = new Function(`${SRC}; return sbBootPrefetch;`)();
+const sbBootHomeUrl = new Function(`${SRC}; return sbBootHomeUrl;`)();
 
 // A fake window: fetch answers from ``answers`` (url → {status} | 'fail'),
 // records every request the network sees.
@@ -114,9 +115,10 @@ test('index.html: it runs before the stylesheets and modules, not on the way to 
   const at = INDEX.indexOf('[boot-prefetch:begin]');
   assert.ok(at > 0 && at < INDEX.indexOf('<link rel="stylesheet"') && at < INDEX.indexOf('type="module"'));
   assert.ok(at > INDEX.indexOf('[ui-detect:end]'), 'after the phone / desktop pick');
-  assert.match(INDEX, /if \(document\.documentElement\.style\.visibility !== 'hidden'\) \{\s*window\.__sbBoot = sbBootPrefetch\(window, function \(\) \{ return Date\.now\(\); \}\);/);
-  // (ui-detect hides the page right before it leaves for /m)
-  assert.match(INDEX, /de\.style\.visibility = 'hidden';\s*\/\/ no paint of this page on the way out\s*location\.replace\('\/m'\);/);
+  assert.match(INDEX, /if \(document\.documentElement\.style\.visibility !== 'hidden'\) \{\s*var sbHome = null;\s*try \{ sbHome = sbBootHomeUrl\(window\.localStorage, new Date\(\)\); \} catch \(_\) \{ sbHome = null; \}\s*window\.__sbBoot = sbBootPrefetch\(window, function \(\) \{ return Date\.now\(\); \}, sbHome\);/);
+  // (ui-detect hides the page right before it leaves for /m — with the hash:
+  // a #setup= link keeps its code, UX8 P9)
+  assert.match(INDEX, /de\.style\.visibility = 'hidden';\s*\/\/ no paint of this page on the way out\s*location\.replace\('\/m' \+ location\.hash\);/);
 });
 
 // ── The other boot duplicates (E8) ─────────────────────────────────────────
@@ -190,4 +192,85 @@ test('one ui-config and one playlists request at boot', () => {
   const init = pl.slice(pl.indexOf('// ── Init ──'));
   assert.doesNotMatch(init.slice(0, init.indexOf('Player.on(')), /^refresh\(\);/m);
   assert.match(app.slice(app.indexOf('await Auth.ready;')), /\nPlaylist\.refresh\(\);\n/);
+});
+
+// ── Home as the landing (open_on.js) ───────────────────────────────────────
+
+const ls = (o) => ({ getItem: (k) => (Object.prototype.hasOwnProperty.call(o, k) ? o[k] : null) });
+const DEC21 = new Date(2026, 11, 21, 9, 30);
+const HOME_URL = '/api/home?date=12-21';
+
+test('the landing rule: Home unless "Open on: The last view" with a saved view', async () => {
+  const saved = (v, section = 'library') => JSON.stringify({ section, view: v });
+  assert.equal(sbBootHomeUrl(ls({}), DEC21), HOME_URL, 'a new browser');
+  assert.equal(sbBootHomeUrl(ls({ sb_last_view: saved('albums') }), DEC21), HOME_URL, 'saved view, no choice: Home');
+  assert.equal(sbBootHomeUrl(ls({ sb_open_on: 'home', sb_last_view: saved('albums') }), DEC21), HOME_URL);
+  assert.equal(sbBootHomeUrl(ls({ sb_open_on: 'last', sb_last_view: saved('albums') }), DEC21), null, 'the last view');
+  assert.equal(sbBootHomeUrl(ls({ sb_open_on: 'last', sb_last_view: saved('all') }), DEC21), null, 'All Tracks');
+  assert.equal(sbBootHomeUrl(ls({ sb_open_on: 'last', sb_last_view: saved('history', 'smart') }), DEC21), null);
+  assert.equal(sbBootHomeUrl(ls({ sb_open_on: 'last', sb_last_view: saved('home') }), DEC21), HOME_URL, 'last = Home');
+  assert.equal(sbBootHomeUrl(ls({ sb_open_on: 'last' }), DEC21), HOME_URL, 'last, nothing saved');
+  assert.equal(sbBootHomeUrl(ls({ sb_open_on: 'last', sb_last_view: '{bad' }), DEC21), HOME_URL, 'unreadable');
+  assert.equal(sbBootHomeUrl(ls({}), new Date(2026, 0, 5)), '/api/home?date=01-05', 'two-digit month-day');
+  // the same URL home_model.homeUrl makes (home.js's first request)
+  const { homeUrl } = await import('../../soniqboom/frontend/js/home_model.js');
+  for (const d of [DEC21, new Date(2026, 0, 5), new Date(2027, 1, 28, 23, 59)]) {
+    assert.equal(sbBootHomeUrl(ls({}), d), homeUrl(d));
+  }
+});
+
+test('landing on Home: /api/home instead of /api/tracks/count, handed once as a 200', async () => {
+  const { win, seen } = fakeWin({});
+  const boot = sbBootPrefetch(win, () => 0, HOME_URL);
+  assert.deepEqual(seen.map((s) => s[0]), ['/api/auth/me', '/api/auth/status', '/api/ui-config', HOME_URL]);
+  assert.ok(!boot.pending().includes('/api/tracks/count'), 'no count asked for');
+  const h = await win.fetch(HOME_URL, { credentials: 'same-origin' });            // (home.js)
+  assert.equal(h.n, 4, 'the early answer');
+  assert.equal((await win.fetch(HOME_URL, { credentials: 'same-origin' })).n, 5, 'once');
+  assert.equal((await win.fetch('/api/tracks/count')).n, 6, 'the count: its own request');
+  // another scope / an n: not the boot's URL
+  assert.equal((await win.fetch('/api/home?scope=mine&date=12-21')).n, 7);
+});
+
+test('landing on Home: a failed or non-200 /api/home is asked again by the caller', async () => {
+  for (const ans of [{ status: 500 }, { status: 401 }, 'fail']) {
+    const { win, seen } = fakeWin({ [HOME_URL]: ans });
+    sbBootPrefetch(win, () => 0, HOME_URL);
+    const before = seen.length;
+    await win.fetch(HOME_URL, { credentials: 'same-origin' }).catch(() => null);
+    assert.equal(seen.length, before + 1, `${JSON.stringify(ans)}: asked again`);
+  }
+  // signed out: not handed out (ui-config rule: the sign-in check said no)
+  const { win, seen } = fakeWin({ '/api/auth/me': { status: 401 } });
+  sbBootPrefetch(win, () => 0, HOME_URL);
+  await win.fetch(HOME_URL, { credentials: 'same-origin' });
+  assert.equal(seen.length, 5, 'signed out: asked again');
+});
+
+test('the prefetch and app.js land on the same view (sb_last_view / sb_open_on matrix)', async () => {
+  const { landing, readOpenOn } = await import('../../soniqboom/frontend/js/open_on.js');
+  const APP = readFileSync(resolve(FE, 'js/app.js'), 'utf8');
+  // app.js's own reading of the saved view (an unreadable one is none)
+  assert.match(APP, /try \{ saved = JSON\.parse\(localStorage\.getItem\('sb_last_view'\) \|\| 'null'\); \} catch \(_\) \{ saved = null; \}/);
+  assert.match(APP, /if \(saved && typeof saved !== 'object'\) saved = null;/);
+  const appLanding = (store) => {
+    let saved = null;
+    try { saved = JSON.parse(store.getItem('sb_last_view') || 'null'); } catch (_) { saved = null; }
+    if (saved && typeof saved !== 'object') saved = null;
+    return landing(readOpenOn(store), saved, { known: () => true });
+  };
+  const views = [undefined, '{bad', 'null', '"albums"', '42', JSON.stringify({ section: 'library', view: 'albums' }),
+    JSON.stringify({ section: 'library', view: 'all' }), JSON.stringify({ section: 'library', view: 'home' }),
+    JSON.stringify({ section: 'smart', view: 'history' }), JSON.stringify({ section: 'library' })];
+  for (const openOn of [undefined, 'home', 'last', 'bogus']) {
+    for (const v of views) {
+      const o = {};
+      if (openOn !== undefined) o.sb_open_on = openOn;
+      if (v !== undefined) o.sb_last_view = v;
+      const store = ls(o);
+      const target = appLanding(store);
+      const appHome = !target || target.view === 'home';
+      assert.equal(sbBootHomeUrl(store, DEC21) !== null, appHome, `open_on=${openOn} saved=${v}`);
+    }
+  }
 });

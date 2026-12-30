@@ -3,7 +3,8 @@
 //
 // What the desktop page does when a lazily loaded panel fails (lazy_load.js),
 // and the Stations loader every entry point shares (the sidebar in app.js,
-// the search box in search.js) — ONE instance of stations.js per page.
+// the search box in search.js) — ONE instance of stations.js per page; the
+// same for Home (home.js).
 import { lazyModule } from './lazy_load.js';
 import { Toast } from './utils.js';
 
@@ -40,6 +41,10 @@ export const loadStations = lazyModule('./stations.js', {
   pick: (m) => m.Stations, onFail: panelFailed('Stations'),
 });
 
+// Home (library.js showHome): the landing view, so app.js starts this load at
+// boot when the page opens on Home.
+export const loadHome = lazyModule('./home.js', { onFail: panelFailed('Home') });
+
 // ── Idle preload of the panels that load later ──────────────────────────────
 //
 // preloadLater(): once the page has been up ``delayMs`` and is idle, the
@@ -62,7 +67,7 @@ export const loadStations = lazyModule('./stations.js', {
 const PRELOAD_LATER = [
   'admin.js', 'restart.js', 'settings_forms.js', 'settings_log.js', 'settings_rows.js',
   'settings_search.js', 'settings_status.js', 'viz/cachecascade.js', 'viz/ftplanes.js',
-  'viz/scanflow.js',
+  'viz/scanflow.js', 'subsonic_clients.js', 'phone_card.js', 'qr.js',
   'trackinfo.js', 'csdb_view.js', 'sidview/sid_regs.js', 'sidview/sid_view.js',
   'viz/signalchain.js', 'voices/mixer.js', 'voices/voices_tab.js',
   'stations.js', 'stations/dial.js', 'stations/live.js', 'stream_recovery.js',

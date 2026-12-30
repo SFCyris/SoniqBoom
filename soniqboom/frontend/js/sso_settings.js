@@ -17,6 +17,7 @@ let _api = null;
 let _showMsg = null;
 let _host = null;
 let _doc = null;
+let _onAddress = null;  // told after a save that changed the public address
 let _onRender = null;   // told after every drawing (admin.js: the form's baseline)
 
 const MSG = 'sso-msg';
@@ -62,7 +63,7 @@ function _render() {
 
     <h4 class="sso-sub">Public address</h4>
     <div class="admin-settings-grid sso-grid">
-      ${_field('sso-base', 'Public address', _doc.public_base_url, { placeholder: 'https://music.example.com', tip: 'The address people open SoniqBoom at. OpenID Connect returns there (never to the address a request names), and share links start with it.' })}
+      ${_field('sso-base', 'Public address', _doc.public_base_url, { placeholder: 'https://music.example.com', tip: 'The address people open SoniqBoom at. OpenID Connect returns there (never to the address a request names), and share links start with it while Settings › Services › External access is on.' })}
     </div>
 
     <h4 class="sso-sub">Reverse-proxy header</h4>
@@ -140,7 +141,11 @@ async function _save(e) {
   };
   // (the public address only while its field is here: a body without it
   // leaves the saved one as it is — an absent field must never clear it)
-  if (_host.querySelector('#sso-base')) body.public_base_url = _val('sso-base');
+  // (nor one not changed here: Services › External access may have saved
+  // another since this form was drawn)
+  if (_host.querySelector('#sso-base') && _val('sso-base') !== (_doc.public_base_url || '')) {
+    body.public_base_url = _val('sso-base');
+  }
   const secret = _val('sso-o-secret');
   if (secret) body.oidc.client_secret = secret;
   if (body.proxy.enabled && !body.proxy.trusted.trim()) {
@@ -152,6 +157,7 @@ async function _save(e) {
     _doc = await (await _api('/auth/sso/settings', { method: 'PUT', body: JSON.stringify(body) })).json();
     _render();
     _showMsg(MSG, 'Saved.', 'ok');
+    if ('public_base_url' in body) Promise.resolve(_onAddress?.()).catch(() => {});
     return true;
   } catch (err) {
     _showMsg(MSG, `Not saved: ${err.message}`, 'err');
@@ -227,12 +233,13 @@ function _accountRow(u) {
   return row;
 }
 
-export async function loadSsoSettings(host, { api, showMsg, onRender = null }) {
+export async function loadSsoSettings(host, { api, showMsg, onRender = null, onAddress = null }) {
   if (!host) return;
   _host = host;
   _api = api;
   _showMsg = showMsg;
   _onRender = onRender;
+  _onAddress = onAddress;
   try {
     _doc = await (await api('/auth/sso/settings')).json();
     _render();

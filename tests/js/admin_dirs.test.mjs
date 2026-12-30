@@ -112,3 +112,119 @@ test('no dead "if (!res.ok)" after api() in the folder code', () => {
   assert.doesNotMatch(dirs, /if \(!res\.ok\)/);
   assert.doesNotMatch(SRC, /Settings → Online collections/);
 });
+
+// ── WSL (Windows): a folder on a Windows drive, the Windows Music offer ──────
+
+const ROW = slice('function renderDirRow(', 'async function scanDir(');
+const SUGGEST = slice('function _renderDirSuggestion(', '// ── FTP Connection Pools');
+
+function rowHarness() {
+  const rows = [];
+  const el = () => ({
+    className: '', dataset: {}, innerHTML: '', classList: { add() {} },
+    querySelector: () => ({ addEventListener() {} }),
+  });
+  const env = {
+    document: { createElement: el, activeElement: null },
+    window: { __sbConfig: {} },
+    esc: (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;'),
+    openAliasDialog() {}, reconnectShare() {}, scanDir() {}, removeShare() {}, removeDir() {},
+  };
+  const renderDirRow = new Function(...Object.keys(env), `${ROW}\nreturn renderDirRow;`)(
+    ...Object.values(env));
+  return (d) => {
+    renderDirRow({ appendChild: (r) => rows.push(r) }, d);
+    return rows.at(-1).innerHTML;
+  };
+}
+
+test('a folder on a Windows drive says it is checked every N min, never "retried"', () => {
+  const render = rowHarness();
+  const html = render({ path: '/mnt/c/Users/Ana/Music', track_count: 3,
+    watch: { state: 'polled', reason: 'Windows drive', polling: true, poll_interval_s: 300 } });
+  assert.match(html, /<span class="admin-dir-note" title="On a Windows drive: changes are found by a check every 5 min\.">Windows drive \u2014 checked every 5 min<\/span>/);
+  assert.doesNotMatch(html, /retried|Not watched|admin-dir-why/);
+  // a stretched interval (20 × a long rescan)
+  assert.match(render({ path: '/mnt/d/M', watch: { state: 'polled', poll_interval_s: 1800 } }),
+    /checked every 30 min/);
+});
+
+test('the other watch states are as before', () => {
+  const render = rowHarness();
+  const retry = render({ path: '/m', watch: { state: 'retrying', reason: 'inotify watch limit reached',
+    polling: true, poll_interval_s: 900 } });
+  assert.match(retry, />Not watched — rescanned every 15 min</);
+  assert.match(retry, /<span class="admin-dir-why">inotify watch limit reached\. Watching is retried automatically\.<\/span>/);
+  assert.doesNotMatch(retry, /Windows drive/);
+  const watching = render({ path: '/m', watch: { state: 'watching', polling: false, poll_interval_s: null } });
+  assert.doesNotMatch(watching, /admin-dir-note/);
+});
+
+function suggestHarness() {
+  const code = { tag: 'code', textContent: '' };
+  const span = { dataset: {}, children: ['Your music is mounted at ', code, ' in this container.'],
+    replaceChildren(...c) { this.children = c; } };
+  const btn = { textContent: 'Add', onclick: null };
+  const box = { hidden: true,
+    querySelector: (sel) => (sel === 'span' ? span : sel === 'button' ? btn
+      : sel === 'code' ? span.children.find((c) => c && c.tag === 'code') : null) };
+  const env = {
+    document: { getElementById: (id) => (id === 'admin-dir-suggest' ? box : { value: '' }),
+      createElement: (tag) => ({ tag, textContent: '' }) },
+    _addLocalDir() {},
+  };
+  const fn = new Function(...Object.keys(env), `${SUGGEST}\nreturn _renderDirSuggestion;`)(
+    ...Object.values(env));
+  const text = () => span.children.map((c) => (typeof c === 'string' ? c : c.textContent)).join('');
+  return { fn, box, btn, text };
+}
+
+test('the container offer reads as before; a Windows install names the Windows Music folder', () => {
+  let h = suggestHarness();
+  h.fn('/music');
+  assert.equal(h.text(), 'Your music is mounted at /music in this container.');
+  assert.equal(h.btn.textContent, 'Add /music');
+  assert.equal(h.box.hidden, false);
+  h = suggestHarness();
+  h.fn('/mnt/c/Users/Ana/Music', 'windows');
+  h.fn('/mnt/c/Users/Ana/Music', 'windows');                  // (a reload: not doubled)
+  assert.equal(h.text(), 'Your Windows Music folder: /mnt/c/Users/Ana/Music');
+  assert.equal(h.btn.textContent, 'Add /mnt/c/Users/Ana/Music');
+  h.fn(null);
+  assert.equal(h.box.hidden, true);
+  // The page's own sentence (index.html) is unchanged.
+  assert.match(HTML, /<span>Your music is mounted at <code><\/code> in this container\.<\/span>/);
+  assert.match(SRC, /const \{ dirs, removing = \[\], suggest = null, suggest_kind = null,\s+windows_paths: winPaths = false \} = await dirsRes\.json\(\);\s+_dirWinPaths = !!winPaths;/);
+  assert.match(SRC, /_renderDirSuggestion\(suggest, suggest_kind\);/);
+});
+
+test('Browse… sends a folder typed the Windows way only when the server reads them', () => {
+  const start = SRC.indexOf("document.getElementById('btn-admin-browse-dir')?.addEventListener");
+  const handlerSrc = SRC.slice(start, SRC.indexOf('\n});\n', start) + 4);
+  const winTyped = SRC.match(/const _WIN_TYPED = (\/.*\/);\n/)[1];
+  const run = (typed, winPaths) => {
+    const sent = [];
+    let handler = null;
+    const els = {
+      'btn-admin-browse-dir': { addEventListener: (_, f) => { handler = f; } },
+      'admin-dir-browse': { hidden: true },
+      'admin-add-path': { value: typed },
+    };
+    const env = {
+      document: { getElementById: (id) => els[id] },
+      _closeDirBrowser() {}, _browseDir: (p) => sent.push(p),
+      _dirWinPaths: winPaths, _WIN_TYPED: new Function(`return ${winTyped};`)(),
+    };
+    new Function(...Object.keys(env), handlerSrc)(...Object.values(env));
+    handler();
+    return sent[0];
+  };
+  for (const t of ['C:\\Music', 'c:/Music', '"C:\\Users\\Ana\\Music"', 'D:', '\\\\nas\\music']) {
+    assert.equal(run(t, true), t, t);
+    assert.equal(run(t, false), '', t);                        // (not a WSL server: as before)
+  }
+  for (const t of ['Music', 'C:Music', '']) assert.equal(run(t, true), '', t);
+  assert.equal(run('/home/x', false), '/home/x');
+  assert.equal(run('~/Music', true), '~/Music');
+});

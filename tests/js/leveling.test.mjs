@@ -82,3 +82,35 @@ test('the tune key is the render\'s tune index (stream.tune_index)', () => {
   assert.deepEqual(measuredLoudness(t), [-20, 0.3]);
   assert.equal(measuredLoudness({ ...t, subsong: 2 }), null);
 });
+
+test('Sound Check: without ReplayGain, with its own peak; ReplayGain wins over it', async () => {
+  const { soundCheck } = await import(resolve(FE, 'js/utils.js'));
+  const sc = { soundcheck_gain: -4.08, soundcheck_peak: 0.98 };
+  near(db(levelingGain(sc, 'album')), -4.08);
+  near(db(levelingGain(sc, 'track')), -4.08);
+  // +6 dB Sound Check on a 0.95 peak is capped like a tag
+  near(levelingGain({ soundcheck_gain: 6, soundcheck_peak: 0.95 }, 'track'), 0.99 / 0.95);
+  near(db(levelingGain({ ...sc, replaygain_track_gain: -6 }, 'track')), -6);
+  // over a measurement too (a tag of the file)
+  near(db(levelingGain({ ...sc, loudness: { 0: [-10, 0.5] } }, 'track')), -4.08);
+  assert.deepEqual(soundCheck(sc), [-4.08, 0.98]);
+  assert.equal(soundCheck({}), null);
+  assert.deepEqual(soundCheck({ soundcheck_gain: 1 }), [1, null]);
+});
+
+test('useTags false: no tag counts, only a measurement', () => {
+  const t = { replaygain_track_gain: -6, replaygain_album_gain: -3, soundcheck_gain: -4 };
+  near(levelingGain(t, 'album', { useTags: false }), 1);                 // nothing measured: unity
+  const m = { ...t, loudness: { 0: [-10, 0.5] } };                        // −18 − (−10) = −8 dB
+  near(db(levelingGain(m, 'album', { useTags: false })), -8);
+  near(db(levelingGain(m, 'album')), -3);                                 // (on: the tag)
+  near(db(levelingGain(t, 'track', { useTags: false, measured: [-12, 0.5] })), -6);
+  near(levelingGain(t, 'off', { useTags: false }), 1);
+});
+
+test('Sound Check without a peak is capped by a measurement\'s true peak', () => {
+  // +6 dB, no peak in the tag, measured true peak 0.95 → 0.99 / 0.95
+  near(levelingGain({ soundcheck_gain: 6, loudness: { 0: [-30, 0.95] } }, 'track'), 0.99 / 0.95);
+  near(levelingGain({ soundcheck_gain: 6 }, 'track', { measured: [-30, 0.95] }), 0.99 / 0.95);
+  near(db(levelingGain({ soundcheck_gain: 6 }, 'track')), 6);            // (nothing to cap by)
+});

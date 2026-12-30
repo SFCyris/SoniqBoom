@@ -22,6 +22,8 @@ from soniqboom.core.data import (
     scan_dir_key, upsert_scan_dir,
 )
 from soniqboom.core import access as _access
+from soniqboom.core import browse_order as _order
+from soniqboom.core import view_scope as _view_scope
 from soniqboom.core.scanner import get_progress, start_scan
 from soniqboom.core.store import get_store
 from soniqboom.api.users import optional_listener_uid, require_admin
@@ -533,7 +535,103 @@ def _swap(store):
     return availability.primary_swap(store, dedup=_dedup_on(store))
 
 
-def _untagged_count(store, field: str, **scope) -> int:
+def _scope_arg(request: Request) -> str:
+    """The ``scope=`` of a browse list — ``mine`` (the account's music
+    folders and shares), ``online`` (the online collections) or ``all``
+    (the default, also for an empty value); 422 for anything else."""
+    raw = request.query_params.get("scope")
+    if raw is None or raw == "":
+        return "all"
+    scope = _view_scope.normalize(raw)
+    if scope is None:
+        raise HTTPException(422, "scope: mine, online or all")
+    return scope
+
+
+def _names_arg(request: Request) -> bool | None:
+    """``names=`` of ``/genres`` and ``/counts``: True (``1`` / ``true``),
+    False (``0`` / ``false``), None when not given; 422 for anything else."""
+    raw = request.query_params.get("names")
+    if raw is None:
+        return None
+    if raw in ("1", "true"):
+        return True
+    if raw in ("0", "false"):
+        return False
+    raise HTTPException(422, "names: 0 or 1")
+
+
+def _choice(request: Request, name: str, allowed: tuple, default: str) -> str:
+    raw = request.query_params.get(name)
+    if raw is None or raw == "":
+        return default
+    if raw not in allowed:
+        raise HTTPException(422, f"{name}: one of {', '.join(allowed)}")
+    return raw
+
+
+def _kw(store, scope: str = "all") -> dict:
+    """The aggregates' mode for a web list of ``scope``: duplicates hidden or
+    not, the stand-ins (``_swap``) and what it leaves out — ``_hidden`` and,
+    for ``mine`` / ``online``, the other scope's tracks
+    (``view_scope.exclude_for``: one object per state, which the store's
+    memos key on)."""
+    hidden = _hidden(store)
+    if scope != "all":
+        hidden = _view_scope.exclude_for(store, scope, hidden)
+    return {"primary_only": _dedup_on(store), "exclude": hidden, "swap": _swap(store)}
+
+
+def _inv(store, kw: dict):
+    """The ids a list in mode ``kw`` leaves out (``store._invisible``)."""
+    return store._invisible(bool(kw["primary_only"]), kw["exclude"], kw["swap"])
+
+
+def _sk(key: str, scope: str) -> str:
+    """``key`` of a list of ``scope`` in the aggregate caches (``all``: the
+    key as before) — with the online collections' registry generation: a
+    collection registered or dropped moves tracks between the scopes without
+    a browse write (``_current_agg_seq``)."""
+    if scope == "all":
+        return key
+    from soniqboom.core import catalogue
+    return f"{key}|scope={scope}@{catalogue.generation()}"
+
+
+def _no_store(body) -> JSONResponse:
+    """A reply that follows the account (its plays): never behind the
+    shared, allowlist-keyed ETag."""
+    return JSONResponse(body, headers={"Cache-Control": "no-store"})
+
+
+# The per-account sorts' bodies (``browse_order``'s memo hands back the same
+# list while the account's plays and the list hold): its JSON and gzip, by
+# the list's identity — a 10 MB album list is not encoded again per request.
+_PRIVATE_BODIES: dict = {}
+
+
+def _private_reply(request: Request, body: list) -> Response:
+    """``_no_store`` for a per-account list, its encoded body memoised."""
+    hit = _PRIVATE_BODIES.get(id(body))
+    if hit is None or hit[0] is not body:
+        if len(_PRIVATE_BODIES) >= 16:
+            _PRIVATE_BODIES.clear()
+        # (ASCII escapes, as ``_etag_response``: a lone surrogate in a tag
+        # — a name decoded with surrogateescape — still encodes)
+        payload = json.dumps(body, separators=(",", ":")).encode()
+        hit = _PRIVATE_BODIES[id(body)] = [body, payload, None]
+    headers = {"Cache-Control": "no-store"}
+    payload = hit[1]
+    if len(payload) >= _GZIP_MIN_BYTES and _accepts_gzip(request):
+        if hit[2] is None:
+            hit[2] = gzip.compress(payload, compresslevel=_GZIP_LEVEL, mtime=0)
+        headers["Content-Encoding"] = "gzip"
+        headers["Vary"] = "Accept-Encoding"
+        return Response(content=hit[2], media_type="application/json", headers=headers)
+    return Response(content=payload, media_type="application/json", headers=headers)
+
+
+def _untagged_count(store, field: str, kw: dict | None = None, **scope) -> int:
     """Size of a "[No Artist]" / "[No Album Artist]" / "[No Album]" / "[No
     Genre]" catch-all: the rows its drill-down (``GET /api/tracks?untagged=
     <field>``; scoped to ``artist`` / ``album_artist``: ``GET /api/search/
@@ -542,8 +640,9 @@ def _untagged_count(store, field: str, **scope) -> int:
     Counted directly, not as "all tracks minus the tagged buckets": a track
     tagged "A • B" sits in two artist buckets, so that subtraction came out
     short and the bucket vanished while its drill-down still listed tracks."""
-    return store.untagged_count(field, primary_only=_dedup_on(store),
-                                exclude=_hidden(store), swap=_swap(store), **scope)
+    if kw is None:
+        kw = {"primary_only": _dedup_on(store), "exclude": _hidden(store), "swap": _swap(store)}
+    return store.untagged_count(field, **kw, **scope)
 
 
 def _accepts_gzip(request: Request) -> bool:
@@ -739,6 +838,8 @@ async def add_library_dir(body: dict, _admin=Depends(require_admin)):
     raw = body.get("path", "").strip()
     if not raw:
         raise HTTPException(400, "path is required")
+    from soniqboom.api.admin import _typed_folder
+    raw = _typed_folder(raw)                 # (WSL: C:\Music → /mnt/c/Music)
     def _check() -> "tuple[str, bool]":       # (a realpath and a stat: off the loop)
         p = str(Path(raw).expanduser().resolve())
         return p, Path(p).is_dir()
@@ -960,13 +1061,22 @@ async def library_counts(request: Request):
     scene browse views (``/library/composers`` …) — ``composers`` and
     ``parties`` null while a start still builds the search indexes.
     Same mode as the lists ("Hide duplicates", "Tracks on unavailable
-    drives: Hide", "Tracks that can't be played: Hide")."""
-    cached = _cache_get("counts")
+    drives: Hide", "Tracks that can't be played: Hide").
+
+    ``scope=mine|online|all`` (default ``all``): the numbers of the lists of
+    that scope (``tracks`` / ``visible``: the scope's tracks the account
+    sees / its lists show).  ``genres`` counts the list of
+    ``/library/genres?names=0`` (the genres without the game, group and
+    party names only derivation gave) unless ``names=1`` (the whole list)."""
+    scope = _scope_arg(request)
+    real = _names_arg(request) is not True
+    ck = _sk("counts", scope) + ("|names=0" if real else "")
+    cached = _cache_get(ck)
     store = get_store()
     # (the composer identities, built off the loop: none yet after a start —
     # the count is not known yet, asked again — never a wait here)
     composers_ready = await store.composer_index_async(cold=False) is not None
-    kw = {"primary_only": _dedup_on(store), "exclude": _hidden(store), "swap": _swap(store)}
+    kw = _kw(store, scope)
     from soniqboom.core import composers
     # (the scene browse views follow writes the counts' key may not see — a
     # party or composer found later: read from the store's own memo each time;
@@ -977,7 +1087,7 @@ async def library_counts(request: Request):
               for facet, name in _FACET_LISTS.items()}
     facets["chips"] = None if store._sx_todo is not None else len(_chip_rows(store, kw))
     cv = composers.version_of(store)
-    if cached is not None and (_COUNTS_CV.get("v") != cv
+    if cached is not None and (_COUNTS_CV.get(ck) != cv
                                or any(cached.get(n) != v for n, v in facets.items())):
         cached = None
     if cached is None:
@@ -987,14 +1097,23 @@ async def library_counts(request: Request):
             return sum(1 for r in agg if not r.get("label"))
 
         acc = _access.current()
-        cached = {
+        if scope == "all":
             # (an account that doesn't see the whole library: what it sees)
-            "tracks": (await track_count()) if acc is None else len(acc.visible_ids(store)),
-            "visible": store.visible_track_count(**kw),
+            tracks = (await track_count()) if acc is None else len(acc.visible_ids(store))
+            visible = store.visible_track_count(**kw)
+        else:
+            ids = _view_scope.ids(store, scope)
+            tracks = len(ids) if acc is None else len(ids & acc.visible_ids(store))
+            plain = _kw(store)                  # (the account's own exclude, unscoped)
+            visible = _view_scope.visible_count(ids, _inv(store, plain))
+        genres = store.aggregate_genres(**kw)
+        cached = {
+            "tracks": tracks,
+            "visible": visible,
             "artists": _artist_count(store, kw),
             "album_artists": rows(store.aggregate_album_artists(**kw)),
             "albums": rows(store.aggregate_albums(artist=None, album_artist=None, **kw)),
-            "genres": rows(store.aggregate_genres(**kw)),
+            "genres": rows(_real_genres(store, genres) if real else genres),
             "years": rows(store.aggregate_years(**kw)),
             "scene_groups": len(store.aggregate_scene_group(**kw)),
         }
@@ -1003,9 +1122,9 @@ async def library_counts(request: Request):
         cached.update(facets)
         if any(v is None for v in facets.values()):
             return JSONResponse(cached, headers={"Cache-Control": "no-store"})
-        _cache_set("counts", cached)
-        _COUNTS_CV["v"] = cv              # (the composer identities the counts fold with)
-    return _etag_response(request, "counts", cached)
+        _cache_set(ck, cached)
+        _COUNTS_CV[ck] = cv               # (the composer identities the counts fold with)
+    return _etag_response(request, ck, cached)
 
 
 _COUNTS_CV: dict = {}
@@ -1044,45 +1163,68 @@ def _artist_count(store, kw: dict) -> int:
         return sum(1 for r in rows if not r.get("label"))
 
 
+def _names_reply(request: Request, store, ck: str, rows: list, field: str, sort: str,
+                 uid, kw: dict) -> Response:
+    """An Artists / Album Artists / Composers list in ``sort`` order
+    (``browse_order.name_sorted``): ``az`` / ``tunes`` behind the list's
+    ETag, ``played`` (the account's plays) never."""
+    if sort in _order.PER_ACCOUNT:
+        return _private_reply(request, _order.name_sorted(store, rows, field, sort, uid=uid,
+                                                          inv=_inv(store, kw)))
+    # (``kw`` None: the rows came from the cache — not needed)
+    return _etag_response(request, f"{ck}|sort={sort}",
+                          _order.name_sorted(store, rows, field, sort))
+
+
 @router.get("/artists")
-async def list_artists(request: Request):
+async def list_artists(request: Request, uid: str | None = Depends(optional_listener_uid)):
+    """The Artists list — ``[{artist, count[, composer]}]`` letters first,
+    then "[No Artist]".  ``scope=mine|online|all``; ``sort=az|tunes|played``
+    (``played``: the account's most played first — never cached)."""
     from soniqboom.core import composers
+    scope = _scope_arg(request)
+    sort = _choice(request, "sort", _order.NAME_SORTS, "az")
     # (the scene rows follow the Demozoo index file too)
     store = get_store()
     # (none built yet after a start: the tags unfolded, not kept)
     ready = await store.composer_index_async(cold=False) is not None
-    ck = f"artists\0{composers.version_of(store)}"
+    ck = _sk(f"artists\0{composers.version_of(store)}", scope)
     cached = _cache_get(ck)
+    kw = _kw(store, scope) if cached is None or sort in _order.PER_ACCOUNT else None
     if cached is None:
         # ``list(...)`` copies the store's MEMOISED aggregate before we append
         # the synthetic "[No Artist]" bucket — appending to the returned list
         # in place would corrupt the store's cache (the same object is served
         # to Subsonic / DLNA) until the next mutation.
-        kw = {"primary_only": _dedup_on(store), "exclude": _hidden(store), "swap": _swap(store)}
         cached = list(_artist_rows(store, kw))
-        untagged = _untagged_count(store, "artist")
+        untagged = _untagged_count(store, "artist", kw)
         if untagged > 0:
             cached.append({"artist": "", "count": untagged, "label": "[No Artist]"})
         if not ready:
             # (unfolded while a start builds what they read: not kept)
-            return JSONResponse(cached, headers={"Cache-Control": "no-store"})
+            return _no_store(_order.name_sorted(store, cached, "artist", sort, uid=uid,
+                                                inv=_inv(store, kw)))
         _cache_set(ck, cached)
-    return _etag_response(request, ck, cached)
+    return _names_reply(request, store, ck, cached, "artist", sort, uid, kw)
 
 
 @router.get("/album-artists")
-async def list_album_artists(request: Request):
-    cached = _cache_get("album_artists")
+async def list_album_artists(request: Request,
+                             uid: str | None = Depends(optional_listener_uid)):
+    """The Album Artists list — as ``/artists`` (``scope=``, ``sort=``)."""
+    scope = _scope_arg(request)
+    sort = _choice(request, "sort", _order.NAME_SORTS, "az")
+    ck = _sk("album_artists", scope)
+    cached = _cache_get(ck)
+    store = get_store()
+    kw = _kw(store, scope) if cached is None or sort in _order.PER_ACCOUNT else None
     if cached is None:
-        store = get_store()
-        cached = list(store.aggregate_album_artists(primary_only=_dedup_on(store),
-                                                    exclude=_hidden(store),
-                                                    swap=_swap(store)))
-        untagged = _untagged_count(store, "album_artist")
+        cached = list(store.aggregate_album_artists(**kw))
+        untagged = _untagged_count(store, "album_artist", kw)
         if untagged > 0:
             cached.append({"album_artist": "", "count": untagged, "label": "[No Album Artist]"})
-        _cache_set("album_artists", cached)
-    return _etag_response(request, "album_artists", cached)
+        _cache_set(ck, cached)
+    return _names_reply(request, store, ck, cached, "album_artist", sort, uid, kw)
 
 
 @router.get("/albums")
@@ -1090,56 +1232,141 @@ async def list_albums(
     request: Request,
     artist: str | None = None,
     album_artist: str | None = None,
+    uid: str | None = Depends(optional_listener_uid),
 ):
-    cache_key = f"albums:{artist}:{album_artist}"
+    """The Albums list — ``[{album, count, track_id, added, year, artist,
+    album_artist}]`` then "[No Album]" (``added``: the newest ``added_at`` of
+    the album's tracks the list shows; ``year``: the cover track's).
+
+    ``scope=mine|online|all``; ``sort=az`` (letters first — the default),
+    ``added`` (newest first), ``year``, ``played`` (the account's last
+    played first) / ``plays`` (its most played first) — both never cached —
+    or ``random`` (``seed=``: the same order for the same seed)."""
+    scope = _scope_arg(request)
+    sort = _choice(request, "sort", _order.ALBUM_SORTS, "az")
+    try:
+        seed = int(request.query_params.get("seed") or 0)
+    except ValueError:
+        raise HTTPException(422, "seed: a number")
+    cache_key = _sk(f"albums:{artist}:{album_artist}", scope)
     cached = _cache_get(cache_key)
+    store = get_store()
+    members = (store._tag_artist.get(artist.lower()) or set() if artist
+               else store._tag_album_artist.get(album_artist.lower()) or set() if album_artist
+               else None)
+    kw = inv = None
+    if cached is None or sort in _order.PER_ACCOUNT:
+        kw = _kw(store, scope)
+        inv = _inv(store, kw)
     if cached is None:
-        store = get_store()
-        rows = store.aggregate_albums(
-            artist=artist, album_artist=album_artist,
-            primary_only=_dedup_on(store), exclude=_hidden(store), swap=_swap(store),
-        )
+        rows = store.aggregate_albums(artist=artist, album_artist=album_artist, **kw)
         # New dicts (don't mutate the store's memoised album rows in place).
         cached = [
             {**d, "artist": artist or "", "album_artist": album_artist or ""}
             for d in rows
         ]
+        _order.album_fields(store, cached, inv, members)
         # The tracks without an album tag (of this artist / album artist, the
         # same scope and precedence as the rows above).
-        scope = ({"artist": artist} if artist
-                 else {"album_artist": album_artist} if album_artist else {})
-        untagged = _untagged_count(store, "album", **scope)
+        scope_kw = ({"artist": artist} if artist
+                    else {"album_artist": album_artist} if album_artist else {})
+        untagged = _untagged_count(store, "album", kw, **scope_kw)
         if untagged > 0:
             cached.append({"album": "", "count": untagged, "label": "[No Album]",
                            "artist": artist or "", "album_artist": "" if artist else album_artist or ""})
         _cache_set(cache_key, cached)
-    return _etag_response(request, cache_key, cached)
+    out = _order.album_sorted(store, cached, sort, uid=uid, seed=seed, inv=inv, scope=members)
+    if sort in _order.PER_ACCOUNT:
+        return _private_reply(request, out)
+    return _etag_response(request, f"{cache_key}|sort={sort}", out)
+
+
+# The real-genres view (``names=0``): rows → its rows, by the identity of the
+# rows (the same object while they are — the ETag holds).
+_REAL_GENRES: dict = {}
+
+
+def _real_genres(store, rows: list) -> list:
+    """``rows`` (genre rows) without the game, group and party names that only
+    genre derivation gave (``core/genre_derive.py``): a genre stays when a
+    track's own tag names it (``store.genre_tag_count``) or it is one of the
+    derived categories / platforms (``genre_derive.vocabulary``); the
+    "[No Genre]" row stays."""
+    hit = _REAL_GENRES.get(id(rows))
+    if hit is not None and hit[0] is rows:
+        return hit[1]
+    from soniqboom.core import genre_derive
+    vocab = genre_derive.vocabulary()
+    out = []
+    for r in rows:
+        if r.get("label"):
+            out.append(r)
+            continue
+        key = (r.get("genre") or "").strip().lower()
+        if store.genre_tag_count(key) > 0 or key.casefold() in vocab:
+            out.append(r)
+    if len(_REAL_GENRES) > 32:
+        _REAL_GENRES.clear()
+    _REAL_GENRES[id(rows)] = (rows, out)
+    return out
+
+
+_GENRES_REPLY: dict = {}
 
 
 @router.get("/genres")
 async def list_genres(request: Request):
-    cached = _cache_get("genres")
+    """The Genres list: real genres unless ``names=1``.  Without ``names``
+    and ``scope``: ``[{genre, count}]`` then "[No Genre]" in the store's
+    order — the old reply's shape, its rows those of ``names=0``.
+
+    With either: ``{"genres": [...], "names_available": bool, "names":
+    bool}`` letters first.  ``names=0`` (also the default) leaves out the
+    game, group and party names only genre derivation gave
+    (``_real_genres``), ``names=1`` lists them; ``names_available`` is false
+    while the server setting "Game and group names as genres"
+    (``genre_names_in_genres``) is off — then there are none, and ``names``
+    is false.  ``scope=mine|online|all``."""
+    names_arg = _names_arg(request)
+    legacy = names_arg is None and "scope" not in request.query_params
+    scope = _scope_arg(request)
+    ck = _sk("genres", scope)
+    cached = _cache_get(ck)
     if cached is None:
         store = get_store()
+        kw = _kw(store, scope)
         # (a copy: the store's memoised list is served to Subsonic too)
-        cached = list(store.aggregate_genres(primary_only=_dedup_on(store),
-                                             exclude=_hidden(store), swap=_swap(store)))
-        untagged = _untagged_count(store, "genre")
+        cached = list(store.aggregate_genres(**kw))
+        untagged = _untagged_count(store, "genre", kw)
         if untagged > 0:
             cached.append({"genre": "", "count": untagged, "label": "[No Genre]"})
-        _cache_set("genres", cached)
-    return _etag_response(request, "genres", cached)
+        _cache_set(ck, cached)
+    from soniqboom.core import genre_derive
+    available = genre_derive.names_enabled()
+    names = available and names_arg is True
+    rows = cached if names else _real_genres(get_store(), cached)
+    if legacy:
+        return _etag_response(request, f"{ck}|bare|names=0", rows)
+    ordered = _order.web_order(rows, "genre")
+    rk = f"{ck}|names={int(names)}"
+    hit = _GENRES_REPLY.get(_ck(rk))
+    if hit is None or hit[0] is not ordered or hit[1] != available:
+        body = {"genres": ordered, "names_available": available, "names": names}
+        hit = _GENRES_REPLY[_ck(rk)] = (ordered, available, body)
+    return _etag_response(request, rk, hit[2])
 
 
 @router.get("/years")
 async def list_years(request: Request):
-    cached = _cache_get("years")
+    """``[{year, count}]``, newest first.  ``scope=mine|online|all``."""
+    scope = _scope_arg(request)
+    ck = _sk("years", scope)
+    cached = _cache_get(ck)
     if cached is None:
         store = get_store()
-        cached = store.aggregate_years(primary_only=_dedup_on(store),
-                                       exclude=_hidden(store), swap=_swap(store))
-        _cache_set("years", cached)
-    return _etag_response(request, "years", cached)
+        cached = store.aggregate_years(**_kw(store, scope))
+        _cache_set(ck, cached)
+    return _etag_response(request, ck, cached)
 
 
 @router.get("/formats")
@@ -1168,7 +1395,11 @@ _SX_FACETS = frozenset(("composer", "party"))
 
 
 def _facet_route(facet: str, name: str):
-    async def list_facet(request: Request):
+    async def list_facet(request: Request, uid: str | None = Depends(optional_listener_uid)):
+        scope = _scope_arg(request)
+        # (Composers: the Artists sorts; the other scene views list A–Z)
+        sort = _choice(request, "sort", _order.NAME_SORTS if facet == "composer" else ("az",),
+                       "az")
         store = get_store()
         if facet in _SX_FACETS:
             await store.search_indexes_ready()
@@ -1176,15 +1407,20 @@ def _facet_route(facet: str, name: str):
             await store.composer_index_async()       # (built off the loop)
         # (the store's memo knows when the list changed — some of its writes
         # move no ``_current_agg_seq``; the same rows object while it holds)
-        rows = store.aggregate_facet(facet, primary_only=_dedup_on(store),
-                                     exclude=_hidden(store), swap=_swap(store))
-        entry = _AGG_CACHE.get(_ck(name))
+        kw = _kw(store, scope)
+        rows = store.aggregate_facet(facet, **kw)
+        ck = _sk(name, scope)
+        entry = _AGG_CACHE.get(_ck(ck))
         if entry is None or entry[1] is not rows:
-            _cache_set(name, rows)
-        return _etag_response(request, name, rows)
+            _cache_set(ck, rows)
+        return _names_reply(request, store, ck, rows, facet, sort, uid, kw)
     list_facet.__name__ = f"list_{name}"
     list_facet.__doc__ = (f"The {name} of the library with track counts — "
-                          f"``[{{{facet}, count}}]``, sorted by name (``store.aggregate_facet``).")
+                          f"``[{{{facet}, count}}]``, letters first "
+                          f"(``store.aggregate_facet``, ``browse_order.web_order``); "
+                          f"``scope=mine|online|all``"
+                          + ("; ``sort=az|tunes|played`` as ``/artists``" if facet == "composer"
+                             else "") + ".")
     router.add_api_route(f"/{name}", list_facet, methods=["GET"])
 
 
@@ -1423,11 +1659,13 @@ async def compo_summary(place_max: int = Query(1, ge=1, le=100)):
 @router.get("/scene-groups")
 async def list_scene_groups(request: Request):
     """Demoscene groups with track counts — the browse facet over the Demozoo
-    ``scene_group`` enrichment.  Empty until the Demozoo apply has run."""
-    cached = _cache_get("scene_groups")
+    ``scene_group`` enrichment, letters first.  Empty until the Demozoo apply
+    has run.  ``scope=mine|online|all``."""
+    scope = _scope_arg(request)
+    ck = _sk("scene_groups", scope)
+    cached = _cache_get(ck)
     if cached is None:
         store = get_store()
-        cached = store.aggregate_scene_group(primary_only=_dedup_on(store),
-                                             exclude=_hidden(store), swap=_swap(store))
-        _cache_set("scene_groups", cached)
-    return _etag_response(request, "scene_groups", cached)
+        cached = store.aggregate_scene_group(**_kw(store, scope))
+        _cache_set(ck, cached)
+    return _etag_response(request, ck, _order.web_order(cached, "scene_group"))

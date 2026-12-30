@@ -1,0 +1,238 @@
+/* SPDX-FileCopyrightText: 2026 S.F. Cyris
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ *
+ * Home on the desktop page — the Retro hi-fi look, under
+ * :root[data-ui-style="retro"] #home-view.  Loaded after css/home-styles.css
+ * (Modern) and restyles the same DOM (js/home.js; the hooks are listed at the
+ * top of home-styles.css).  Target: internal/mockups/home-desktop-retro.html.
+ *
+ * R-light: the pane, the cards and the covers stay as in Modern (as the album
+ * grid does in Retro); the controls and displays on it become hardware —
+ * keys from frame-styles.css (--fr-key-*), lamps, the scope switch as three
+ * keys with lamps, and the resume card as a VFD window (dark glass in both
+ * themes, as the player bar's title display).  Lamp legend: amber = engaged,
+ * green = now playing / signal / live, red = alert; unlit = plain dark.
+ * Light theme: lit lamps are the deep colour with a 1 px ring and no glow.
+ */
+
+:root[data-ui-style="retro"] #home-view {
+  --hr-key-down: linear-gradient(180deg, #17181a, #222427);
+  --hr-key-in: inset 0 2px 4px rgba(0, 0, 0, .6);
+  --hr-glyph: var(--fr-play);
+  --hr-amber: #ffb12b;
+  --hr-green: #3be16c;
+  --hr-red: #ff5e4e;
+  --hr-lamp-off: #3a2a22;
+  --hr-lamp-off-sh: inset 0 1px 1px rgba(0, 0, 0, .5);
+  --hr-lit: 0 0 6px currentColor, 0 0 2px #fff3d6;
+  --hr-vfd: #6ff7e9;
+  --hr-vfd-dim: #46c9bd;
+  --hr-vfd-glass: radial-gradient(120% 160% at 50% 0%, #0b2628 0%, #061517 60%, #030c0d 100%);
+  /* the shelf's hover arrows: square hardware keys */
+  --sb-arrow-radius: 4px;
+  --sb-arrow-bg: var(--fr-key-bg);
+  --sb-arrow-border: var(--fr-key-edge);
+  --sb-arrow-fg: var(--hr-glyph);
+  --sb-arrow-shadow: var(--fr-key-shadow), 0 6px 16px rgba(0, 0, 0, .35);
+  --sb-arrow-hover-bg: var(--hr-key-down);
+  --sb-arrow-hover-fg: var(--hr-glyph);
+}
+:root[data-theme="light"][data-ui-style="retro"] #home-view {
+  --hr-key-down: linear-gradient(180deg, #b9bcc1, #cfd2d6);
+  --hr-key-in: inset 0 2px 3px rgba(0, 0, 0, .28);
+  --hr-glyph: #8a3a00;        /* (the mock's; --fr-play #8a4a00 is 4.2 : 1 on the key's foot) */
+  --hr-amber: #d27a00;
+  --hr-green: #12a04a;
+  --hr-red: #c8321f;
+  --hr-lamp-off: rgba(0, 0, 0, .15);
+  --hr-lit: 0 0 0 1px rgba(0, 0, 0, .45);
+  /* (again here: Modern's light block sets these at the same specificity) */
+  --sb-arrow-bg: var(--fr-key-bg);
+  --sb-arrow-border: var(--fr-key-edge);
+  --sb-arrow-fg: var(--hr-glyph);
+  --sb-arrow-shadow: var(--fr-key-shadow), 0 6px 16px rgba(0, 0, 0, .35);
+  --sb-arrow-hover-bg: var(--hr-key-down);
+  --sb-arrow-hover-fg: var(--hr-glyph);
+}
+
+/* ── engraved headings ── */
+:root[data-ui-style="retro"] #home-view .home-greeting {
+  font-family: var(--fr-face); font-size: 20px; font-weight: 700;
+  text-transform: uppercase; letter-spacing: .12em;
+}
+:root[data-ui-style="retro"] #home-view .home-row .sb-row-title {
+  font-family: var(--fr-face); font-size: 14.5px; font-weight: 700;
+  text-transform: uppercase; letter-spacing: .14em;
+  line-height: 21.6px;   /* Modern's 16 px x 1.35: the same head height, so a live Style switch moves no shelf */
+}
+
+/* ── hardware keys: the lead keys, Resume / Queue, Try again, notice actions,
+   a row's link ("History ›", "See all ›"), "Hide" and the scope keys ── */
+:root[data-ui-style="retro"] #home-view :is(.home-key, .home-key-lead, .sb-row-more, .home-row-hide, .home-scope-key) {
+  background: var(--fr-key-bg);
+  border: 1px solid var(--fr-key-edge);
+  border-radius: 4px;
+  box-shadow: var(--fr-key-shadow);
+  color: var(--fr-key-text);
+  font-family: var(--fr-face);
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: .1em;
+  text-decoration: none;
+  filter: none;
+}
+:root[data-ui-style="retro"] #home-view :is(.home-key, .home-key-lead, .sb-row-more, .home-row-hide, .home-scope-key):hover {
+  background: var(--fr-key-bg-hover);
+  border-color: var(--fr-key-edge);
+  color: var(--fr-key-text);
+  text-decoration: none;
+}
+:root[data-ui-style="retro"] #home-view :is(.home-key, .home-key-lead, .sb-row-more, .home-row-hide, .home-scope-key):active {
+  background: var(--hr-key-down);
+  box-shadow: var(--hr-key-in);
+}
+:root[data-ui-style="retro"] #home-view .home-key { height: 32px; font-size: 12.5px; }
+:root[data-ui-style="retro"] #home-view :is(.home-key-ico, .home-key-lead .home-key-ico, .home-key-glyph) { color: var(--hr-glyph); }
+:root[data-ui-style="retro"] #home-view .home-key-kbd {
+  font: 400 12px var(--fr-face); letter-spacing: 0; color: var(--text1);
+  border: 0; padding: 0 0 0 2px; background: none;
+}
+:root[data-ui-style="retro"] #home-view .home-row .sb-row-more { font-size: 10.5px; padding: 4px 9px; margin-block: -3px; }
+:root[data-ui-style="retro"] #home-view .home-row-hide { font-size: 10.5px; padding: 4px 9px; margin-left: 10px; margin-block: -3px; }
+
+/* the scope switch: three keys side by side, each with a lamp; the engaged
+   key is pressed in and its lamp lit amber */
+:root[data-ui-style="retro"] #home-view .home-scope { background: none; border: 0; padding: 0; gap: 4px; border-radius: 0; }
+:root[data-ui-style="retro"] #home-view .home-scope-key {
+  display: inline-flex; align-items: center; gap: 7px; height: 30px; padding: 0 11px; font-size: 11.5px;
+}
+:root[data-ui-style="retro"] #home-view .home-scope-key::before {
+  content: ""; flex: none; width: 7px; height: 7px; border-radius: 50%;
+  background: var(--hr-lamp-off); box-shadow: var(--hr-lamp-off-sh);
+}
+:root[data-ui-style="retro"] #home-view .home-scope-key[aria-checked="true"] {
+  background: var(--hr-key-down); box-shadow: var(--hr-key-in); color: var(--fr-key-text);
+}
+:root[data-ui-style="retro"] #home-view .home-scope-key[aria-checked="true"]::before {
+  background: var(--hr-amber); color: var(--hr-amber); box-shadow: var(--hr-lit);
+}
+
+/* ── cards: Modern, square corners; ▶ = a round hardware key ── */
+:root[data-ui-style="retro"] #home-view .sb-card { border-radius: 3px; }
+:root[data-ui-style="retro"] #home-view :is(.sb-card[data-k="start"], .sb-card[data-k="tile"]) { border-radius: 4px; }
+:root[data-ui-style="retro"] #home-view .sb-card[data-k="tile"] { filter: saturate(.82); }
+:root[data-ui-style="retro"] #home-view .home-skel-card { border-radius: 3px; }
+:root[data-ui-style="retro"] #home-view .home-notice { border-radius: 4px; }
+:root[data-ui-style="retro"] #home-view .home-notice-close { border-radius: 4px; }
+:root[data-ui-style="retro"] #home-view .sb-see-all { border-radius: 3px; }
+:root[data-ui-style="retro"] #home-view .sb-see-all .sb-card-main {
+  font-family: var(--fr-face); font-size: 11.5px; text-transform: uppercase; letter-spacing: .1em;
+}
+:root[data-ui-style="retro"] #home-view .sb-card-play {
+  background: var(--fr-key-bg);
+  border: 1px solid var(--fr-key-edge);
+  box-shadow: var(--fr-key-shadow), 0 4px 12px rgba(0, 0, 0, .35);
+  color: var(--hr-glyph);
+}
+:root[data-ui-style="retro"] #home-view .sb-card-play:hover { background: var(--fr-key-bg-hover); transform: none; }
+:root[data-ui-style="retro"] #home-view .sb-card-play:active { background: var(--hr-key-down); box-shadow: var(--hr-key-in); }
+
+/* the playing card: a green lamp lit at its top-left (not an accent print) */
+:root[data-ui-style="retro"] #home-view .sb-card.is-playing::before {
+  content: ""; position: absolute; z-index: 2; left: 8px; top: 8px;
+  width: 8px; height: 8px; border-radius: 50%;
+  background: var(--hr-green); color: var(--hr-green); box-shadow: var(--hr-lit);
+  pointer-events: none;
+}
+:root[data-ui-style="retro"] #home-view .sb-card.home-resume.is-playing::before { display: none; }   /* (the window says it) */
+:root[data-ui-style="retro"] #home-view .sb-card.is-playing .sb-card-title,
+:root[data-theme="light"][data-ui-style="retro"] #home-view .sb-card.is-playing .sb-card-title { color: inherit; }
+
+/* LIVE: a green lamp on a dark chip (a station's cover, the Scene-radio
+   tile) — a signal, as the lamp legend has it (red is for an alert) */
+:root[data-ui-style="retro"] #home-view :is(.sb-card-badge.is-live, .home-tag.is-live) {
+  display: inline-flex; align-items: center; gap: 5px;
+  background: rgba(8, 9, 10, .78); border: 1px solid rgba(255, 255, 255, .18); color: #d4f5dd;
+  font-family: var(--fr-face); font-size: 9.5px; font-weight: 700; letter-spacing: .12em;
+  padding: 2px 6px; border-radius: 3px;
+}
+:root[data-ui-style="retro"] #home-view .home-tag.is-live { left: 7px; right: auto; top: 7px; }
+:root[data-ui-style="retro"] #home-view .home-live-lamp {
+  width: 7px; height: 7px; flex: none;
+  background: var(--hr-green); color: var(--hr-green); box-shadow: var(--hr-lit);
+}
+/* (the chip is dark in the light scheme too: the dark scheme's green) */
+:root[data-theme="light"][data-ui-style="retro"] #home-view .home-live-lamp { background: #3be16c; color: #3be16c; }
+
+/* Start here: the word on a label strip at the card's foot, under its text.
+   (The strip is the drawing's child: the screen lets it out — its drawings
+   are inset, the pattern clips itself — and it sits about 4 px below the
+   subline.  The subline's bottom is 79.5 px under the screen in all three
+   engines at 13 px type: 13 px of padding + a one-line title (13.5 px x 1.35)
+   + a three-line subline of fixed height (11.5 px x 1.4 x 3 + 3 px),
+   home-styles.css.  The font-bound part is in em, so text zoom moves it.) */
+:root[data-ui-style="retro"] #home-view .sb-card[data-k="start"] .home-vis { overflow: visible; }
+:root[data-ui-style="retro"] #home-view .sb-card[data-k="start"] .home-vis-pat { overflow: hidden; }
+:root[data-ui-style="retro"] #home-view .sb-card[data-k="start"] .home-start-text { padding-bottom: calc(12px + 1.16em) !important; }
+:root[data-ui-style="retro"] #home-view .sb-card[data-k="start"] .home-tag:not(.is-live) {
+  left: 12px; right: auto; top: calc(100% + 17px + 7em); bottom: auto;   /* (em = the strip's own 9.5 px) */
+  font: 700 9.5px var(--fr-face); letter-spacing: .16em;
+  color: #1b1d21; background: #d9d3c2; border: 0; border-radius: 2px; padding: 2px 6px;
+  box-shadow: 0 1px 0 rgba(0, 0, 0, .6);
+}
+
+/* ── the resume card: a VFD window (dark glass in both themes) ── */
+:root[data-ui-style="retro"] #home-view .sb-card.home-resume {
+  background: var(--hr-vfd-glass);
+  border: 1px solid #000;
+  border-radius: 6px;
+  box-shadow: inset 0 2px 8px rgba(0, 0, 0, .85), 0 1px 0 rgba(255, 255, 255, .1);
+  color: var(--hr-vfd);
+}
+:root[data-ui-style="retro"] #home-view .sb-card.home-resume:is(:hover, :focus-within) {
+  outline: none; transform: none;
+  box-shadow: inset 0 2px 8px rgba(0, 0, 0, .85), 0 1px 0 rgba(255, 255, 255, .1);
+}
+:root[data-ui-style="retro"] #home-view .home-resume-art { box-shadow: 0 0 0 1px rgba(111, 247, 233, .25); }
+:root[data-ui-style="retro"] #home-view .home-resume-kicker { color: var(--hr-vfd-dim); font-family: var(--fr-face); letter-spacing: .14em; }
+:root[data-ui-style="retro"] #home-view .home-resume-title {
+  color: var(--hr-vfd); font-family: var(--fr-face); text-transform: uppercase; letter-spacing: .08em;
+  text-shadow: 0 0 6px rgba(111, 247, 233, .45);
+}
+:root[data-ui-style="retro"] #home-view :is(.home-resume-sub, .home-resume-times) {
+  color: var(--hr-vfd-dim); font-family: var(--fr-face); letter-spacing: .06em;
+}
+:root[data-ui-style="retro"] #home-view .home-resume-bar {
+  height: 6px; border-radius: 0;
+  background: repeating-linear-gradient(90deg, rgba(111, 247, 233, .16) 0 6px, transparent 6px 8px);
+}
+:root[data-ui-style="retro"] #home-view .home-resume-fill {
+  background: repeating-linear-gradient(90deg, var(--hr-vfd) 0 6px, transparent 6px 8px);
+  filter: drop-shadow(0 0 3px rgba(111, 247, 233, .6));
+}
+/* (the window's keys are the dark set in both themes: they sit on the glass) */
+:root[data-ui-style="retro"] #home-view .home-resume :is(.home-key, .home-key-lead) {
+  background: linear-gradient(180deg, #3b3e43, #26282c 55%, #1e2023);
+  border-color: #050506; color: #cfd3d9;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .13), 0 2px 3px rgba(0, 0, 0, .45);
+}
+:root[data-ui-style="retro"] #home-view .home-resume :is(.home-key, .home-key-lead):hover {
+  background: linear-gradient(180deg, #45494f, #2d3034 55%, #232528);
+}
+:root[data-ui-style="retro"] #home-view .home-resume :is(.home-key, .home-key-lead):active {
+  background: linear-gradient(180deg, #17181a, #222427); box-shadow: inset 0 2px 4px rgba(0, 0, 0, .6);
+}
+:root[data-ui-style="retro"] #home-view .home-resume :is(.home-key-glyph, .home-key-ico) { color: #ffb12b; }
+
+/* Focus in the light theme: app.css's dark ring vanishes on dark glass and
+   dark art — the window's keys get a VFD-teal ring, a ▶ key a ring on its own
+   edge with a white halo outside it (visible on any cover) */
+:root[data-theme="light"][data-ui-style="retro"] #home-view .home-resume :focus-visible { outline-color: var(--hr-vfd) !important; }
+:root[data-theme="light"][data-ui-style="retro"] #home-view .sb-card-play:focus-visible {
+  outline-offset: 1px !important;
+  box-shadow: var(--fr-key-shadow), 0 0 0 5px rgba(255, 255, 255, .92);
+}
+
+/* the hover arrows: square keys, the glyph in the key's print colour */
+:root[data-ui-style="retro"] #home-view .sb-arrow { font-weight: 700; }
+:root[data-ui-style="retro"] #home-view .sb-arrow:is(:hover, :active) { box-shadow: var(--hr-key-in); }

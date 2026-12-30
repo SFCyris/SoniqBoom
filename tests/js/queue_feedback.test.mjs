@@ -27,7 +27,7 @@ const region = (src, name) => {
 };
 const { queuedToastText } = new Function(`${region(LIB, 'queue-toast')}\nreturn { queuedToastText };`)();
 const { queueBadge } = new Function(`${region(APP, 'queue-badge')}\nreturn { queueBadge };`)();
-const { dockFits, DOCK_MIN_LIST } = new Function(`${region(APP, 'panel-dock')}\nreturn { dockFits, DOCK_MIN_LIST };`)();
+const { dockFits, dockPanelWidth, DOCK_MIN_LIST, DOCK_PANEL_MIN, DOCK_PANEL_OPEN } = new Function(`${region(APP, 'panel-dock')}\nreturn { dockFits, dockPanelWidth, DOCK_MIN_LIST, DOCK_PANEL_MIN, DOCK_PANEL_OPEN };`)();
 
 test('toast text: one track by its title, several by their count, Play next vs the end of the queue', () => {
   assert.equal(queuedToastText(1, 'end', 'Axel F'), 'Added “Axel F” to the queue.');
@@ -95,6 +95,33 @@ test('dock: only when the list keeps DOCK_MIN_LIST px beside the panel', () => {
   assert.equal(dockFits(1600, 224, 460), true);     // 916
   assert.equal(dockFits(1920, 224, 0), false);      // (no panel open)
   assert.equal(dockFits(1920, 0, 460), true);
+});
+
+// D31: opening a playlist in the docked panel (320 → 480 px wide) used to flip
+// it to floating at 1,445–1,604 px (the list fell under DOCK_MIN_LIST).  The
+// open playlist now takes only the room the list leaves: it stays docked.
+test('dock: an open playlist in the docked panel takes the room left (320–480 px), so it stays docked', () => {
+  assert.equal(DOCK_PANEL_MIN, 320);
+  assert.equal(DOCK_PANEL_OPEN, 480);
+  const L = 224;                                            // the sidebar's width
+  for (const [w, want] of [[1460, 336], [1540, 416], [1620, 480], [1920, 480], [1444, 320]]) {
+    assert.equal(dockFits(w, L, 320), true, `${w}: the playlists list docks`);
+    assert.equal(dockFits(w, L, 480), w >= 1604, `${w}: a 480 px playlist (the old width) ${w >= 1604 ? 'docks' : 'would float'}`);
+    const pw = dockPanelWidth(w, L);
+    assert.equal(pw, want, `${w}`);
+    assert.equal(dockFits(w, L, pw), true, `${w}: the open playlist stays docked`);
+    assert.ok(w - L - pw >= DOCK_MIN_LIST);
+  }
+  assert.equal(dockFits(1440, L, 320), false, '1,440: the list itself floats — no clamp');
+});
+
+test('dock wiring: an open playlist is clamped only while the panel docks at its narrow width', () => {
+  const i = APP.indexOf('function _syncPanelDock() {');
+  const body = APP.slice(i, APP.indexOf('\n}\n', i));
+  assert.match(body, /const clamp = open === _playlistPnl && _playlistPnl\.classList\.contains\('plx-open'\)\n\s*&& dockFits\(window\.innerWidth, left, DOCK_PANEL_MIN\);/);
+  assert.match(body, /const w = clamp \? `\$\{dockPanelWidth\(window\.innerWidth, left\)\}px` : '';/);
+  // (measured after the clamp: the docked decision sees the clamped width)
+  assert.ok(body.indexOf('_playlistPnl.style.width = w') < body.indexOf('const panelW = open ? open.offsetWidth : 0;'));
 });
 
 test('dock wiring: the panels\' state, a resize, a panel / sidebar width change; CSS narrows #content', () => {

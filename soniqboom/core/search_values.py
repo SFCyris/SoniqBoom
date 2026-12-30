@@ -312,6 +312,7 @@ def number_value(value: str, units: dict, small_unit: str | None = None) -> str 
 STATUSES = {
     "broken": "broken", "glitched": "glitched", "corrupt": "corrupt",
     "partial": "partial", "unplayable": "unplayable", "empty": "empty",
+    "damaged": "damaged",
     "cantplay": "cantplay",
 }
 

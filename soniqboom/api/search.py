@@ -769,9 +769,24 @@ async def search_page(
     correction}`` and ``corrected_q`` = the search text it ran (else both
     null).  ``exact=1``: no such retry.
 
+    Best match's first ``search_rank.HEAD`` rows are each account's own:
+    rows the lexical order ties are put in order of prominence — the
+    account's rating and plays, an own file before a collection copy, the
+    original before its derivatives (``search_rank.prominent_head``; the
+    lexical tiers stay first).  Kept with the set per account
+    (``search_sets.prominent_head``): a request paging the set by its handle
+    gets the same head again; a new request after a rating or a play gets a
+    new head under a new handle (``search_sets.fork``).
+
+    ``top`` (the first page of a Best match order, ``offset=0``, not the
+    player's ``playable`` pages: null there): the Top result, only on a
+    confident match — ``{"kind": "track", "id", "title", "artist",
+    "platform", "year", "why": [...]}`` or ``{"kind": "game", "name",
+    "count"}`` (``search_rank.top_result``) — else null.
+
     Reply: ``{rs, total, offset, sort, order, ranked, artist_first, rank_by,
-    renewed, corrected, corrected_q, tracks}``."""
-    from soniqboom.core import availability, search_sets
+    renewed, corrected, corrected_q, top, tracks}``."""
+    from soniqboom.core import availability, search_rank, search_sets
     from soniqboom.core.store import get_store
     store = get_store()
     preds = search_predicates(q, _uid_of(uid))
@@ -811,12 +826,25 @@ async def search_page(
         ranked = attr == search_sets.RANK
         sync = last and not ranked
         state_of = None if last else (lambda: search_sets.State(store))     # noqa: E731
+        # (the prominent head kept for this account is served as it is to a
+        # request paging the set by its own handle)
+        reuse = bool(rs) and not again and rset.rs == rs
+        if ranked and not reuse and search_sets.head_stale(store, rset, _uid_of(uid)):
+            # (a new request, a rating or play since this account's head was
+            # made: a handle of its own — pages of the old one keep theirs)
+            rset = search_sets.fork(store, rset, state)
+        top = None
         try:
             if playable:
                 # (an anchor and a playable page read on past the rows they
                 # skip: the order is finished first)
                 ids = (search_sets.complete_sync(store, rset, attr, desc) if sync else
                        await search_sets.complete(store, rset, attr, desc, state_of, gone))
+                if ranked and ids:
+                    hid = search_sets.head_ids(search_sets.prominent_head(
+                        store, rset, ids[:search_rank.HEAD], _uid_of(uid), reuse=reuse))
+                    if hid != ids[:len(hid)]:
+                        ids = hid + ids[len(hid):]
                 start = offset
                 if after:
                     at = search_sets.anchor(ids, after)
@@ -832,10 +860,27 @@ async def search_page(
                                       for r in page["tracks"]]
                 page.update(rs=rset.rs, total=rset.total, renewed=renewed, ranked=ranked,
                             artist_first=attr == search_sets.FIRST,
-                            rank_by=rset.scope if ranked else None, **fix)
+                            rank_by=rset.scope if ranked else None, top=None, **fix)
                 return page
-            ids = (search_sets.page_ids_sync(store, rset, attr, desc, offset, limit) if sync else
-                   await search_sets.page_ids(store, rset, attr, desc, offset, limit, state_of, gone))
+
+            async def read(off: int, lim: int) -> list[str]:
+                if sync:
+                    return search_sets.page_ids_sync(store, rset, attr, desc, off, lim)
+                return await search_sets.page_ids(store, rset, attr, desc, off, lim,
+                                                  state_of, gone)
+            if ranked and offset < search_rank.HEAD:
+                # The first rows: the account's prominent head (lexical ties
+                # re-sorted — ``search_sets.prominent_head``), then the order.
+                heads = search_sets.prominent_head(
+                    store, rset, await read(0, search_rank.HEAD), _uid_of(uid), reuse=reuse)
+                hid = search_sets.head_ids(heads)
+                ids = hid[offset:offset + limit]
+                if offset + limit > len(hid) and len(hid) >= search_rank.HEAD:
+                    ids += await read(len(hid), offset + limit - len(hid))
+                if offset == 0:
+                    top = search_rank.top_result(store, heads, rset.terms or [], rset.ids)
+            else:
+                ids = await read(offset, limit)
         except search_sets.Gone:
             return Response(status_code=499)
         except search_sets.Stale:
@@ -848,7 +893,8 @@ async def search_page(
                 "order": None if ranked else ("desc" if desc else "asc"), "ranked": ranked,
                 "artist_first": attr == search_sets.FIRST,
                 "rank_by": rset.scope if ranked else None,
-                "renewed": renewed, **fix, "tracks": search_sets.rows(store, ids, slim=slim)}
+                "renewed": renewed, **fix, "top": top,
+                "tracks": search_sets.rows(store, ids, slim=slim)}
 
 
 def _album_order(store, ids) -> list[str]:

@@ -215,7 +215,8 @@ test('the sidebar browse counts are fetched at page load and after a scan (GitHu
   assert.match(lib, /function _refreshBadges\(\) \{\s*return _refreshNavCounts\(\);/);
   assert.match(lib, /setTimeout\(\(\) => _refreshNavCounts\(\), \d+\);/);
   // one small counts request, not the lists (those load when their view opens)
-  assert.match(lib, /API\('\/library\/counts'\)/);
+  // (the View's scope and the genres' names=0: ``q`` — UX8)
+  assert.match(lib, /API\('\/library\/counts', q\)/);
   const keys = lib.match(/const _NAV_COUNT_KEYS = \[([^\]]*)\]/);
   assert.ok(keys, '_NAV_COUNT_KEYS not found');
   for (const v of ['artists', 'album_artists', 'albums', 'genres', 'years']) {

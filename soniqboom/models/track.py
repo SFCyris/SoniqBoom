@@ -261,6 +261,13 @@ class TrackMeta(BaseModel):
     replaygain_album_gain: float | None = None   # dB
     replaygain_track_peak: float | None = None   # 0..1+ (true-peak allowed)
     replaygain_album_peak: float | None = None
+    # iTunes Sound Check (an ``iTunNORM`` tag — MP3 / MP4): levels a file
+    # without ReplayGain when the player uses loudness tags.  dB / linear.
+    soundcheck_gain: float | None = None
+    soundcheck_peak: float | None = None
+    # The file was looked at for that tag (a scan since Sound Check is read,
+    # or a play's render-status): not read for it again.
+    soundcheck_read: bool | None = None
     # Loudness MEASURED where the file carries no ReplayGain (core/loudness):
     # tune key (the render's tune index; "0" for a one-tune file) →
     # [integrated LUFS, true peak] — [I, TP, sample peak] when the sample peak

@@ -93,6 +93,9 @@ class HVSCOnline(OnlineCatalogue):
         self._stil: dict | None = None
         self._flags: tuple | None = None
         self._learned: dict | None = None
+        # composer folder → the turned spelling its unplayed tunes show
+        # (``turn_known_credits``)
+        self._turns: dict = {}
 
     # Options ----------------------------------------------------------------
     def options(self) -> dict:
@@ -217,6 +220,10 @@ class HVSCOnline(OnlineCatalogue):
                 await self.learn_from_library()
             except Exception:                           # noqa: BLE001
                 log.debug("HVSC: credits of played tunes not learned", exc_info=True)
+            try:
+                await self.turn_known_credits()
+            except Exception:                           # noqa: BLE001
+                log.debug("HVSC: folder credits not turned", exc_info=True)
             return result
         finally:
             self._stil = None
@@ -233,13 +240,16 @@ class HVSCOnline(OnlineCatalogue):
         t["id"] = self.track_id(rel)
         t["path"] = self.track_path(rel)
         t.pop("scene_path", None)                # (a Modland path: set by a checksum match only)
-        learned = self._credits().get(composer_dir(rel) or "")
+        cdir = composer_dir(rel) or ""
+        learned = self._credits().get(cdir)
         if learned:
             t["artist"] = learned                # the composer's own name (a play read it)
         else:
             member = folder_credit(rel)
-            if member and (composer_dir(rel) or "").count("/") == 3:
+            if member and cdir.count("/") == 3:
                 t["artist"] = member             # a group member's folder: the member
+            elif self._turns.get(cdir) and t.get("artist") == member:
+                t["artist"] = self._turns[cdir]  # the folder's name turned: a known spelling
         extra = extra or {}
         lens = [float(x) for x in (extra.get("len") or []) if x]
         if lens:
@@ -335,6 +345,74 @@ class HVSCOnline(OnlineCatalogue):
         await super().startup()
         if self.enabled():
             self._spawn(self.fill_group_album_artists(), "group-credits")
+            self._spawn(self.turn_known_credits(), "turned-credits")
+
+    # Folder credits turned round --------------------------------------------
+    # An unplayed tune's credit is its folder's name in HVSC's order ("Gray
+    # Matt").  When the library knows the composer by the turned spelling
+    # ("Matt Gray") from somewhere else — an own file's tag, a Modland
+    # credit, a played tune, Demozoo (``composers.known_spellings``) — the
+    # folder's unplayed tunes show that spelling; otherwise the folder's
+    # name stays ("Lizard King" never becomes "King Lizard").  A learned
+    # credit (a play read the file) always wins; nothing is read.  Run at
+    # start and after every index apply (each refresh check: weekly by
+    # default), so a spelling known since applies then.
+    async def turn_known_credits(self) -> int:
+        """Give the unplayed tunes of every composer folder without a learned
+        credit the turned spelling of their folder's name when it is a known
+        one (``turned_credit``), and their folder's name back when it no
+        longer is.  One pass over the rows, the event loop served in between;
+        keeps the folders' spellings for the next builds (``_turns``).
+        Returns the tunes changed."""
+        from soniqboom.core import composers
+        from soniqboom.core.store import get_store
+        st = get_store()
+        idx = await st.composer_index_async()
+        if idx is None or not st.composer_index_fresh():
+            # (the index serves the one built before a write while its rebuild
+            # waits — on a big library always: built here, off the loop, from
+            # the library as it is now)
+            snap = composers.snapshot(st)
+            idx = await asyncio.get_running_loop().run_in_executor(None, composers.build_from, snap)
+        known = composers.known_spellings(idx, st)
+        learned = self._credits()
+        turns: dict = {}
+        upd: list = []
+        tracks = st._tracks
+        for i, tid in enumerate(list(st._tag_scan_root_hash.get(self.root_hash()) or ())):
+            if i % 5000 == 4999:
+                await asyncio.sleep(0)
+            t = tracks.get(tid)
+            if (t is None or (t.get("mtime") or 0) > 0
+                    or "artist" in (t.get("user_edited") or ())):
+                continue
+            rel = self.rel_of(t.get("path") or "")
+            cdir = composer_dir(rel)
+            if not cdir or cdir.count("/") != 2 or cdir in learned:
+                continue
+            folder = folder_credit(rel)
+            if cdir in turns:
+                want = turns[cdir]
+            else:
+                want = turns[cdir] = turned_credit(folder, known)
+            have = t.get("artist") or None
+            if want:
+                if have != want and (have == folder or _turned_of(folder, have)):
+                    upd.append((tid, {"artist": want}))
+            elif have and have != folder and _turned_of(folder, have):
+                upd.append((tid, {"artist": folder}))     # (no longer a known spelling)
+        self._turns = {c: w for c, w in turns.items() if w}
+        for i in range(0, len(upd), 2000):
+            st.update_track_fields_batch(upd[i:i + 2000])
+            await asyncio.sleep(0)
+        if upd:
+            log.info("HVSC: %d unplayed tune(s) credited by a known spelling of their folder's "
+                     "name, or back to the folder's name", len(upd))
+            try:
+                await self._after_library_change()
+            except Exception:                           # noqa: BLE001
+                pass
+        return len(upd)
 
     async def fill_group_album_artists(self) -> int:
         """The played tunes whose file names another author than their
@@ -406,8 +484,9 @@ class HVSCOnline(OnlineCatalogue):
             if not author or self.is_group_folder(cdir):
                 continue
             learned[cdir] = author
+            # (the folder's name, or its turned spelling — ``turn_known_credits``)
             upd += [(tid, {"artist": author}) for tid, a, _r in unplayed.get(cdir, ())
-                    if a == folder]
+                    if a == folder or (a != author and _turned_of(folder, a))]
             if j % 200 == 199:
                 await asyncio.sleep(0)
         if not learned:
@@ -462,8 +541,12 @@ class HVSCOnline(OnlineCatalogue):
         upd = []
         for tid in list(st._tag_scan_root_hash.get(self.root_hash()) or ()):
             t = tracks.get(tid)
+            # (the folder's name, an earlier credit, or the folder's turned
+            # spelling — ``turn_known_credits``)
             if (t is not None and tid != track_id and (t.get("path") or "").startswith(prefix)
-                    and t.get("artist") in olds and not (t.get("mtime") or 0) > 0
+                    and (t.get("artist") in olds
+                         or (t.get("artist") != new and _turned_of(folder, t.get("artist"))))
+                    and not (t.get("mtime") or 0) > 0
                     and composer_dir(self.rel_of(t.get("path") or "")) == cdir):
                 upd.append((tid, {"artist": new}))
         if upd:
@@ -490,6 +573,33 @@ class HVSCOnline(OnlineCatalogue):
             loop.call_soon_threadsafe(_spawn)
         except RuntimeError:
             pass
+
+
+def turned_credit(folder: "str | None", known: dict) -> "str | None":
+    """The turned spelling of a composer folder's name (``folder``:
+    ``folder_credit``, "Gray Matt" → "Matt Gray"; ``composers.rotated``) as
+    the library knows it (``known``: ``composers.known_spellings`` — case and
+    accents aside, the known spelling is the one shown: "Huelsbeck Chris" →
+    "Chris Hülsbeck"), or None: one word, or not a known spelling."""
+    from soniqboom.core import composers
+    r = composers.rotated(folder or "")
+    if not r:
+        return None
+    for k in composers.ordered_keys(r):
+        sp = known.get(k)
+        if sp:
+            return sp
+    return None
+
+
+def _turned_of(folder: "str | None", name: "str | None") -> bool:
+    """Is ``name`` a spelling of ``folder``'s turned form (one this module
+    may have given a tune)?"""
+    from soniqboom.core import composers
+    r = composers.rotated(folder or "")
+    if not r or not name:
+        return False
+    return not set(composers.ordered_keys(r)).isdisjoint(composers.ordered_keys(name))
 
 
 # Folders inside a composer's folder that name no group member.

@@ -295,6 +295,27 @@ def track_genres(t: dict) -> list:
     return out
 
 
+def _own_genre_keys(t: dict) -> set:
+    """The genre keys (as ``_agg_genres`` / ``_tag_genre`` key them) of track
+    ``t``'s own ``genre`` tag — not its derived genres — each once."""
+    g = t.get("genre")
+    if not g:
+        return set()
+    return {k for k in (x.strip().lower() for x in g if isinstance(x, str)) if k}
+
+
+def _scope_sfx(exclude) -> str:
+    """The aggregate-memo key suffix of a scoped list's exclude set
+    (``view_scope.suffix_of``: ``":scope=mine"`` …), ``""`` for any other set
+    — so a scope's results never replace the unscoped ones in the
+    one-entry-per-key memos (``_agg_x_get``, ``aggregate_facet``,
+    ``_invisible``), and every other caller (Subsonic, DLNA) keeps its keys."""
+    if not exclude:
+        return ""
+    from soniqboom.core import view_scope
+    return view_scope.suffix_of(exclude)
+
+
 def _lex_key(v) -> str:
     return (v or "").strip().lower() or _EMPTY_SORT_KEY
 
@@ -507,7 +528,9 @@ _SEQ_EXEMPT_FIELDS = frozenset(("cover_art", "mtime", "file_size", "default_subs
                                 "duration_rev",
                                 # measured loudness (core/loudness): read by the
                                 # player and the Subsonic song (per-track rev)
-                                "loudness", "loudness_source", "loudness_v"))
+                                "loudness", "loudness_source", "loudness_v",
+                                # iTunes Sound Check: read by the web player only
+                                "soundcheck_gain", "soundcheck_peak", "soundcheck_read"))
 
 # Fields a browse surface reads besides the indexed ones: the duplicate
 # stand-in pick (``duplicates.primary_sort_key`` — ``bitrate``) and the
@@ -543,7 +566,9 @@ _BROWSE_EXEMPT_FIELDS = _SEQ_EXEMPT_FIELDS | frozenset((
     "game_by_modland_filename", "game_by_archive", "game_by_folder",
     # technical and tag fields no list sorts, filters or counts by
     "replaygain_track_gain", "replaygain_track_peak", "replaygain_album_gain",
-    "replaygain_album_peak", "is_lossless", "sample_rate", "channels", "bit_depth",
+    "replaygain_album_peak", "soundcheck_gain", "soundcheck_peak", "soundcheck_read",
+    "is_lossless",
+    "sample_rate", "channels", "bit_depth",
     "format_score", "instruments", "patterns", "label", "comment", "isrc",
     "total_tracks", "total_discs",
     # a moved file's identity (core/track_moves) and a missing folder's mark —
@@ -589,8 +614,9 @@ _ENRICH_EXEMPT_FIELDS = frozenset(("cover_art", "mtime", "file_size", "duplicate
                                    "genre_derived",
                                    # (no pass reads these: core/track_moves)
                                    "content_key", "absent_since",
-                                   # (nor these: core/loudness)
-                                   "loudness", "loudness_source", "loudness_v"))
+                                   # (nor these: core/loudness, Sound Check)
+                                   "loudness", "loudness_source", "loudness_v",
+                                   "soundcheck_gain", "soundcheck_peak", "soundcheck_read"))
 _ENRICH_LOG_MAX = 100_000
 
 # Fields the Subsonic catalogue (core/subsonic_index.py) groups/sorts/counts on
@@ -856,7 +882,7 @@ INDEX_ATTRS = (
     "_sorted_title", "_sorted_artist", "_sorted_album_artist",
     "_sorted_album", "_sorted_format", "_sorted_title_fold",
     "_agg_artists", "_agg_album_artists", "_agg_albums", "_agg_genres",
-    "_agg_years", "_agg_albums_by_artist", "_agg_albums_by_album_artist",
+    "_agg_genres_tag", "_agg_years", "_agg_albums_by_artist", "_agg_albums_by_album_artist",
     "_agg_cache",
     # Browse id sets (set arithmetic instead of per-row tests): the non-primary
     # duplicate copies, the "[No Artist]"-style buckets, year → ids, the
@@ -995,7 +1021,7 @@ def _lossless_keys(t: dict) -> list:
 
 # The ``health`` / ``defect`` values ``status:`` reads.
 _STATUS_HEALTH = frozenset(("broken", "glitched"))
-_STATUS_DEFECTS = frozenset(("corrupt", "partial", "unplayable", "empty"))
+_STATUS_DEFECTS = frozenset(("corrupt", "partial", "unplayable", "empty", "damaged"))
 
 
 def _status_keys(t: dict) -> list:
@@ -1563,6 +1589,10 @@ def _carry_enrichment(old: dict, new: dict) -> None:
     # it is the same file — the checksum (or size) the mark was made on.
     from soniqboom.core import unplayable as _unplayable
     _unplayable.carry(old, new)
+    # Missing audio found when a FLAC was decoded (core/flac_damage.py): the
+    # same way, while it is the same file (size and modification time).
+    from soniqboom.core import flac_damage as _flac_damage
+    _flac_damage.carry(old, new)
     _carry_default_tune(old, new)
     _carry_tune_list(old, new)
     _carry_loudness(old, new)
@@ -1597,13 +1627,16 @@ def _carry_tune_list(old: dict, new: dict) -> None:
 def _carry_loudness(old: dict, new: dict) -> None:
     """Measured loudness (``core/loudness``: no extract produces it) carried
     onto a fresh extract of the SAME file (``same_file_version``) that still
-    carries no ReplayGain of its own — a changed file is measured again, and
-    tags that appeared win.  Tunes past the fresh extract's tune count are
+    carries no ReplayGain of its own — or carried them already (a measurement
+    a player ignoring the tags asked for) — a changed file is measured again,
+    and tags that appeared win.  Tunes past the fresh extract's tune count are
     dropped (another tune list)."""
     m = old.get("loudness")
     if not isinstance(m, dict) or not m or new.get("loudness") or not same_file_version(old, new):
         return
-    if any(new.get(f) is not None for f in ("replaygain_track_gain", "replaygain_album_gain")):
+    rg = ("replaygain_track_gain", "replaygain_album_gain")
+    if (any(new.get(f) is not None for f in rg)
+            and not any(old.get(f) is not None for f in rg)):
         return
     n = new.get("subsongs")
     if isinstance(n, int) and not isinstance(n, bool) and n > 1:
@@ -2011,6 +2044,10 @@ class TrackStore:
         self._agg_album_artists: Counter[str] = Counter()
         self._agg_albums: Counter[str] = Counter()
         self._agg_genres: Counter[str] = Counter()
+        # The ``_agg_genres`` keys a track's OWN ``genre`` tag names (each key
+        # once per track) — what the web Genres' "real genres" view keeps
+        # besides the derived vocabulary (``genre_tag_count``).
+        self._agg_genres_tag: Counter[str] = Counter()
         self._agg_years: Counter[int] = Counter()
         self._agg_albums_by_artist: dict[str, Counter[str]] = {}
         self._agg_albums_by_album_artist: dict[str, Counter[str]] = {}
@@ -2053,6 +2090,9 @@ class TrackStore:
         # ``_invisible`` memo: (``_browse_seq``, the exclude set, the swap, the
         # ids a deduped list leaves out with both).
         self._inv_memo: tuple | None = None
+        # The same for the scoped lists' exclude sets (``view_scope.exclude_for``),
+        # one entry per scope suffix (``_scope_sfx``): {suffix: memo tuple}.
+        self._inv_memo_x: dict = {}
         # ``filter_tracks`` orders (``_FilterWalk``), least recently used first:
         # (predicates, duplicates hidden, id(exclude), id(swap), sorted-index
         # name, descending) → walk (which holds the exclude set and the swap:
@@ -2549,6 +2589,8 @@ class TrackStore:
             gl = g.strip().lower()
             if gl:
                 self._agg_genres[gl] += 1
+        for gl in _own_genre_keys(t):
+            self._agg_genres_tag[gl] += 1
         if year is not None:
             self._agg_years[year] += 1
 
@@ -2673,6 +2715,10 @@ class TrackStore:
                 self._agg_genres[gl] -= 1
                 if self._agg_genres[gl] <= 0:
                     del self._agg_genres[gl]
+        for gl in _own_genre_keys(t):
+            self._agg_genres_tag[gl] -= 1
+            if self._agg_genres_tag[gl] <= 0:
+                del self._agg_genres_tag[gl]
         if year is not None:
             self._agg_years[year] -= 1
             if self._agg_years[year] <= 0:
@@ -3263,6 +3309,7 @@ class TrackStore:
         self._primary_swap_memo = None
         self._dup_inv_memo = None
         self._inv_memo = None
+        self._inv_memo_x = {}
         self.browse_changed()
 
     def index_generation(self) -> tuple[int, int]:
@@ -3356,6 +3403,7 @@ class TrackStore:
         self._swap_dirty = None
         self._dup_inv_memo = None
         self._inv_memo = None
+        self._inv_memo_x = {}
         self.browse_changed()
         self._nonprimary_ids.clear()
         self._untagged_artist.clear()
@@ -3405,6 +3453,7 @@ class TrackStore:
         self._agg_album_artists.clear()
         self._agg_albums.clear()
         self._agg_genres.clear()
+        self._agg_genres_tag.clear()
         self._agg_years.clear()
         self._agg_albums_by_artist.clear()
         self._agg_albums_by_album_artist.clear()
@@ -4784,14 +4833,18 @@ class TrackStore:
         dinv = self._dup_invisible(swap)
         if not exclude:
             return dinv
-        memo = self._inv_memo
+        sfx = _scope_sfx(exclude)
+        memo = self._inv_memo_x.get(sfx) if sfx else self._inv_memo
         if (memo is not None and memo[0] == seq and memo[1] is exclude
                 and memo[2] is swap):
             return memo[3]
         inv = set(exclude)
         inv |= dinv
         if self._memo_ok():
-            self._inv_memo = (seq, exclude, swap, inv)
+            if sfx:
+                self._inv_memo_x[sfx] = (seq, exclude, swap, inv)
+            else:
+                self._inv_memo = (seq, exclude, swap, inv)
         return inv
 
     def _candidate_ids(
@@ -6241,15 +6294,17 @@ class TrackStore:
         they change).  One entry per key, so a new set replaces the old results
         instead of piling up; stored by the owner thread only (as
         ``_agg_cache_set``)."""
-        entry = self._agg_x_cache.get(key)
+        entry = self._agg_x_cache.get(key + _scope_sfx(exclude))
         if (entry is not None and entry[0] == self._browse_seq and entry[1] is exclude
                 and entry[3] is swap):
             return entry[2]
         return None
 
     def _agg_x_set(self, key: str, exclude, value: Any, swap: PrimarySwap | None = None) -> Any:
+        # (a scoped list's exclude set — ``view_scope.exclude_for`` — has an
+        # entry of its own: ``_scope_sfx``)
         if self._memo_ok():
-            self._agg_x_cache[key] = (self._browse_seq, exclude, value, swap)
+            self._agg_x_cache[key + _scope_sfx(exclude)] = (self._browse_seq, exclude, value, swap)
         return value
 
     def _count_visible(self, tids, primary_only: bool, exclude,
@@ -6598,6 +6653,13 @@ class TrackStore:
             return self._agg_x_set(cache_key, exclude, results, swap)
         return self._agg_cache_set(cache_key, results)
 
+    def genre_tag_count(self, key: str) -> int:
+        """How many tracks name genre ``key`` (lower-cased, as the genre rows
+        key it) in their own ``genre`` tag — 0 for a genre only derivation
+        gave them (``core/genre_derive.py``: categories, platforms, game /
+        group / party names)."""
+        return self._agg_genres_tag.get(key, 0)
+
     def aggregate_scene_group(self, primary_only: bool = False, exclude=None,
                               swap: PrimarySwap | None = None) -> list[dict]:
         """Demoscene groups with track counts — a browse facet over the Demozoo
@@ -6827,8 +6889,8 @@ class TrackStore:
         if not hide_dups:
             swap = None
         sets = self._facet_sets(facet)
-        key = f"{facet}:rows:{int(hide_dups)}"     # (one entry per mode: a new
-        memo = self._facet_memo.get(key)             #  exclude / swap replaces it)
+        key = f"{facet}:rows:{int(hide_dups)}{_scope_sfx(exclude)}"   # (one entry per mode
+        memo = self._facet_memo.get(key)             #  and scope: a new exclude / swap replaces it)
         # (with duplicates hidden, a re-grouping moves which copy counts)
         seq = self._browse_seq if hide_dups else None
         if (memo is not None and memo[0][0] is sets and memo[0][1] is exclude

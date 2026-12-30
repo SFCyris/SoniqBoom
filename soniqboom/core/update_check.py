@@ -474,9 +474,25 @@ def _launchd_steps(kind: str, version: "str | None", root: Path, sup: dict) -> l
     return steps
 
 
+# A server the Windows installer manages (``hostenv.managed``): its ZIP
+# install is updated by hand with the installer's own script — a release
+# unpacked next to this one would leave the fixed path its task starts.
+WINDOWS_REINSTALL = ('powershell -NoProfile -ExecutionPolicy Bypass -File '
+                     '"$env:LOCALAPPDATA\\SoniqBoom\\soniqboom.ps1" repair -Reinstall')
+
+
 def _update_steps(kind: str, version: "str | None", root: Path) -> list[dict]:
     ver = version or "<version>"
     q = _shell_quote(str(root))
+    if kind == "zip" and _windows_managed():
+        # (by hand: downloads the release.  After "Upgrade now" the release is
+        #  already in place and Start menu › Finish update (Repair) finishes it
+        #  -- update_notice.js says so; this step is not needed then.)
+        return [{"title": "In Windows PowerShell: download the latest release and install it "
+                          "in place (your library, users and settings are kept: they are in "
+                          "the data folder). Not needed after Upgrade now: then Start menu › "
+                          "SoniqBoom › Finish update (Repair) finishes the update",
+                 "commands": WINDOWS_REINSTALL}]
     if kind == "zip":
         return [{"title": "Install the new release next to this one, then start it from there "
                           "(your library, users and settings are kept: they are in the data folder)",
@@ -519,6 +535,14 @@ def _update_steps(kind: str, version: "str | None", root: Path) -> list[dict]:
     if kind == "docker-source":
         return source
     return prebuilt + source
+
+
+def _windows_managed() -> bool:
+    try:
+        from soniqboom.core import hostenv
+        return hostenv.managed()
+    except Exception:                                   # noqa: BLE001
+        return False
 
 
 def _shell_quote(s: str) -> str:

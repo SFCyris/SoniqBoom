@@ -345,7 +345,7 @@ async def test_a_stopped_pipeline_render_leaves_no_process(tmp_path):
     mark = "47.0815"                                    # a sleep no one else runs
 
     def running():
-        out = subprocess.run(["ps", "-A", "-o", "command="], capture_output=True, text=True).stdout
+        out = subprocess.run(["ps", "-A", "-ww", "-o", "command="], capture_output=True, text=True).stdout
         return [l for l in out.splitlines() if l.startswith("/bin/sleep " + mark)]
     pipe = ["/bin/sh", "-c", f"/bin/sleep {mark} 3>&1 >/dev/null 2>&1 | exec /bin/sleep {mark}"]
     for render in (lambda: stream._await_renderer(pipe, tmp_path / "a.wav", timeout=60, kind="t",

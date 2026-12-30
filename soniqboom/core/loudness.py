@@ -42,7 +42,8 @@ scale).  ``loudness_source`` = ``"analysed"``; ``loudness_v`` the render
 settings measured under (``variant_of``).  Written fill-only, batched,
 through ``store.update_track_fields_batch`` — so journaled in the AOF like
 every field write — and never for a track whose file carries ReplayGain
-tags (tags win).  A tune is measured ONCE per render settings: sidplayfp's
+tags (tags win), unless a web player with "Use loudness tags" off asks for
+its next track (``request_native(tagged=True)``).  A tune is measured ONCE per render settings: sidplayfp's
 random power-on state makes two renders of a SID differ slightly, so a
 re-render under the same settings (an evicted cache entry) is not measured
 again; a change of them (chip model, soundfont, …) is.  A changed file loses it (its re-extract is a new record);
@@ -415,23 +416,27 @@ def _current_entry(track_id: str, t, key, variant: "str | None") -> "list | None
     return list(got) if got else None
 
 
-def wanted(track_id: str, key, t=None, variant: "str | None" = None) -> bool:
+def wanted(track_id: str, key, t=None, variant: "str | None" = None, *,
+           tagged: bool = False) -> bool:
     """Should tune ``key`` of ``track_id`` be measured: a record without
-    ReplayGain tags, nothing measured for that tune yet — for a render
+    ReplayGain tags (``tagged``: with them too — a player that ignores the
+    tags asked), nothing measured for that tune yet — for a render
     (``variant``: ``variant_of`` its key) nothing under these render
     settings — and no recent failed attempt on this file version."""
     if t is None:
         t = _store().get_track(track_id)
-    if t is None or has_tag_gain(t):
+    if t is None or (has_tag_gain(t) and not tagged):
         return False
     if _current_entry(track_id, t, key, variant) is not None:
         return False
     return not _failed(track_id, key, t)
 
 
-def record(track_id: str, key, entry: list, variant: "str | None" = None) -> bool:
+def record(track_id: str, key, entry: list, variant: "str | None" = None, *,
+           tagged: bool = False) -> bool:
     """Store a measurement of tune ``key``: fill-only — a tune measured once
-    keeps its value, and nothing is stored on a record with ReplayGain tags —
+    keeps its value, and nothing is stored on a record with ReplayGain tags
+    (``tagged``: a measurement a player that ignores the tags asked for is) —
     except that a render's measurement under other render settings
     (``variant``, see ``variant_of``) replaces the track's measurements made
     under the old ones.  Batched: the write lands within ``_FLUSH_S``
@@ -447,7 +452,7 @@ def record(track_id: str, key, entry: list, variant: "str | None" = None) -> boo
         while len(_MEMO) > _MEMO_MAX:
             _MEMO.popitem(last=False)
         return True
-    if has_tag_gain(t):
+    if has_tag_gain(t) and not tagged:
         return False
     pend = _PENDING.get(track_id)
     if pend is not None and variant is not None and pend["v"] not in (None, variant):
@@ -459,6 +464,7 @@ def record(track_id: str, key, entry: list, variant: "str | None" = None) -> boo
         stale = (variant is not None and bool(_field(t, FIELD))
                  and _stored_variant(t) != variant)
         pend = _PENDING[track_id] = {"v": variant, "add": {}, "replace": stale}
+    pend["tagged"] = pend.get("tagged") or tagged
     pend["add"][k] = list(entry)
     if _flush_handle is None:
         try:
@@ -482,7 +488,7 @@ def flush() -> int:
     writes = []
     for tid, pend in items:
         t = store.get_track(tid)
-        if t is None or has_tag_gain(t):
+        if t is None or (has_tag_gain(t) and not pend.get("tagged")):
             continue
         cur = t.get(FIELD) if isinstance(t.get(FIELD), dict) else {}
         merged = {} if pend["replace"] else dict(cur)
@@ -592,7 +598,7 @@ async def _run_job(job: dict) -> None:
     from soniqboom.core import conversion_cache as cc
     tid, key = job["track_id"], job["key"]
     t = _store().get_track(tid)
-    if t is not None and not wanted(tid, key, t, job.get("variant")):
+    if t is not None and not wanted(tid, key, t, job.get("variant"), tagged=bool(job.get("tagged"))):
         return
     pin_key = job.get("pin")
     if pin_key:
@@ -617,7 +623,7 @@ async def _run_job(job: dict) -> None:
     if m is None:
         _note_failed(tid, key, t)
         return
-    record(tid, key, entry_of(m), job.get("variant"))
+    record(tid, key, entry_of(m), job.get("variant"), tagged=bool(job.get("tagged")))
     log.debug("loudness: %s tune %s = %.1f LUFS, TP %.3f", tid, key, m["i"], m["tp"])
 
 
@@ -681,6 +687,7 @@ _NET_FS = frozenset(("smbfs", "cifs", "smb3", "smb", "nfs", "nfs4", "afpfs", "we
                      "davfs", "fuse.davfs", "sshfs", "fuse.sshfs", "fuse.rclone", "9p",
                      "ceph", "glusterfs", "fuse.glusterfs", "fuse.s3fs", "ftpfs",
                      "fuse.curlftpfs"))
+_PROC_MOUNTS = "/proc/self/mounts"
 _NET_MOUNTS: "tuple[str, ...] | None" = None
 _NET_MOUNTS_AT = 0.0
 _NET_MOUNTS_TTL_S = 600.0
@@ -688,15 +695,21 @@ _NET_MOUNTS_TTL_S = 600.0
 
 def _read_net_mounts() -> "tuple[str, ...]":
     """Mount points of network filesystems (see ``_NET_FS``), longest first.
-    Blocking; () when the table can't be read."""
+    Under WSL the Windows drives are left out (9P mounts of local disks,
+    ``hostenv.windows_mounts``).  Blocking; () when the table can't be read."""
     out = []
     try:
-        if os.path.exists("/proc/self/mounts"):
-            with open("/proc/self/mounts", encoding="utf-8", errors="replace") as fh:
-                for line in fh:
-                    parts = line.split()
-                    if len(parts) >= 3 and parts[2].lower() in _NET_FS:
-                        out.append(parts[1].replace("\\040", " "))
+        if os.path.exists(_PROC_MOUNTS):
+            with open(_PROC_MOUNTS, encoding="utf-8", errors="replace") as fh:
+                table = fh.read()
+            from soniqboom.core import hostenv
+            win = frozenset(hostenv.windows_mounts(table)) if hostenv.is_wsl() else frozenset()
+            for line in table.splitlines():
+                parts = line.split()
+                if len(parts) >= 3 and parts[2].lower() in _NET_FS:
+                    if win and (hostenv._unescape(parts[1]).rstrip("/") or "/") in win:
+                        continue              # a Windows drive: local files
+                    out.append(parts[1].replace("\\040", " "))
         elif shutil.which("mount"):
             from soniqboom.core import forksafe
             r = forksafe.run([shutil.which("mount")], capture_output=True, timeout=10)
@@ -727,9 +740,10 @@ def on_network_mount(p: str, mounts: "tuple[str, ...] | None" = None) -> bool:
     return False
 
 
-def native_candidate(t) -> bool:
-    """Is ``t`` a native (not rendered) LOCAL file without ReplayGain tags and
-    without a measurement — one the native pass measures?  O(1), reads no
+def native_candidate(t, *, tagged: bool = False) -> bool:
+    """Is ``t`` a native (not rendered) LOCAL file without ReplayGain tags
+    (``tagged``: with them too) and without a measurement — one the native
+    pass measures?  O(1), reads no
     file: a remote share (also one mounted by the OS — ``on_network_mount``,
     as last read), an online-collection tune, an archive member, a rendered
     format, a file in a missing folder are never candidates."""
@@ -743,24 +757,28 @@ def native_candidate(t) -> bool:
         return False
     if ext == ".dsf" and "dreamcast" in str(t.get("format") or "").lower():
         return False
-    if has_tag_gain(t) or tune_entry(t, 0) is not None:
+    if (has_tag_gain(t) and not tagged) or tune_entry(t, 0) is not None:
         return False
     from soniqboom.core import catalogue
     return not catalogue.is_catalogue_path(p)
 
 
-def request_native(track_id: str, t=None, *, prio: "int | None" = None) -> bool:
+def request_native(track_id: str, t=None, *, prio: "int | None" = None,
+                   tagged: bool = False) -> bool:
     """Measure a native file now (the web player's next track — its
     look-ahead prewarm), behind the gate at ``prio`` (default
-    ``PRIO_AHEAD``).  False when it isn't a candidate or is queued already."""
+    ``PRIO_AHEAD``).  ``tagged``: a file with ReplayGain tags too (a player
+    that levels without the tags — its "Use loudness tags" off).  False when
+    it isn't a candidate or is queued already."""
     try:
         if not isinstance(t, dict):           # (none, or a Track model: the store's dict)
             t = _store().get_track(track_id)
-        if not native_candidate(t) or _failed(track_id, 0, t) or memo_entry(track_id, 0):
+        if (not native_candidate(t, tagged=tagged) or _failed(track_id, 0, t)
+                or memo_entry(track_id, 0)):
             return False
         from soniqboom.api import stream
         return _enqueue({"track_id": track_id, "key": 0, "path": t["path"], "native": True,
-                         "filters": _native_filters(t["path"])},
+                         "filters": _native_filters(t["path"]), "tagged": tagged},
                         stream.PRIO_AHEAD if prio is None else prio)
     except Exception:                                   # noqa: BLE001
         log.debug("loudness: native request failed", exc_info=True)

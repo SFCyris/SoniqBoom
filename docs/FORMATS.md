@@ -351,6 +351,15 @@ the track's ReplayGain gain when the file has no tags of its own. Auto uses
 the album gain while an album plays in order and the track gain otherwise;
 a measured track has a track value only, which Per album uses too.
 
+An MP3 or MP4 file without ReplayGain but with an iTunes Sound Check tag
+(`iTunNORM`) is levelled by that tag, before any measurement; it has a
+track value only, like a measured track. **Use loudness tags**
+(**Settings → Playback**) is on by default; unticking it turns the tags off
+for this browser: every track is then levelled by its measured loudness alone. A
+tagged file in your local music folders is measured when it is played or
+about to play next, so it is levelled from its next play; until then, and
+for files on a network share, it plays at its own level.
+
 ## Meters and patterns
 
 Tracker modules played by libopenmpt get a VU meter per channel (up to 32)

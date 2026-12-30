@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import asyncio
 import gzip
+import ipaddress
 import json
 import logging
 import os
@@ -19,6 +20,7 @@ import tempfile
 import threading
 import time
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import aiofiles
 import httpx
@@ -605,11 +607,18 @@ async def admin_list_dirs(_tok: str = Depends(_require_token)):
                 d["watch"] = st
     except Exception:                                   # noqa: BLE001
         log.debug("watch status for /admin/dirs failed", exc_info=True)
-    from soniqboom.core import removals
+    from soniqboom.core import hostenv, removals
     out = {"dirs": dirs, "removing": removals.status()}
+    if hostenv.is_wsl():
+        out["windows_paths"] = True             # (Browse… takes C:\… too — admin.js)
     suggest = await _docker_music_suggestion(dirs)
     if suggest:
         out["suggest"] = suggest
+    else:
+        suggest = await _windows_music_suggestion(dirs)
+        if suggest:
+            out["suggest"] = suggest
+            out["suggest_kind"] = "windows"     # (no key: the container's /music)
     return out
 
 
@@ -635,6 +644,40 @@ async def _docker_music_suggestion(dirs: list) -> "str | None":
         except OSError:
             return False
     return _DOCKER_MUSIC_DIR if await asyncio.to_thread(_has_entries) else None
+
+
+async def _windows_music_suggestion(dirs: list) -> "str | None":
+    """On a server the Windows installer manages (``hostenv.managed``): the
+    Windows user's Music folder (``hostenv.windows_music_dir``) when no
+    folder of one's own is added yet and it has something in it; else None."""
+    from soniqboom.core import hostenv
+    if not hostenv.managed():
+        return None
+    if any(not d.get("catalogue") for d in dirs):
+        return None
+
+    def _pick() -> "str | None":
+        p = hostenv.windows_music_dir()
+        if not p:
+            return None
+        try:
+            with os.scandir(p) as it:
+                return p if next(it, None) is not None else None
+        except OSError:
+            return None
+    return await asyncio.to_thread(_pick)
+
+
+def _typed_folder(raw: str) -> str:
+    """A folder as typed into "Add folder", "Browse…" or a scan request, as
+    this server names it (``hostenv.typed_folder``): under WSL ``C:\\Music``
+    is ``/mnt/c/Music``, and a network path is refused (400).  Elsewhere
+    ``raw`` unchanged."""
+    from soniqboom.core import hostenv
+    try:
+        return hostenv.typed_folder(raw)
+    except hostenv.NetworkPathError:
+        raise HTTPException(400, "That is a network path. Add it as a network share instead.")
 
 
 # Folder browser of "Add folder" (``GET /dirs/browse``): at most this many
@@ -670,12 +713,16 @@ def _browse_listing(raw: str) -> dict:
     raw = (raw or "").strip()
     if not raw:
         raw = _DOCKER_MUSIC_DIR if (
-            _in_container_now() and os.path.isdir(_DOCKER_MUSIC_DIR)) else "~"
+            _in_container_now() and os.path.isdir(_DOCKER_MUSIC_DIR)) else _windows_start()
+    raw = _typed_folder(raw)
     if "\x00" in raw or "://" in raw:
         raise HTTPException(400, "Only folders on the server's own disks can be browsed.")
     p = os.path.expanduser(raw)
     if not os.path.isabs(p):
-        raise HTTPException(400, "Give a full path (starting with /).")
+        from soniqboom.core import hostenv
+        raise HTTPException(400, "Give a full path (starting with / or a drive letter, "
+                                 "such as C:\\)." if hostenv.is_wsl()
+                            else "Give a full path (starting with /).")
     real = os.path.realpath(p)
     if not _utf8_ok(real):
         raise HTTPException(400, "That folder's path has characters that can't be shown.")
@@ -717,6 +764,18 @@ def _browse_listing(raw: str) -> dict:
     parent = os.path.dirname(real)
     return {"path": real, "parent": parent if parent != real else None,
             "dirs": out, "truncated": truncated, "unreadable": unreadable}
+
+
+def _windows_start() -> str:
+    """Where "Browse…" opens without a path: on a server the Windows
+    installer manages, the folder holding the drive letters (``/mnt``);
+    elsewhere ``~``."""
+    from soniqboom.core import hostenv
+    if hostenv.managed():
+        root = hostenv.automount_root().rstrip("/") or "/"
+        if os.path.isdir(root):
+            return root
+    return "~"
 
 
 def _in_container_now() -> bool:
@@ -771,6 +830,7 @@ async def admin_add_dir(body: dict, _tok: str = Depends(_require_token)):
     raw = (body.get("path") or "").strip()
     if not raw:
         raise HTTPException(400, "path is required")
+    raw = _typed_folder(raw)
     def _check() -> "tuple[str, bool]":       # (a realpath and a stat: off the loop)
         p = str(Path(raw).expanduser().resolve())
         return p, Path(p).is_dir()
@@ -1079,9 +1139,10 @@ async def admin_reindex(_tok: str = Depends(_require_token)):
 async def admin_scan(body: dict | None = None, _tok: str = Depends(_require_token)):
     """Start a scan. Body: { "dirs": [...] } or omit to scan all registered folders."""
     if body and body.get("dirs"):
+        typed = [d if _is_remote(d) else _typed_folder(d) for d in body["dirs"]]
         dirs = await asyncio.to_thread(lambda: [
             d if _is_remote(d) else str(Path(d).expanduser().resolve())
-            for d in body["dirs"]
+            for d in typed
         ])
     else:
         scan_dir_docs = await list_scan_dirs()
@@ -1337,6 +1398,36 @@ async def metadata_backfill_defects(_tok: str = Depends(_require_token)):
         raise _repair_busy_error()
 
     return {"started": True, "total": len(candidates)}
+
+
+# ── Library check: damaged FLAC files ───────────────────────────────────────
+
+@router.post("/flac-check/start")
+async def flac_check_start(_tok: str = Depends(_require_token)):
+    """Read every FLAC in the library once and mark the ones with missing
+    audio "damaged" (``core/flac_damage.py``; a file that decodes whole loses
+    an old mark).  Network-share files stream on the scan lane.  409 while a
+    check runs.  Poll ``GET /admin/flac-check/status``."""
+    from soniqboom.core import flac_damage
+    try:
+        return flac_damage.start_check()
+    except RuntimeError as exc:
+        raise HTTPException(409, str(exc))
+
+
+@router.get("/flac-check/status")
+async def flac_check_status(_tok: str = Depends(_require_token)):
+    """The current or last library check: counts, the file being read and
+    the damaged files found (``found``, at most 500)."""
+    from soniqboom.core import flac_damage
+    return flac_damage.get_status()
+
+
+@router.post("/flac-check/cancel")
+async def flac_check_cancel(_tok: str = Depends(_require_token)):
+    """Stop the library check after the files being read."""
+    from soniqboom.core import flac_damage
+    return {"cancelled": flac_damage.request_cancel()}
 
 
 @router.post("/metadata/backfill-game-albums")
@@ -1921,6 +2012,108 @@ async def admin_services_set(
     enabled = _flag(payload.get("enabled"))
     set_service_enabled(name, enabled)
     return {"name": name, "enabled": enabled, "needs_restart": name not in SERVICE_LIVE}
+
+
+# ── External access (Settings › Services) ───────────────────────────────────
+
+def _external_doc() -> dict:
+    """``enabled``: the external address is in use (switched on and set);
+    ``address``: the saved one, kept while it is off; ``oidc``: OpenID Connect
+    sign-in is on (it returns to the saved address either way);
+    ``phone_card``: Home shows "SoniqBoom on your phone" to the accounts."""
+    from soniqboom import config
+    from soniqboom.api.shares import external_base
+    from soniqboom.core import sso
+    conf = config._load_conf(config._CONF_PATH)
+    return {"enabled": bool(external_base()),
+            "address": str(conf.get("share_base_url") or "").strip().rstrip("/"),
+            "oidc": bool(sso.oidc_conf().enabled),
+            "phone_card": conf.get("phone_card") is not False}
+
+
+def _external_address(text: str) -> str:
+    """An external address as typed → as stored ("" for none).  Without a
+    scheme a name gets https://, a bare IP address http://; a fragment and the
+    phone page's ``/m`` (an address copied from a browser) are left out; an
+    international name is stored in its ASCII form.  400 for one that isn't an
+    http(s) address, or that names this computer only."""
+    from soniqboom.api.shares import _BASE_RE, valid_host
+    bad = HTTPException(400, "That isn't an address SoniqBoom can use: it must look like "
+                             "https://music.example.com.")
+    text = text.strip().split("#", 1)[0]
+    if not text:
+        return ""
+    if len(text) > 512:
+        raise bad
+    scheme, sep, rest = text.partition("://")
+    if not sep:
+        scheme, rest = "", text
+    rest = rest.rstrip("/")
+    netloc, slash, tail = rest.partition("/")
+    if not netloc.isascii():
+        import idna
+        name, colon, port = netloc.partition(":")
+        try:
+            netloc = idna.encode(name, uts46=True).decode("ascii") + colon + port
+        except idna.IDNAError:
+            raise bad
+    netloc = netloc.lower()
+    # (``https//name``: a mistyped scheme, not a server called "https")
+    if not valid_host(netloc) or netloc.partition(":")[0] in ("http", "https"):
+        raise bad
+    host = netloc[1:netloc.index("]")] if netloc.startswith("[") else netloc.partition(":")[0]
+    try:
+        ip = ipaddress.ip_address(host)
+        ip = getattr(ip, "ipv4_mapped", None) or ip
+        local = ip.is_loopback or ip.is_unspecified
+    except ValueError:
+        ip = None
+        local = host == "localhost" or host.endswith(".localhost")
+    if local:
+        raise HTTPException(400, "That address names this computer only: other devices can't open it.")
+    if tail == "m" or tail.endswith("/m"):
+        tail = tail[:-1].rstrip("/")
+    base = f"{scheme.lower() or ('https' if ip is None else 'http')}://{netloc}" + (f"{slash}{tail}" if tail else "")
+    if not _BASE_RE.fullmatch(base):
+        raise bad
+    return base
+
+
+@router.get("/external-access")
+async def admin_external_access_get(_tok: str = Depends(_require_token)):
+    return _external_doc()
+
+
+@router.put("/external-access")
+async def admin_external_access_set(payload: dict, _tok: str = Depends(_require_token)):
+    """``{"enabled": bool?, "address": str?, "phone_card": bool?}`` — only what
+    is sent, applied at once.  ``enabled`` true needs an address (sent, or saved
+    before); false keeps the saved one."""
+    from soniqboom import config
+    from soniqboom.core import sso
+    enabled = _flag(payload["enabled"]) if payload.get("enabled") is not None else None
+    card = _flag(payload["phone_card"]) if payload.get("phone_card") is not None else None
+    if enabled is None and card is None:
+        raise HTTPException(400, "Nothing to change.")
+    raw = payload.get("address")
+    if raw is not None and not isinstance(raw, str):
+        raise HTTPException(400, "address must be text.")
+    address = None                  # (off: the saved one stays as it is)
+    if enabled:
+        address = _external_address(raw if raw is not None else _external_doc()["address"])
+        if not address:
+            raise HTTPException(400, "Enter the external address first.")
+
+    def _upd(conf: dict) -> None:
+        if card is not None:
+            conf["phone_card"] = card
+        if enabled is not None:
+            conf["external_access"] = enabled
+        if address is not None:
+            conf["share_base_url"] = address
+    await asyncio.to_thread(config.update_local_conf, _upd, config._CONF_PATH)
+    sso.invalidate()                # (OpenID Connect's return address)
+    return _external_doc()
 
 
 # ── Network shares ──────────────────────────────────────────────────────────
@@ -3908,12 +4101,13 @@ async def get_logs(
     # written since it existed, and never sees a URL another logger printed.
     from soniqboom.core.log_control import redact_query
     result = [redact_query(ln) if "?" in ln else ln for ln in result]
-    result = [_SETUP_CODE_RE.sub(r"\1****-****-****", ln) if "setup code" in ln else ln
-              for ln in result]
+    result = [_SETUP_CODE_RE.sub(r"\1****-****-****", ln) if "setup code" in ln or "#setup=" in ln
+              else ln for ln in result]
     return {"lines": result, "count": len(result)}
 
 
-_SETUP_CODE_RE = re.compile(r"(setup code: )[A-Z2-7]{4}-[A-Z2-7]{4}-[A-Z2-7]{4}")
+# (the code itself, and in the setup link of the same line: core/setup_code.setup_url)
+_SETUP_CODE_RE = re.compile(r"(setup code: |#setup=)[A-Z2-7]{4}-[A-Z2-7]{4}-[A-Z2-7]{4}")
 
 
 # ── HVSC integration ─────────────────────────────────────────────────────────

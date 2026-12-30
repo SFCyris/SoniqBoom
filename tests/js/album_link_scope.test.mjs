@@ -186,6 +186,15 @@ function albumHarness(rows, { max = 100000 } = {}) {
     function _setCappedSource(shown, cap, total) { env.source = { shown, cap, total }; }
     function _noteDrillCap(shown, total = 0) { env.note = { shown, total }; }
     function _setViewReload() {}
+    // (UX8: the address and the View's scope — the album opens in env.scope)
+    function _noteRoute() {}
+    function _noteScopedEntry() {}
+    function _showHeaderRadio(q) { env.radio = q; }
+    const _qv = (v) => '"' + String(v).replace(/"/g, ' ').trim() + '"';
+    let _drillScopeNext = null;
+    function _drillIn(sc, fn) { const was = _drillScopeNext; _drillScopeNext = sc; try { return fn(); } finally { _drillScopeNext = was; } }
+    const ViewScope = { ready: () => Promise.resolve(env.scope || 'all') };
+    const _scopedFilter = (p, scope) => (scope === 'mine' ? { ...p, q: 'source:local,share' } : { ...p });
     ${region('album-scope')}
     ${album}
     ${SRC.match(/async function showAlbumTracks\([^)]*\) \{[\s\S]*?\n\}/)[0]}

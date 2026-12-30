@@ -68,7 +68,7 @@ test('app.js: the intro uses them, ends through one path, listens on the window'
   // (a ui-config that never answers: no logo after 8 s, and the guide is not held up)
   assert.match(intro, /cfg = await Promise\.race\(\[window\.__sbConfigP,\s*new Promise\(\(_, rej\) => setTimeout\(\(\) => rej\(new Error\('timeout'\)\), 8000\)\)\]\);/);
   // (a page opened at a Settings address: no logo either)
-  assert.match(intro, /if \(_bootSettingsLink \|\| !introWanted\(cfg, window\)\) \{ _maybeShowFirstRunWelcome\(\); return; \}/);
+  assert.match(intro, /if \(_bootSettingsLink \|\| !introWanted\(cfg, window\)\) \{ _maybeShowFirstRunWelcome\(cfg\); return; \}/);
   assert.match(intro, /disarm = armIntroDismiss\(window, end\);/);
   const end = intro.slice(intro.indexOf('const end = () => {'), intro.indexOf('disarm = armIntroDismiss'));
   for (const step of ['ended = true;', 'disarm();', 'cancelAnimationFrame(_elecRaf);', 'overlay.remove();', 'setTimeout(_maybeShowFirstRunWelcome, 0);']) {

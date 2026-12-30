@@ -178,6 +178,26 @@ export function childPath(parent, name) {
   return `${String(parent || '').replace(/\/+$/, '')}/${name}`;
 }
 
+/** The folders from the music folder that holds ``path`` down to ``path`` —
+ *  [{ path, name }], the music folder first (as ``restorePath``) — or [] when
+ *  no music folder holds it or a name can't be one.  Home's folder card opens
+ *  its folder this way (each level read when shown). */
+export function levelsTo(path, roots) {
+  const p = String(path || '');
+  const r = rootOf(p, roots);
+  if (!r) return [];
+  const base = String(r.path);
+  const rel = p === base ? '' : p.slice((base.endsWith('/') ? base : `${base}/`).length);
+  const names = rel.split('/').filter(Boolean);
+  if (names.length > 64) return [];
+  const out = [{ path: base, name: r.name || rootLabel(r) }];
+  for (const n of names) {
+    if (n === '.' || n === '..') return [];
+    out.push({ path: childPath(out[out.length - 1].path, n), name: n });
+  }
+  return out;
+}
+
 /** What to keep of the open folders: { root: hash, names: [...] } (null: nothing). */
 export function savePath(stack, roots) {
   if (!Array.isArray(stack) || !stack.length) return null;

@@ -522,3 +522,51 @@ test('restart overlay: playback stopped while it ran (the queue cleared) — onc
     assert.ok(!h.calls.includes('pauseNow'));
   } finally { h.restore(); }
 });
+
+// ── "End of this track" on a tune playing endlessly (player.js, D32) ─────────
+// Past the tune's own length it used to stop at once (_cueAfterStop), and with
+// no known length too.  Now: before its length → its usual stream (ends
+// there); past it → the end of the pass it is in, len·⌈at/len⌉; length
+// unknown → endless off, it ends where the render ends.  Never at once.
+import { readFileSync as _rf } from 'node:fs';
+import { fileURLToPath as _fu } from 'node:url';
+import { dirname as _dn, resolve as _rs } from 'node:path';
+const _PLAYER = _rf(process.env.SB_PLAYER_JS || _rs(_dn(_fu(import.meta.url)), '../../soniqboom/frontend/js/player.js'), 'utf8');
+function _region(src, name) {
+  const m = src.match(new RegExp(`// \\[${name}:begin\\][^\\n]*\\n([\\s\\S]*?)// \\[${name}:end\\]`));
+  assert.ok(m, `${name} region not found`);
+  return m[1];
+}
+const { _endlessStopPlan } = new Function(`${_region(_PLAYER, 'stop-at-end')}\nreturn { _endlessStopPlan };`)();
+
+test('End of this track, endless tune: before its length, back to its own end', () => {
+  assert.deepEqual(_endlessStopPlan(10, 180), { mode: 'own' });
+  assert.deepEqual(_endlessStopPlan(178.9, 180), { mode: 'own' });
+});
+
+test('End of this track, endless tune past its length: the end of the pass it is in', () => {
+  assert.deepEqual(_endlessStopPlan(179.5, 180), { mode: 'pass', stopAt: 180 });
+  assert.deepEqual(_endlessStopPlan(200, 180), { mode: 'pass', stopAt: 360 });
+  assert.deepEqual(_endlessStopPlan(361, 180), { mode: 'pass', stopAt: 540 });
+  assert.deepEqual(_endlessStopPlan(360, 180), { mode: 'pass', stopAt: 360 });   // (a pass's end: there)
+});
+
+test('End of this track, endless tune of unknown length: the render\'s end, not at once', () => {
+  assert.deepEqual(_endlessStopPlan(500, 0), { mode: 'render' });
+  assert.deepEqual(_endlessStopPlan(500, NaN), { mode: 'render' });
+  assert.deepEqual(_endlessStopPlan(-3, 180), { mode: 'own' });
+});
+
+test('wiring: setStopAtEnd never stops an endless tune at once; the pass end is checked on timeupdate', () => {
+  const i = _PLAYER.indexOf('  function setStopAtEnd(on, { keepLooping = false } = {}) {');
+  assert.ok(i > 0);
+  const body = _PLAYER.slice(i, _PLAYER.indexOf('\n  }\n', i));
+  assert.doesNotMatch(body, /_cueAfterStop\(\)/, 'no stop at once');
+  assert.match(body, /const len = Number\(_track && _track\.duration\) \|\| 0;\n\s*const plan = _endlessStopPlan\(at, len\);/);
+  assert.match(body, /if \(plan\.mode === 'pass'\) _passStop = \{ seq: _playSeq, sec: plan\.stopAt, len \};\n\s*else _setEndless\(false, at\);/);
+  assert.match(body, /_passStop = null;/, 'a disarm (or re-arm) drops the pass stop');
+  assert.match(_PLAYER, /function _onTimeUpdate\(\) \{[\s\S]{0,400}if \(_passStop\) _checkPassStop\(current\);/);
+  const c = _PLAYER.slice(_PLAYER.indexOf('  function _checkPassStop(current) {'));
+  assert.match(c.slice(0, 900), /if \(p\.seq !== _playSeq \|\| !_stopAtEnd \|\| !_endlessOn\) \{ _passStop = null; return; \}/);
+  assert.match(c.slice(0, 900), /_endlessOn = false;\n\s*_cueAfterStop\(\);/);
+});

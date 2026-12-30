@@ -14,7 +14,7 @@
 import { Player }              from './player.js';
 import { compoLabel, parseLRC, artPlaceholderEmoji, trapFocus, isUadeAmigaTrack, ATARI_FORMAT_NAMES, PSF_FORMAT_NAMES, canEditTags, MODULE_FORMAT_NAMES, isModuleFamily, surroundLabel,
          subsongStart, subsongStartOf, subsongWireToTune, subsongTuneToWire } from './utils.js';
-import { esc as _escHtml, fmtDur } from './utils.js';
+import { esc as _escHtml, fmtDur, isPlaceholderArtist } from './utils.js';
 import { subsongVirtualTrack, TUNE_CHIP_FORMAT_NAMES } from './tunes.js';
 import { healthOf, healthBadge, reportedLine, foundLine, canReport, mark as healthMark, isUnplayable } from './health.js';
 import { mountSignalChain }    from './viz/signalchain.js';
@@ -23,11 +23,12 @@ import { onUiStyleChange, getUiStyle } from './ui_style.js';
 import { csdbSectionHtml, csdbHint } from './csdb_view.js';
 import { artIntent } from './art_intent.js';
 import { canShare, openShareDialog, shareItems } from './share_link.js';
+import { trackLink, copyText } from './routes.js';
 import { mountVoicesTab } from './voices/voices_tab.js';
 import { canSaveAudio, saveAudio, saveAudioWithSource, exportOptions, sourceOffered,
          logicOffered, midiOffered, midiLabel, saveLogicProject, saveMidi } from './export_audio.js';
 import { voicesOffered, trackerOffered } from './voices/warm.js';
-import { lyricsOffered, sceneOffered } from './ti_tabs.js';
+import { lyricsOffered, sceneOffered, tagsOffered } from './ti_tabs.js';
 import { mountSidViewTab } from './sidview/sid_view.js';
 
 // ── Chapters (E-18) ────────────────────────────────────────────────────────
@@ -195,6 +196,20 @@ const btnClose     = document.getElementById('ti-close');
 const btnPrev      = document.getElementById('ti-prev');
 const btnNext      = document.getElementById('ti-next');
 const btnShare     = document.getElementById('ti-share');
+// "Copy link" (UX8 routes): this server's address of the track shown — its
+// album opens with it picked (routes.js); made here, beside Share….
+const btnCopyLink  = (() => {
+  if (!btnShare || !btnShare.parentNode) return null;
+  const b = document.createElement('button');
+  b.id = 'ti-copy-link';
+  b.type = 'button';
+  b.className = 'ti-nav-btn ti-share-btn';
+  b.textContent = 'Copy link';
+  b.title = 'Copy a link to this track (it opens its album with the track picked)';
+  b.setAttribute('aria-label', 'Copy a link to this track');
+  btnShare.parentNode.insertBefore(b, btnShare);
+  return b;
+})();
 const btnSave      = document.getElementById('ti-save');
 const btnSaveMore  = document.getElementById('ti-save-more');
 const saveSplit    = document.getElementById('ti-save-split');
@@ -211,6 +226,11 @@ const metaPane    = document.getElementById('ti-meta-pane');
 const lyricsPane  = document.getElementById('ti-lyrics-pane');
 const lyricsState = document.getElementById('ti-lyrics-state');
 const scenePane   = document.getElementById('ti-scene-pane');
+// The Tags tab: every tag of a regular audio file (_loadTags).
+const tabTags     = document.getElementById('ti-tab-tags');
+const tagsPane    = document.getElementById('ti-tags-pane');
+const tagsState   = document.getElementById('ti-tags-state');
+const tagsBody    = document.getElementById('ti-tags-body');
 // The Voices tab (voices/voices_tab.js: mute / solo / scopes of chip voices).
 const tabVoices   = document.getElementById('ti-tab-voices');
 const voicesPane  = document.getElementById('ti-voices-pane');
@@ -223,6 +243,9 @@ const sceneBody   = document.getElementById('ti-scene-body');
 let _queue       = [];
 let _idx         = 0;
 let _activeTab   = 'info';   // 'info' | 'lyrics' | 'scene'
+let _tagsCache = {};          // track_id → {formats, tags, from} | 'loading' | 'error'
+let _tagsAbort  = null;
+let _peekAbort  = null;
 let _lyricsCache = {};        // track_id → {lyrics, synced, source, lines} | 'loading' | 'error'
 let _syncedLines = [];        // [{time: seconds, text: '...'}, ...]
 let _activeLine  = -1;        // index of currently highlighted line
@@ -337,21 +360,12 @@ function _updateSectionVisibility() {
   }
 }
 
-// Placeholder / "unknown artist" tokens that must NOT trigger a bio lookup —
-// mirrors artistinfo._PLACEHOLDER_ARTISTS on the backend (defense in depth).
-// A fuzzy lookup on "<?>" (the SID header's unknown-author sentinel) returned
-// a confident-but-wrong bio ("Kenji Kawai").
-const _PLACEHOLDER_ARTISTS = new Set([
-  '<?>', '?', '??', '???', '<no artist>', '<unknown>', '<unknown artist>',
-  'unknown', 'unknown artist', 'various', 'various artists', 'va', 'n/a',
-  'none', 'no artist', 'untitled',
-]);
-function _isPlaceholderArtist(name) {
-  // Only the explicit sentinels — NOT "all-symbol" names: "!!!" (Chk Chk
-  // Chk), "☭" etc. are real acts, and pure-punctuation garbage resolves to
-  // found:False on the backend anyway (mirrors artistinfo._is_placeholder_artist).
-  return _PLACEHOLDER_ARTISTS.has(name.trim().toLowerCase());
-}
+// Placeholder / "unknown artist" tokens must NOT trigger a bio lookup
+// (utils.js PLACEHOLDER_ARTISTS, mirroring artistinfo._PLACEHOLDER_ARTISTS —
+// defense in depth): a fuzzy lookup on "<?>" (the SID header's
+// unknown-author sentinel) returned a confident-but-wrong bio ("Kenji Kawai").
+// Pure-punctuation garbage resolves to found:False on the backend anyway.
+const _isPlaceholderArtist = isPlaceholderArtist;
 
 // ``wikiOnly``: a retro / scene track — its Scene tab already shows the
 // Demozoo identity, so the Info pane takes only an article: the composer's
@@ -1023,6 +1037,7 @@ function _showTagForm(track, wrap) {
       if ('year' in applied) track.year_source = applied.year_source = 'user';
       if ('game' in applied) track.game_source = applied.game_source = null;
       _announceEdit(track, applied);
+      delete _tagsCache[track.id];          // the file's tags changed: read them again
       window.Toast?.ok?.('Tags saved — file and library updated.');
       // Don't repaint a track the user navigated away from during the save.
       if (_queue[_idx]?.id === track.id) _render(track);
@@ -1291,13 +1306,22 @@ function _render(track) {
   // AdLib or game MIDI.  Lyrics is never dropped for regular tracks even when
   // empty: the empty state is the affordance that lazily fetches lyrics.
   const _lyrics = lyricsOffered(track);
+  // Tags: regular audio.  A local file that turns out to have none drops the
+  // tab again (_peekTags); a network-share file is never looked at before the
+  // tab is opened — no share traffic for opening Track Info.
+  const _tags = tagsOffered(track);
   if (tabScene)  tabScene.hidden  = !_scene;
   if (tabLyrics) tabLyrics.hidden = !_lyrics;
+  if (tabTags)   tabTags.hidden   = !_tags;
   // Navigating prev/next across a retro↔regular boundary can leave the active
   // tab hidden — fall back to Info so no invisible pane is "current".
-  if ((_activeTab === 'lyrics' && !_lyrics) || (_activeTab === 'scene' && !_scene)) {
+  if ((_activeTab === 'lyrics' && !_lyrics) || (_activeTab === 'scene' && !_scene)
+      || (_activeTab === 'tags' && !_tags)) {
     _switchTab('info');
+  } else if (_activeTab === 'tags') {
+    _loadTags(track);
   }
+  if (_tags && !_onShare(track)) _peekTags(track);
 
   // Resolve the SCENE data for EVERY retro track (not just when the SCENE tab
   // is active) so the Year overwrite reaches the default INFO view and the pane
@@ -1599,7 +1623,7 @@ function _subAction(act, wire, anchor) {
   } else if (act === 'playlist') {
     _subToPlaylist([{ id: st.track.id, subsong: wire }], anchor);
   } else {
-    Player.setQueue([_subVirtual(st.track, wire)], 0);   // 'play' (default)
+    Player.setQueue([_subVirtual(st.track, wire)], 0, { oneOff: true });   // 'play' (default; on its own: no autoplay after it)
   }
 }
 
@@ -2463,6 +2487,11 @@ if (metaPane && lyricsPane) {
   lyricsPane.setAttribute('aria-labelledby', 'ti-tab-lyrics');
   lyricsPane.tabIndex = 0;
 }
+if (tagsPane) {
+  tagsPane.setAttribute('role', 'tabpanel');
+  tagsPane.setAttribute('aria-labelledby', 'ti-tab-tags');
+  tagsPane.tabIndex = 0;
+}
 if (scenePane) {
   scenePane.setAttribute('role', 'tabpanel');
   scenePane.setAttribute('aria-labelledby', 'ti-tab-scene');
@@ -2489,6 +2518,12 @@ function _switchTab(tab) {
     scenePane.classList.toggle('active', tab === 'scene');
     scenePane.classList.toggle('hidden', tab !== 'scene');
   }
+  if (tabTags && tagsPane) {
+    tabTags.classList.toggle('active', tab === 'tags');
+    tabTags.setAttribute('aria-selected', tab === 'tags' ? 'true' : 'false');
+    tagsPane.classList.toggle('active', tab === 'tags');
+    tagsPane.classList.toggle('hidden', tab !== 'tags');
+  }
   if (tabVoices && voicesPane) {
     tabVoices.classList.toggle('active', tab === 'voices');
     tabVoices.setAttribute('aria-selected', tab === 'voices' ? 'true' : 'false');
@@ -2503,6 +2538,7 @@ function _switchTab(tab) {
   }
   try { overlay.dispatchEvent(new CustomEvent('trackinfo:tab', { detail: { tab } })); } catch (_) {}
   if (tab === 'lyrics') _loadLyrics(_queue[_idx]);
+  else if (tab === 'tags') _loadTags(_queue[_idx]);
   else if (tab === 'scene') _loadScene(_queue[_idx]);
   else if (_subRevealPending) _revealPlayingSub();
 }
@@ -2510,6 +2546,7 @@ function _switchTab(tab) {
 tabInfo.addEventListener('click',   () => _switchTab('info'));
 tabLyrics.addEventListener('click', () => _switchTab('lyrics'));
 if (tabScene) tabScene.addEventListener('click', () => _switchTab('scene'));
+if (tabTags) tabTags.addEventListener('click', () => _switchTab('tags'));
 if (tabVoices && voicesPane) {
   tabVoices.addEventListener('click', () => _switchTab('voices'));
   mountVoicesTab({ overlay, tabBtn: tabVoices, pane: voicesPane, tabInfo });
@@ -2572,6 +2609,148 @@ function _showLyrics(data) {
   lyricsPane.innerHTML = `
     <div class="ti-lyrics-text">${_escHtml(data.lyrics)}</div>
     <div class="ti-lyrics-source">${_escHtml(data.source)}</div>`;
+}
+
+// ── Tags tab ──────────────────────────────────────────────────────────────────
+// Every tag of the file (GET /api/tracks/{id}/tags, core/tag_dump.py), read on
+// every open of the tab.  ``_peekTags`` (every local regular track shown) asks
+// with ``peek``: a file with no tags hides the tab.  A share file is not
+// looked at until the tab is opened (then a file with none says so).
+const _TAG_LONG = 400;                       // characters: a scrolling value past this
+// A network-share (or online-collection) file: read on the tab's open only.
+const _onShare = (t) => /^(smb|ftp|webdav|webdavs|https?):\/\//i.test((t && t.path) || '');
+
+function _setTagsState(msg) {
+  if (!tagsState || !tagsBody) return;
+  tagsState.textContent = msg;
+  tagsState.hidden = false;
+  tagsBody.hidden = true;
+  tagsBody.replaceChildren();
+}
+
+function _showTags(data) {
+  if (!tagsState || !tagsBody) return;
+  const rows = Array.isArray(data.tags) ? data.tags : [];
+  if (!rows.length) { _setTagsState('This file has no tags.'); return; }
+  const sec = document.createElement('div');
+  sec.className = 'ti-section';
+  const hdr = document.createElement('div');
+  hdr.className = 'ti-section-hdr';
+  const fmts = (data.formats || []).join(' + ');
+  hdr.textContent = fmts ? `Tags · ${fmts}` : 'Tags';
+  sec.append(hdr);
+  for (const t of rows) {
+    const f = document.createElement('div');
+    f.className = 'ti-field';
+    const lab = document.createElement('span');
+    lab.className = 'ti-label';
+    lab.textContent = t.name || t.key;
+    if (t.key && t.key !== t.name) {
+      const k = document.createElement('span');
+      k.className = 'ti-tag-key';
+      k.textContent = t.key;
+      lab.append(k);
+    }
+    const val = document.createElement('span');
+    val.className = 'ti-value';
+    const v = String(t.value ?? '');
+    if (v.length > _TAG_LONG) {
+      const box = document.createElement('span');
+      box.className = 'ti-tag-long';
+      box.textContent = v;
+      val.append(box);
+    } else {
+      val.textContent = v || '—';
+      if (!v) val.classList.add('ti-empty');
+    }
+    f.append(lab, val);
+    sec.append(f);
+  }
+  const note = document.createElement('div');
+  note.className = 'ti-tags-note';
+  note.textContent = `${rows.length} tag${rows.length === 1 ? '' : 's'}`
+    + (data.from && data.from !== 'file' ? ` · read from the ${data.from}` : '')
+    + (data.note ? ` · ${data.note}` : '');
+  sec.append(note);
+  tagsBody.replaceChildren(sec);
+  tagsState.hidden = true;
+  tagsBody.hidden = false;
+}
+
+function _tagsReply(id, data) {
+  // A file with no tags: no tab (the pane, if open, says so and Info takes over
+  // on the next track).
+  if (Array.isArray(data.tags) && !data.tags.length && tabTags
+      && _queue[_idx]?.id === id && _activeTab !== 'tags') tabTags.hidden = true;
+}
+
+async function _peekTags(track) {
+  const id = track && track.id;
+  if (!id) return;
+  const cached = _tagsCache[id];
+  if (cached && typeof cached === 'object') { _tagsReply(id, cached); return; }
+  if (cached) return;                         // loading / error
+  // One look at a time: moving on (◀ ▶) drops the look at the track left.
+  if (_peekAbort) { try { _peekAbort.abort(); } catch (_) {} }
+  const ac = (typeof AbortController === 'function') ? new AbortController() : null;
+  _peekAbort = ac;
+  try {
+    const res = await fetch(`/api/tracks/${encodeURIComponent(id)}/tags?peek=true`,
+                            ac ? { signal: ac.signal } : undefined);
+    if (!res.ok) return;
+    const data = await res.json();
+    if (Array.isArray(data.tags)) {
+      if (!_tagsCache[id] || _tagsCache[id] === 'error') _tagsCache[id] = data;
+      _tagsReply(id, data);
+    }
+  } catch (_) { /* the tab stays; opening it reads again */
+  } finally {
+    if (_peekAbort === ac) _peekAbort = null;
+  }
+}
+
+async function _loadTags(track) {
+  if (!track) { _setTagsState('No track selected.'); return; }
+  const id = track.id;
+  const cached = _tagsCache[id];
+  if (cached === 'loading') return;
+  // A reply already here shows at once; the tab still reads again (the server
+  // keeps the reply, so this is cheap) — the file may have changed since, e.g.
+  // fetched lyrics written into it.
+  const shown = cached && cached !== 'error';
+  if (shown) _showTags(cached);
+  _tagsCache[id] = 'loading';
+  if (!shown) _setTagsState('Reading tags…');
+  if (_tagsAbort) { try { _tagsAbort.abort(); } catch (_) {} }
+  const ac = (typeof AbortController === 'function') ? new AbortController() : null;
+  _tagsAbort = ac;
+  const here = () => _queue[_idx]?.id === id && _activeTab === 'tags';
+  try {
+    const res = await fetch(`/api/tracks/${encodeURIComponent(id)}/tags`,
+                            ac ? { signal: ac.signal } : undefined);
+    let data = null;
+    try { data = await res.json(); } catch (_) {}
+    if (!res.ok) {
+      if (shown) { _tagsCache[id] = cached; return; }   // (keep what is shown)
+      _tagsCache[id] = 'error';
+      if (here()) _setTagsState((data && data.detail) || 'Could not read the tags.');
+      return;
+    }
+    if (data && data.not_fetched) {
+      delete _tagsCache[id];
+      if (here()) _setTagsState('Play the track once to read its tags — it is not downloaded yet.');
+      return;
+    }
+    _tagsCache[id] = data;
+    if (here()) _showTags(data);
+  } catch (e) {
+    if (shown) { _tagsCache[id] = cached; return; }
+    if (e && e.name === 'AbortError') { delete _tagsCache[id]; return; }
+    _tagsCache[id] = 'error';
+    if (here()) _setTagsState('Could not read the tags.');
+  } finally {
+    if (_tagsAbort === ac) _tagsAbort = null;
+  }
 }
 
 async function _loadLyrics(track) {
@@ -2946,6 +3125,18 @@ if (panel && typeof ResizeObserver === 'function') {
   }).observe(panel);
 }
 btnClose.addEventListener('click', close);
+// "Copy link": this server's address of the track shown — at the place it
+// plays at, when it is the playing one (no request: routes.js builds it).
+btnCopyLink?.addEventListener('click', () => {
+  const t = _shown;
+  if (!t || !t.id) return;
+  const link = trackLink(location.origin, t, Player.currentTrackId === t.id ? Player.currentTime : null);
+  if (!link) return;
+  copyText(link, { clipboard: navigator.clipboard || null, doc: document }).then((ok) => {
+    if (ok) window.Toast?.ok?.('Link copied — it opens the track’s album with the track picked.');
+    else window.Toast?.error?.(`Couldn’t copy the link: ${link}`);
+  });
+});
 // A public link to the track shown (its tune when it is one of a file's).
 btnShare?.addEventListener('click', () => {
   const t = _shown;

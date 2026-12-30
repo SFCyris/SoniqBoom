@@ -23,6 +23,7 @@ import copy
 import hashlib
 import math
 import random
+import re
 import threading
 import uuid
 
@@ -33,7 +34,7 @@ from fastapi import FastAPI
 from soniqboom.api import library, search, smart
 from soniqboom.api import tracks as tracks_api
 from soniqboom.api.tracks import public_tracks
-from soniqboom.core import availability, search_sets, shuffle_order
+from soniqboom.core import availability, search_rank, search_sets, shuffle_order
 from soniqboom.core import store as store_mod
 from soniqboom.core.store import (TrackStore, _SORTED_SPECS, _sorted_range, _tokenize_text,
                                   _tokenize_track, fold_token)
@@ -216,11 +217,52 @@ def bf_rank_key(terms: list, t: dict) -> tuple:
     return (int(full_title), whole, phrase, cover[0], cover[1], full, total)
 
 
+# The prominent head (core/search_rank ``prominent_head``), from its rule:
+# the first HEAD rows, lexical ties (an equal score; the exact-title tier as
+# a whole) put derivatives / packages last, then by the (anonymous) account's
+# rating and plays, own files first, then original signals.  This library
+# has no ratings, plays, collection copies or original signals: the
+# derivative word decides.
+BF_DERIVATIVE = {"remix", "remixes", "remixed", "rmx", "cover", "covers", "arranged", "arr",
+                 "medley", "tribute"}
+
+
+def _bf_words(v) -> list:
+    return [w for w in re.split(r"[\W_]+", (v or "").lower()) if w]
+
+
+def bf_prominence(s: TrackStore, tid: str, q_words: set) -> tuple:
+    t = s._tracks[tid]
+    deriv = (str(t.get("format") or "").strip().lower() in ("lha package", "zip package")
+             or (not (q_words & BF_DERIVATIVE)
+                 and bool((set(_bf_words(t.get("title")))
+                           | set(_bf_words(" ".join(str(t.get("path") or "").split("/")[-3:]))))
+                          & BF_DERIVATIVE)))
+    rating = (s._ratings.get("") or {}).get(tid, 0)
+    plays = ((s._play_stats.get("") or {}).get(tid) or {}).get("count", 0)
+    return (int(deriv), -rating, -plays)
+
+
 def bf_rank(s: TrackStore, ids, q_text: str) -> list:
     terms = [fold_token(x) for x in _tokenize_text(q_text)]
     added = _SORTED_SPECS["_sorted_added_at"][1]
-    return [tid for _k, _a, tid in sorted(((bf_rank_key(terms, s._tracks[tid]), added(s._tracks[tid]), tid)
-                                            for tid in ids), reverse=True)]
+    rows = sorted(((bf_rank_key(terms, s._tracks[tid]), added(s._tracks[tid]), tid) for tid in ids),
+                  reverse=True)
+    head, rest = rows[:search_rank.HEAD], rows[search_rank.HEAD:]
+    q_words = set(_bf_words(" ".join(terms)))
+
+    def tie(k):
+        return k[:6] if k[0] else k
+    out, i = [], 0
+    while i < len(head):
+        j = i
+        while j < len(head) and tie(head[j][0]) == tie(head[i][0]):
+            j += 1
+        run = head[i:j]
+        run = sorted(enumerate(run), key=lambda p: (bf_prominence(s, p[1][2], q_words), p[0]))
+        out += [r[2] for _n, r in run]
+        i = j
+    return out + [r[2] for r in rest]
 
 
 def bf_order(s: TrackStore, ids, sort: str | None, order: str | None, q: str | None = None) -> list:

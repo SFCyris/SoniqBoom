@@ -46,6 +46,7 @@ import { openServiceOff, openShareDialog, publicEntries, serviceEntry, sharingOn
 import { vizGroupEnabled } from './viz/engine.js';
 import { createHero, fmtShort, fmtFamily } from './playlist/hero.js';
 import { createWaveStore } from './playlist/waves.js';
+import { bindSidebarDrop } from './playlist/sidebar_drop.js';
 import {
   createWavePainter, rowTops, flipFrom, clearFlip, createDropLine, gapAt, bindLongPressDrag,
   takeOut, placeBack, fmtDur, esc, NARROW_WAVES,
@@ -293,6 +294,8 @@ function _renderSidebar() {
       e.stopPropagation();
       go();
     });
+    // Tracks dragged onto the row join the playlist (playlist/sidebar_drop.js)
+    bindSidebarDrop(li, pl, { addTracks: _addTracks, toast: Toast });
     sidebarList.appendChild(li);
   });
 }
@@ -1128,7 +1131,7 @@ try { window.matchMedia(NARROW_WAVES).addEventListener('change', () => _waveRela
 // ── Mutations ─────────────────────────────────────────────────────────────────
 async function _addTracks(playlistId, trackIds) {
   // (someone else's playlist, or a smart one — its saved search picks its tracks)
-  if (playlistId === _activeId && (_activeRO || _activeSmart)) return;
+  if (playlistId === _activeId && (_activeRO || _activeSmart)) return false;
   try {
     await _api(`/playlists/${playlistId}/tracks`, {
       method: 'POST',
@@ -1142,9 +1145,11 @@ async function _addTracks(playlistId, trackIds) {
       _renderTracks();
     }
     await refresh();
+    return true;
   } catch (err) {
     console.warn('Failed to add to playlist:', err);
     Toast.error('Add to playlist failed — the change was not saved.');
+    return false;
   }
 }
 

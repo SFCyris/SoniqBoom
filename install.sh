@@ -228,6 +228,11 @@ _clean_renderers(){
     fi
     { /sbin/ldconfig || ldconfig || { command -v sudo >/dev/null 2>&1 && sudo ldconfig; }; } >/dev/null 2>&1
   fi
+  # (the ones the server built for itself — soniqboom/core/players.py)
+  if [ -d "$DATA_DIR/players/bin" ]; then
+    rm -rf "$DATA_DIR/players/bin" "$DATA_DIR/players/state.json" \
+      && { info "  removed the players SoniqBoom built ($DATA_DIR/players/bin)"; removed=$((removed + 1)); }
+  fi
   for name in ym2wav hvl2wav; do
     if [ -f "$DATA_DIR/native/$name" ]; then
       rm -f "$DATA_DIR/native/$name" && { info "  removed $name (rebuilds on first play)"; removed=$((removed + 1)); }
@@ -1750,7 +1755,8 @@ fi
 # the SunVox Library (its release archive holds the source; ALSA / JACK
 # headers on Linux) and Furnace's headless player (CMake, ~1 minute).  One
 # whose --version doesn't state the pinned version is rebuilt; gt2reloc
-# states none — an installed one is kept (--clean, then re-run, rebuilds it).
+# states none: the version built is written to <data>/players/gt2reloc.version
+# (none written: 2.77, what every install.sh before built).
 
 # _install_native WHAT BINARY STAMP BUILD_SH [VAR=VALUE …] — build BINARY with
 # BUILD_SH (the VARs in its environment) and copy it into the bin dir, unless
@@ -1758,6 +1764,7 @@ fi
 # writes a config folder there); an empty STAMP keeps any BINARY on PATH.
 _install_native() {
   local what="$1" bin="$2" stamp="$3" build="$4" dest tmp home built=0
+  _NATIVE_BUILT=0
   shift 4
   if command -v "$bin" &>/dev/null && _own "$(command -v "$bin")"; then
     home="$(mktemp -d)"
@@ -1783,6 +1790,7 @@ _install_native() {
     tail -n 5 "$tmp.log" | sed 's/^/    /' >&2
   fi
   rm -rf "$tmp" "$tmp.log"
+  _NATIVE_BUILT="$built"
   if [ "$built" = 1 ]; then
     info "$bin: $dest/$bin"
   elif command -v "$bin" &>/dev/null; then
@@ -1815,10 +1823,20 @@ elif [ "$PLATFORM" = "linux" ] && [ "${PKG:-none}" != "none" ]; then
               libjack-devel sdl12_compat-devel || true ;;
   esac
 fi
-_install_native "GoatTracker songs" gt2reloc "" \
+GOATTRACKER_VERSION="$(_dockerfile_arg GOATTRACKER_VERSION)"
+_GT2_HAVE="$(cat "$DATA_DIR/players/gt2reloc.version" 2>/dev/null || echo 2.77)"
+_GT2_STAMP=""       # (keeps the one installed)
+if [ -n "$GOATTRACKER_VERSION" ] && [ "$_GT2_HAVE" != "$GOATTRACKER_VERSION" ]; then
+  _GT2_STAMP="GoatTracker $GOATTRACKER_VERSION, not $_GT2_HAVE"     # (never printed: rebuilt)
+fi
+_install_native "GoatTracker songs" gt2reloc "$_GT2_STAMP" \
   "$SCRIPT_DIR/soniqboom/native/goattracker/build.sh" \
-  GOATTRACKER_VERSION="$(_dockerfile_arg GOATTRACKER_VERSION)" \
+  GOATTRACKER_VERSION="$GOATTRACKER_VERSION" \
   GOATTRACKER_SHA256="$(_dockerfile_arg GOATTRACKER_SHA256)"
+if [ "$_NATIVE_BUILT" = 1 ] && [ -n "$GOATTRACKER_VERSION" ]; then
+  { mkdir -p "$DATA_DIR/players" && echo "$GOATTRACKER_VERSION" >"$DATA_DIR/players/gt2reloc.version"; } \
+    || warn "couldn't write $DATA_DIR/players/gt2reloc.version"
+fi
 SUNVOX_LIB_VERSION="$(_dockerfile_arg SUNVOX_LIB_VERSION)"
 SUNVOX_STAMP="$(sed -n 's/^#define SUNVOXRENDER_VERSION "\([^"]*\)".*/\1/p' \
   "$SCRIPT_DIR/soniqboom/native/sunvoxrender/sunvoxrender.c" | head -1)"
@@ -2144,6 +2162,9 @@ if [ -x "$DATA_DIR/bin/ffmpeg" ]; then
 else
   _ver_line "ffmpeg (bundled)" "not installed"
 fi
+
+# (the players that didn't build, or are older than this version's pins)
+( cd "$SCRIPT_DIR" && "$VENV/bin/python" -m soniqboom.core.players 2>/dev/null ) || true
 
 # What this run installed outside Python (system packages, native renderers),
 # as a digest: the in-app upgrade compares a release's with it to say when a

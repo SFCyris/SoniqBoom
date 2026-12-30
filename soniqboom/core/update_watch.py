@@ -158,7 +158,7 @@ def wait_healthy(url: str, version: str, deadline_s: float, pid: "int | None",
 
 def _cmdline(pid: int) -> str:
     try:
-        return subprocess.run(["ps", "-o", "command=", "-p", str(pid)], capture_output=True,
+        return subprocess.run(["ps", "-ww", "-o", "command=", "-p", str(pid)], capture_output=True,
                               text=True, timeout=5).stdout.strip()
     except Exception:                                   # noqa: BLE001
         return ""

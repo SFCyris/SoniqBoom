@@ -12784,6 +12784,13 @@ async def _pump_pcm_to_wav(
         # 24 → 16 bit reduction: ask for TPDF dither.  swresample
         # honours ``dither_method`` directly without needing soxr.
         cmd += ["-af", "aresample=dither_method=triangular_hp"]
+    elif src_ext == ".flac":
+        # A damaged FLAC (core/flac_damage.py): its missing stretches play as
+        # silence where they are in the file, instead of the rest moving up
+        # and the transcode ending early (the player then went on to the next
+        # track minutes before the song's end).  A whole file is unchanged.
+        from soniqboom.core import flac_damage as _flac_damage
+        cmd += ["-af", _flac_damage.filters(source_duration)]
     cmd += [
         "-f", "s24le",
         "-acodec", "pcm_s24le",
@@ -13438,6 +13445,28 @@ class _CleanupStreamingResponse(StreamingResponse):
             raise cancelled
 
 
+async def _drop_short_flac_wav(track, src_path: Path, track_id: str,
+                               target_rate: int | None) -> None:
+    """Drop a cached in-flight WAV of a FLAC that is over 3 s shorter than the
+    file: one made before damaged FLACs kept their gaps (core/flac_damage.py)
+    squeezed the missing stretches out, so it ended early every play."""
+    if Path(src_path).suffix.lower() != ".flac":
+        return
+    want = float(getattr(track, "duration", 0) or 0)
+    if want <= 0:
+        return
+    from soniqboom.core import conversion_cache as _cc
+    key = _inflight_cache_key(track_id, target_rate)
+    cached = await _cc.get_cached(key)
+    if cached is None:
+        return
+    got = await asyncio.to_thread(_wav_audio_seconds, cached)
+    if 0 < got < want - 3:
+        log.info("Dropping the cached transcode of %s: %.1f s of %.1f s (made before "
+                 "damaged FLACs kept their gaps)", track_id, got, want)
+        await asyncio.to_thread(_cc._purge_entry, key)
+
+
 async def _serve_inflight_wav(request: Request, track, src_path: Path, track_id: str,
                               target_rate: int | None, target_channels_hint: int | None,
                               original_codec_label: str, background_task, *,
@@ -13445,6 +13474,7 @@ async def _serve_inflight_wav(request: Request, track, src_path: Path, track_id:
     """``_serve_inflight_wav_body`` — the request wanting the in-flight WAV
     until its body is registered with the pump (``_track_pump_body``)."""
     from soniqboom.core.conversion_cache import interest as _interest
+    await _drop_short_flac_wav(track, src_path, track_id, target_rate)
     with _interest(_inflight_interest_key(track_id)):
         return await _serve_inflight_wav_body(
             request, track, src_path, track_id, target_rate, target_channels_hint,
@@ -14619,10 +14649,20 @@ async def _transcode_stream(path: Path, seek_sec: float = 0.0,
     if copy:
         cmd += ["-c:a", "copy"]
     else:
-        cmd += _render_options.width_af_args(_gain_args(await _ffmpeg_encode_args(
+        enc = _render_options.width_af_args(_gain_args(await _ffmpeg_encode_args(
             fmt, bitrate_kbps=bitrate_kbps, target_rate=target_rate,
             src_is_dsd=Path(path).suffix.lower() in _DSD_EXTS, label=Path(path).name), gain),
             width)
+        if src_feed is None and Path(path).suffix.lower() == ".flac":
+            # A damaged FLAC's missing stretches stay silence in place
+            # (core/flac_damage.py) — first in the chain, before any resample.
+            from soniqboom.core import flac_damage as _flac_damage
+            if "-af" in enc:
+                i = enc.index("-af") + 1
+                enc[i] = f"{_flac_damage.GAP_FILTER},{enc[i]}"
+            else:
+                enc = ["-af", _flac_damage.GAP_FILTER] + enc
+        cmd += enc
     cmd += ["-f", fmt, "pipe:1"]
     proc = await forksafe.spawn(
         *cmd,
@@ -14836,13 +14876,103 @@ async def render_status(
             peak = await asyncio.to_thread(render_peak, tpath)
             if peak is not None:
                 out["peak"] = round(peak, 6)
-    # The tune's measured loudness (``core/loudness``), for a file without
-    # ReplayGain tags: the player levels by it (``utils.js levelingGain``).
-    if track is not None and not _loudness.has_tag_gain(track):
+    # The tune's measured loudness (``core/loudness``): the player levels by
+    # it (``utils.js levelingGain``) — a file with ReplayGain tags has one
+    # only when a player that ignores the tags asked for it.
+    if track is not None:
         le = _loudness.entry_for(track_id, track, idx)
         if le is not None:
             out["loudness"] = le
+        sc = await _soundcheck_of_track(track_id, track)
+        if sc == "pending":
+            out["soundcheck_pending"] = True
+        elif sc is not None:
+            out["soundcheck"] = sc
     return out
+
+
+# Tracks whose file is being / was read for an iTunes Sound Check tag this
+# run; the reads run on their own two threads (a dead network mount stalls
+# them, never the default pool).
+_SC_CHECKED: set = set()
+_SC_EXTS = frozenset((".mp3", ".m4a", ".m4b", ".mp4"))
+_SC_POOL: "concurrent.futures.ThreadPoolExecutor | None" = None
+_SC_TASKS: set = set()
+
+
+async def _soundcheck_of_track(track_id: str, track) -> "list | str | None":
+    """``[gain dB, peak]`` of the track's iTunes Sound Check tag
+    (``iTunNORM``), for a file without ReplayGain.  A track scanned before
+    Sound Check was read (no ``soundcheck_read``) gets it here: its file (a
+    local or OS-mounted one; a remote share's only from the copy a play
+    cached of that file version — nothing is fetched for it — and again on a
+    later play while there is none; never an archive member or an online
+    tune) is read once, in the background — ``"pending"`` — and what it finds
+    is stored with ``soundcheck_read`` (the next play levels by it).  Never
+    reads a file on the request itself, never raises."""
+    global _SC_POOL
+    try:
+        if _loudness.has_tag_gain(track):
+            return None
+        g = getattr(track, "soundcheck_gain", None)
+        if isinstance(g, (int, float)) and not isinstance(g, bool):
+            pk = getattr(track, "soundcheck_peak", None)
+            return [float(g), float(pk) if isinstance(pk, (int, float)) else None]
+        p = str(getattr(track, "path", "") or "")
+        if (getattr(track, "soundcheck_read", None) or not p or "::" in p
+                or track_id in _SC_CHECKED or Path(p).suffix.lower() not in _SC_EXTS):
+            return None
+        from soniqboom.core import catalogue
+        if catalogue.is_catalogue_path(p):
+            return None
+        if len(_SC_CHECKED) >= 100_000:
+            _SC_CHECKED.clear()
+        _SC_CHECKED.add(track_id)
+        if _SC_POOL is None:
+            import concurrent.futures
+            _SC_POOL = concurrent.futures.ThreadPoolExecutor(2, thread_name_prefix="soundcheck")
+        ident = None
+        if "://" in p:
+            size = int(getattr(track, "file_size", 0) or 0)
+            ident = (size, getattr(track, "mtime", None)) if size else None
+            if ident is None:
+                return None                     # (no version to match a cached copy to)
+        task = asyncio.get_running_loop().create_task(_soundcheck_backfill(track_id, p, ident))
+        _SC_TASKS.add(task)                     # (a reference: never collected mid-way)
+        task.add_done_callback(_SC_TASKS.discard)
+        return "pending"
+    except Exception:                                   # noqa: BLE001
+        log.debug("soundcheck check failed for %s", track_id, exc_info=True)
+        return None
+
+
+def _soundcheck_read_any(p: str, ident) -> "dict | None":
+    """The Sound Check fields of ``p`` — a remote one (``ident`` its version)
+    from its cached copy, None when there is none.  Blocking."""
+    from soniqboom.core.metadata import _soundcheck_file_read
+    if ident is not None:
+        from soniqboom.core.filesource import parse_remote_path
+        from soniqboom.core.remote_cache import get_cache
+        scan_root, rel = parse_remote_path(p)
+        cached = get_cache().get_cached(scan_root, rel, ident=ident) if rel else None
+        if cached is None:
+            return None
+        p = str(cached)
+    return _soundcheck_file_read(p)
+
+
+async def _soundcheck_backfill(track_id: str, p: str, ident=None) -> None:
+    try:
+        fields = await asyncio.get_running_loop().run_in_executor(
+            _SC_POOL, _soundcheck_read_any, p, ident)
+        if fields is None:
+            _SC_CHECKED.discard(track_id)       # (no cached copy yet: a later play reads it)
+            return
+        if fields:
+            from soniqboom.core.store import get_store
+            get_store().update_track_fields(track_id, fields)
+    except Exception:                                   # noqa: BLE001
+        log.debug("soundcheck read failed for %s", track_id, exc_info=True)
 
 
 def _render_state(track_id: str, subsong: int = 0, *, wire: "int | None" = -1) -> str:
@@ -15439,6 +15569,7 @@ async def _prewarm_conversion(track_id: str, file_path: Path, ext: str,
         log.debug("Prewarm of %s skipped: served as is (%s)", track_id, plan.media_type)
         return
     if plan.kind == "inflight":
+        await _drop_short_flac_wav(tr, file_path, track_id, plan.eff_rate)
         cache_key = _inflight_cache_key(track_id, plan.eff_rate)
         if await _gc(cache_key) is not None:
             return                       # already cached — prewarm is a no-op
@@ -15553,6 +15684,7 @@ async def prewarm(
     hover: bool = Query(default=False),
     target_format: str | None = Query(default=None, alias="format", max_length=16),
     max_bitrate_kbps: int = Query(default=0, alias="maxBitRate", ge=0, le=2_500_000),
+    level: str | None = Query(default=None, pattern="^measured$"),
     sb_session: str | None = Cookie(default=None),
     u: str | None = Query(default=None),
     p: str | None = Query(default=None),
@@ -15580,6 +15712,9 @@ async def prewarm(
     ``format`` / ``maxBitRate``: the play will ask for that conversion (the
     web player's streaming-quality setting) — prepared for a file the browser
     plays as it is too.
+    ``level=measured``: the player levels without loudness tags ("Use
+    loudness tags" off) — the next track is measured even when its file
+    carries ReplayGain.
     """
     await _require_stream_auth(request, sb_session, u, p, s, t)
     if _hidden_from_account(track_id, file_path):  # (library access)
@@ -15599,9 +15734,10 @@ async def prewarm(
     want = (target_format or "").strip().lower()
     constrained = bool(max_bitrate_kbps) or (want not in ("", "raw"))
     if priority == "next" and not _is_rendered_ext(ext, uade_named):
-        # The next track, a local file without ReplayGain: its loudness is
-        # measured now (``core/loudness``), so it plays levelled.
-        _loudness.request_native(track_id)
+        # The next track, a local file without ReplayGain (with it too, for
+        # a player that ignores the tags): its loudness is measured now
+        # (``core/loudness``), so it plays levelled.
+        _loudness.request_native(track_id, tagged=isinstance(level, str) and level == "measured")
     # Native formats need no server-side prewarm — unless the play asks for a
     # conversion (``_do_prewarm`` → ``_serve_plan``: nothing for a file that
     # is served as it is all the same).
@@ -18651,8 +18787,13 @@ async def _serve_plan(request, track, path: Path, ext: str, *,
         if _src_kbps > max_bitrate_kbps or (
                 _src_kbps == 0 and ext not in _LOSSY_SRC_CODEC):
             _cap = max_bitrate_kbps
+    # A FLAC found damaged (core/flac_damage.py) plays from its transcode:
+    # the file itself has holes a browser stalls in (a seek into it never
+    # resumes; a damaged copy gets no seek table either), the transcode keeps
+    # every sound in place with silence in the gaps.
+    _damaged = ext == ".flac" and getattr(track, "defect", None) == "damaged"
     if (ext in NATIVE and not force_transcode and not _format_mismatch
-            and not _old_safari_ogg and not _cap):
+            and not _old_safari_ogg and not _cap and not _damaged):
         return _ServePlan("direct", media_type=NATIVE[ext])
 
     # ── .m4a / .aac / .mp4 / .m4b / .m4r / .3gp: probe codec first ───────────

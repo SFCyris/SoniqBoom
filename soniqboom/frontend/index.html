@@ -65,7 +65,7 @@
         else de.removeAttribute('data-sb-ui-pinned');
         if (r.ui === 'mobile' && location.pathname === '/') {
           de.style.visibility = 'hidden';      // no paint of this page on the way out
-          location.replace('/m');
+          location.replace('/m' + location.hash);   // (the hash goes along: a #setup= link keeps its code)
         } else if (restored) {
           de.style.visibility = '';
         }
@@ -81,16 +81,32 @@
   </script>
   <!-- Boot data, asked for while the stylesheets and modules load (instead of
        after them): the sign-in check (auth.js boot), the server's UI settings
-       (app.js) and the track count (library.js showAll).  Each answer is handed
+       (app.js) and the landing view's data — Home's rows (/api/home, home.js)
+       when the page opens on Home (open_on.js: the default), else the track
+       count (library.js showAll).  Each answer is handed
        ONCE to the first plain fetch() of the same URL in the first 15 s, so
        those callers need no change and their fallback is their own request:
        /api/ui-config and /api/tracks/count only when the sign-in check said
        signed in (ui-config leaves the folder names out for a signed-out page),
-       and /api/tracks/count only as a 200.  Not on the way to /m. -->
+       and /api/tracks/count and /api/home only as a 200.  Not on the way to /m. -->
   <script>
     (function () {
       // [boot-prefetch:begin] tests/js/boot_prefetch.test.mjs
-      function sbBootPrefetch(win, now) {
+      // The page opens on Home (open_on.js landing(): "Open on" is not "last",
+      // or no view other than Home was saved) → Home's first request, exactly
+      // as home.js makes it (home_model.homeUrl: today's month-day, nothing
+      // else); else null.  (A saved view the page no longer has also lands on
+      // Home: that one asks for itself.)
+      function sbBootHomeUrl(ls, d) {
+        var openOn = null, saved = null;
+        try { openOn = ls.getItem('sb_open_on'); } catch (_) {}
+        try { saved = JSON.parse(ls.getItem('sb_last_view') || 'null'); } catch (_) {}
+        var home = openOn !== 'last' || !saved || typeof saved.view !== 'string' || !saved.view || saved.view === 'home';
+        if (!home) return null;
+        var two = function (n) { return (n < 10 ? '0' : '') + n; };
+        return '/api/home?date=' + two(d.getMonth() + 1) + '-' + two(d.getDate());
+      }
+      function sbBootPrefetch(win, now, homeUrl) {
         var nativeFetch = win.fetch;
         if (typeof nativeFetch !== 'function' || typeof win.Promise !== 'function') return null;
         var t0 = now();
@@ -104,11 +120,16 @@
         var early = {
           '/api/auth/me':      { p: me, use: function (r) { return !!r; } },
           '/api/auth/status':  { p: ask('/api/auth/status'), use: function (r) { return !!r; } },
-          '/api/ui-config':    { p: ask('/api/ui-config'), use: function (r, s) { return !!(r && r.ok && s); } },
+          '/api/ui-config':    { p: ask('/api/ui-config'), use: function (r, s) { return !!(r && r.ok && s); } }
+        };
+        if (homeUrl) {
+          // Home's rows (one request per page load: home.js's first is this URL)
+          early[homeUrl] = { p: ask(homeUrl), use: function (r, s) { return !!(r && r.status === 200 && s); } };
+        } else {
           // (the count only to an All Tracks opened at once: a later open,
           // after another view was restored, asks afresh)
-          '/api/tracks/count': { p: ask('/api/tracks/count'), ms: 4000, use: function (r, s) { return !!(r && r.status === 200 && s); } }
-        };
+          early['/api/tracks/count'] = { p: ask('/api/tracks/count'), ms: 4000, use: function (r, s) { return !!(r && r.status === 200 && s); } };
+        }
         // A plain GET: no init, or only same-origin credentials (auth.js).
         var plain = function (init) {
           if (init == null) return true;
@@ -132,7 +153,9 @@
       try {
         // (ui-detect hides the page on its way to /m: nothing to ask for here)
         if (document.documentElement.style.visibility !== 'hidden') {
-          window.__sbBoot = sbBootPrefetch(window, function () { return Date.now(); });
+          var sbHome = null;
+          try { sbHome = sbBootHomeUrl(window.localStorage, new Date()); } catch (_) { sbHome = null; }
+          window.__sbBoot = sbBootPrefetch(window, function () { return Date.now(); }, sbHome);
         }
       } catch (_) { /* the callers ask for themselves */ }
     })();
@@ -204,20 +227,26 @@
       } catch (_) { /* private mode: nothing folded */ }
     })();
   </script>
-  <link rel="stylesheet" href="/assets/css/app.css?v=160">
+  <link rel="stylesheet" href="/assets/css/app.css?v=165">
   <link rel="stylesheet" href="/assets/css/stations-styles.css?v=5">
   <link rel="stylesheet" href="/assets/css/playlist-styles.css?v=2">
   <!-- Retro: the medium in the player bar's corner (shared with the phone's Now Playing) -->
   <link rel="stylesheet" href="/assets/css/np-medium.css?v=4">
   <link rel="stylesheet" href="/assets/css/player-styles.css?v=13">
   <link rel="stylesheet" href="/assets/css/queue-styles.css?v=4">
-  <link rel="stylesheet" href="/assets/css/trackinfo-styles.css?v=10">
+  <link rel="stylesheet" href="/assets/css/trackinfo-styles.css?v=11">
   <link rel="stylesheet" href="/assets/css/sidview.css?v=3">
   <link rel="stylesheet" href="/assets/css/lyrics-styles.css?v=2">
   <link rel="stylesheet" href="/assets/css/visualizer-styles.css?v=4">
   <link rel="stylesheet" href="/assets/css/frame-styles.css?v=6">
   <!-- Settings: its search, and its Retro hi-fi look -->
   <link rel="stylesheet" href="/assets/css/settings-styles.css?v=1">
+  <!-- Home: the shelves' mechanics, its Modern look, its Retro hi-fi look (after it) -->
+  <link rel="stylesheet" href="/assets/css/shelf.css?v=1">
+  <link rel="stylesheet" href="/assets/css/home-styles.css?v=1">
+  <link rel="stylesheet" href="/assets/css/home-retro.css?v=1">
+  <link rel="stylesheet" href="/assets/css/phone-card.css?v=1">
+  <link rel="stylesheet" href="/assets/css/first-run.css?v=1">
 
   <!-- Critical-path JS modulepreload.  Tells the browser to fetch + parse
        these alongside the HTML/CSS so they're already in cache by the
@@ -256,7 +285,8 @@
           <line x1="3" y1="18" x2="21" y2="18"/>
         </svg>
       </button>
-      <div class="logo">
+      <!-- The logo opens Home (app.js), as the sidebar's Home entry and the 0 key do. -->
+      <div class="logo" role="button" tabindex="0" aria-label="SoniqBoom — Home" title="Home (0)">
         <span class="logo-icon" aria-hidden="true">
           <span class="logo-icon-glow">🔊</span><span class="logo-icon-top">🔊</span>
         </span>
@@ -338,7 +368,8 @@
         <section id="section-library">
           <h3 class="sec-fold-hdr"><span class="sec-fold" data-fold="library" role="button" tabindex="0" aria-expanded="true" aria-controls="nav-library" title="Fold or unfold this section">Library</span></h3>
           <ul id="nav-library">
-            <li data-view="all"          class="active" tabindex="0" role="button" aria-current="page">All Tracks</li>
+            <li data-view="home"         class="active" tabindex="0" role="button" aria-current="page" title="Your start page: continue where you left off, radio, rediscover and what&#8217;s new (0)">Home</li>
+            <li data-view="all"          tabindex="0" role="button">All Tracks</li>
             <li data-view="folders"      tabindex="0" role="button" title="Browse your music folders — the folder tree, in the main pane">Folders</li>
             <li data-view="artists"      tabindex="0" role="button">Artists</li>
             <li data-view="album_artists" tabindex="0" role="button">Album Artists</li>
@@ -380,6 +411,7 @@
         <section id="section-stations">
           <h3 class="sec-fold-hdr"><span class="sec-fold" data-fold="stations" role="button" tabindex="0" aria-expanded="true" aria-controls="nav-stations" title="Fold or unfold this section">Stations</span></h3>
           <ul id="nav-stations">
+            <li data-sview="mine"      tabindex="0" role="button" title="Radio from your own library: Library Radio, Deep cuts, platforms">My radio</li>
             <li data-sview="favorites" tabindex="0" role="button" title="Your saved internet-radio stations">Favorites</li>
             <li data-sview="scene"     tabindex="0" role="button" title="Curated demoscene &amp; chiptune internet radio">Scene</li>
             <li data-sview="world"     tabindex="0" role="button" title="Worldwide internet radio — the Radio Browser directory">World</li>
@@ -472,6 +504,11 @@
         <!-- Library Galaxy view (viz #6) — mounted by library.js on first
              entry; every format a constellation. -->
         <div id="galaxy-view" class="viz-host" hidden></div>
+
+        <!-- Home (js/home.js, filled on first entry by library.js showHome):
+             the landing view.  Looks: css/home-styles.css (Modern) and
+             css/home-retro.css (Retro hi-fi), shelves: css/shelf.css. -->
+        <section id="home-view" class="home-view" role="region" aria-label="Home" tabindex="-1" hidden></section>
 
         <canvas id="visualizer-canvas" aria-hidden="true"></canvas>
         <!-- Large now-playing art (app.js "Now Playing large art display").
@@ -614,14 +651,27 @@
                     aria-label="Cancel conversion" title="Cancel conversion" hidden>&times;</button>
           </div>
           <div id="buffering-badge" class="buffering-badge" hidden role="status" aria-live="polite">Buffering…</div>
+          <!-- The radio session while it runs (app.js _paintRadioState): its
+               label opens the radio view, × stops it (the queue plays on). -->
+          <div id="radio-chip" class="radio-chip" hidden>
+            <button type="button" id="radio-chip-label" class="radio-chip-label" title="Open the radio view"></button>
+            <button type="button" id="radio-chip-stop" class="radio-chip-stop" title="Stop the radio (the queue keeps playing)" aria-label="Stop the radio">&times;</button>
+          </div>
           <div id="player-meta-tags" class="meta-tags"></div>
           <div id="player-path-crumb" class="meta-path-crumb"></div>
         </div>
+        <!-- ♥ the playing track (the account's Subsonic star; app.js _paintLike,
+             js/stars.js); hidden for a station and while nothing plays. -->
+        <button id="btn-like" class="btn-track-info btn-like" type="button" title="Love this track (♥)" aria-label="Love this track" aria-pressed="false" hidden><svg class="like-ico" width="16" height="16" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 20.3 4.6 13a4.6 4.6 0 0 1 6.5-6.5l.9.9.9-.9a4.6 4.6 0 0 1 6.5 6.5z"/></svg></button>
         <button id="btn-track-info" class="btn-track-info" title="Track Info" aria-label="Track info"><span class="key-gl">&#9432;</span><svg class="key-ico" width="18" height="18" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="9"/><path d="M12 11v5.5"/><circle class="f" cx="12" cy="7.6" r=".6"/></svg></button>
       </div>
 
       <div class="player-center">
         <div class="player-controls">
+          <!-- A tune with voices: VOICES · PIANO (SID) / VOICES · PATTERN
+               (tracker module) / VOICES, left of the transport keys
+               (js/player/voices_keys.js, app.js _syncVoicesKeys). -->
+          <div id="pb-voices-keys" class="pb-voices-keys" role="group" aria-label="Views of this tune" hidden></div>
           <!-- Radio mode only: the station ◄◄ will surf to (previous in list). -->
           <span id="radio-prev-target" class="radio-target radio-target-prev" aria-hidden="true"></span>
           <!-- Two legends per key, as on the right (css/app.css "one icon style"):
@@ -901,6 +951,11 @@
                 <select id="setting-stream-quality"><option value="">Original</option><option value="320">High (320 kbps)</option><option value="192">Normal (192 kbps)</option><option value="128">Low (128 kbps)</option><option value="96">Data saver (96 kbps)</option></select>
               </div>
               <div class="admin-setting">
+                <label for="setting-level-tags">Use loudness tags</label>
+                <p class="setting-desc">Volume leveling evens out tracks by the loudness tags in their files: ReplayGain or R128, else an iTunes Sound Check tag. Off: by the loudness the server measured alone — a tagged file in a local folder is measured when it plays or plays next, and levelled from its next play; files on network shares play at their own level. Files without tags are levelled by the measured loudness either way. Saved in this browser.</p>
+                <input id="setting-level-tags" type="checkbox" checked>
+              </div>
+              <div class="admin-setting">
                 <label for="setting-preload-buffer">Preload buffer (seconds)</label>
                 <p class="setting-desc">Waits until this many seconds are buffered before playback starts. 0 = disabled</p>
                 <input id="setting-preload-buffer" type="number" min="0" max="30" step="1" value="0">
@@ -924,6 +979,11 @@
                 <label for="setting-shuffle-replay">Let shuffle repeat tracks you’ve heard</label>
                 <p class="setting-desc">Lets a new shuffle play again the tracks you’ve already heard in this queue. Off: a shuffle plays each track once before anything repeats, and what you’ve already heard stays behind the current track for Previous. This browser only; takes effect the next time you turn shuffle on.</p>
                 <input id="setting-shuffle-replay" type="checkbox">
+              </div>
+              <div class="admin-setting" id="setting-autoplay-row">
+                <label for="setting-autoplay">Autoplay</label>
+                <p class="setting-desc">When the queue runs out, a radio of similar music goes on from the last track. Saved for your account: your other devices follow it.</p>
+                <input id="setting-autoplay" type="checkbox" checked>
               </div>
               <div class="admin-setting" id="setting-queue-sync-row">
                 <label for="setting-queue-sync">Sync the play queue across devices</label>
@@ -965,6 +1025,14 @@
                 <select id="setting-theme">
                   <option value="dark">Dark</option>
                   <option value="light">Light</option>
+                </select>
+              </div>
+              <div class="admin-setting">
+                <label for="setting-open-on">Open on</label>
+                <p class="setting-desc">The view SoniqBoom opens on in this browser: Home, or the view you had open last. Saved in this browser.</p>
+                <select id="setting-open-on">
+                  <option value="home">Home</option>
+                  <option value="last">The last view</option>
                 </select>
               </div>
             </div>
@@ -1065,6 +1133,7 @@
               Point any Subsonic-compatible client at SoniqBoom — your
               library, playlists, and play history sync automatically.
             </p>
+            <div class="subsonic-card-wrap">
             <div class="subsonic-card">
               <div class="subsonic-card-row">
                 <label>Server URL</label>
@@ -1090,18 +1159,18 @@
                 <label>API version</label>
                 <code>1.16.1 / OpenSubsonic</code>
               </div>
-              <div>
-                <label style="font-size:11px;color:var(--text2)">Tested clients</label>
-                <div class="subsonic-clients">
-                  <span class="subsonic-client-chip">DSub</span>
-                  <span class="subsonic-client-chip">Substreamer</span>
-                  <span class="subsonic-client-chip">play:Sub</span>
-                  <span class="subsonic-client-chip">Symfonium</span>
-                  <span class="subsonic-client-chip">Tempo</span>
-                  <span class="subsonic-client-chip">Feishin</span>
-                  <span class="subsonic-client-chip">Sublime Music</span>
-                </div>
+              <!-- (filled by admin.js from js/subsonic_clients.js) -->
+              <div class="subsonic-clients-group">
+                <label id="subsonic-clients-tested-label" style="font-size:11px;color:var(--text2)">Tested clients</label>
+                <div class="subsonic-clients" id="subsonic-clients-tested" aria-labelledby="subsonic-clients-tested-label"></div>
               </div>
+              <div class="subsonic-clients-group">
+                <label id="subsonic-clients-reported-label" style="font-size:11px;color:var(--text2)">Reported compatible</label>
+                <div class="subsonic-clients" id="subsonic-clients-reported" aria-labelledby="subsonic-clients-reported-label"></div>
+              </div>
+            </div>
+            <!-- the Server URL as a QR code for a phone (js/phone_card.js, compact) -->
+            <div id="subsonic-phone-qr"></div>
             </div>
           </div>
 
@@ -1401,6 +1470,28 @@
               <div class="scan-progress-text" id="repair-progress-text"></div>
               <div class="scan-progress-file" id="repair-progress-file"></div>
             </div>
+          </div>
+
+          <!-- Library check: FLAC files with missing audio (core/flac_damage.py). -->
+          <div class="admin-section" id="admin-flaccheck-section">
+            <h3>Find damaged FLAC files</h3>
+            <p class="admin-section-hint" style="font-size:12px;color:var(--text2);margin:0 0 10px">
+              Reads every FLAC file once and marks the ones with parts of their
+              audio missing <b>damaged</b> (often an unfinished download). They
+              still play, with silence in the gaps. Files on a network share are
+              read in full, so a large library takes a while.
+            </p>
+            <div class="admin-io-row" style="gap:8px;flex-wrap:wrap">
+              <button class="btn-secondary" id="btn-flaccheck-start" type="button">Check FLAC files</button>
+              <button class="btn-secondary" id="btn-flaccheck-cancel" type="button" style="display:none">Stop</button>
+            </div>
+            <div id="admin-flaccheck-status" class="admin-msg" style="display:none"></div>
+            <div id="admin-flaccheck-progress" class="scan-progress-wrap" style="display:none;margin-top:10px">
+              <div class="scan-progress-bar"><div class="scan-progress-fill" id="flaccheck-progress-fill"></div></div>
+              <div class="scan-progress-text" id="flaccheck-progress-text"></div>
+              <div class="scan-progress-file" id="flaccheck-progress-file"></div>
+            </div>
+            <ul id="admin-flaccheck-found" class="admin-flaccheck-found" style="display:none"></ul>
           </div>
 
         </div>
@@ -2558,13 +2649,40 @@
             <div id="services-msg" class="admin-msg" style="display:none"></div>
           </div>
           <div class="admin-section" id="services-public-address">
-            <h3>Public address</h3>
-            <p class="admin-section-hint">The address people open SoniqBoom at. Share links and channels start with it, and OpenID Connect returns there.</p>
-            <div class="services-public-address">
-              <code id="services-public-address-value">—</code>
-              <button type="button" class="btn-secondary" id="btn-edit-public-address"
-                      data-page-target="users" data-scroll-target="sso-base">Edit</button>
+            <h3>External access</h3>
+            <div class="service-row" id="ext-access-row">
+              <div class="service-info">
+                <label class="service-name" for="ext-access-toggle">Reached from outside your network</label>
+                <div class="service-hint" id="ext-access-hint">Off: used on your own network only. On: the phone QR code, share links and channels use the external address below. SoniqBoom can’t see a reverse proxy in front of it, so it needs to be told.</div>
+              </div>
+              <span class="service-toggle">
+                <input id="ext-access-toggle" type="checkbox" role="switch" aria-describedby="ext-access-hint" disabled>
+                <span class="slider" aria-hidden="true"></span>
+              </span>
             </div>
+            <div class="ext-access-fields" id="ext-access-fields" hidden>
+              <label for="setting-external-address">Public address (external base URL)</label>
+              <div class="admin-setting admin-io-row ext-access-line">
+                <input id="setting-external-address" type="url" inputmode="url" maxlength="512"
+                       placeholder="https://music.example.com" autocomplete="off"
+                       autocapitalize="off" autocorrect="off" spellcheck="false">
+                <button type="button" id="btn-save-external-address">Save</button>
+              </div>
+            </div>
+            <div id="ext-access-msg" class="admin-msg" role="status" aria-live="polite" style="display:none"></div>
+            <p class="admin-section-hint services-public-address">Phones and links use <code id="services-public-address-value">—</code></p>
+            <p class="admin-section-hint" id="ext-access-oidc" hidden></p>
+            <div class="service-row" id="phone-card-row">
+              <div class="service-info">
+                <label class="service-name" for="phone-card-toggle">Show “SoniqBoom on your phone” on Home</label>
+                <div class="service-hint" id="phone-card-hint">The card with the QR code and the phone apps, for every account, on desktop Home and in the first start. Off: the address and its QR code stay in each account’s Settings › Account.</div>
+              </div>
+              <span class="service-toggle">
+                <input id="phone-card-toggle" type="checkbox" role="switch" aria-describedby="phone-card-hint" disabled>
+                <span class="slider" aria-hidden="true"></span>
+              </span>
+            </div>
+            <div id="phone-card-msg" class="admin-msg" role="status" aria-live="polite" style="display:none"></div>
           </div>
 
           <!-- Every account's channels: what plays now, Stop, Revoke URL, Delete
@@ -2976,6 +3094,21 @@
                 <p class="setting-desc">Once a day the server asks GitHub for the latest SoniqBoom release (nothing else is sent) and tells admins when a newer one is out. Never while offline mode is on.</p>
                 <input id="setting-update-check" type="checkbox" checked disabled>
               </div>
+              <!-- The programs that play the retro formats (core/players; native installs) -->
+              <div id="about-players" class="about-players" hidden>
+                <h3>Players</h3>
+                <div id="about-players-status" class="about-update-status" role="status" aria-live="polite"></div>
+                <ul id="about-players-list" class="about-players-list" hidden></ul>
+                <p id="about-players-hint" class="admin-hint" hidden></p>
+                <div class="admin-io-row">
+                  <button id="btn-players-update" type="button" class="btn-secondary">Check players</button>
+                </div>
+                <div class="admin-setting about-update-toggle">
+                  <label for="setting-players-auto">Update players automatically</label>
+                  <p class="setting-desc">After a start, SoniqBoom looks for players that are missing or older than this version needs, and builds them in the background from their pinned sources. On a Mac it also upgrades Homebrew's players that are too old. The old player stays until the new one has started once.</p>
+                  <input id="setting-players-auto" type="checkbox" checked disabled>
+                </div>
+              </div>
             </div>
           </div>
           <!-- Application -->
@@ -3108,14 +3241,14 @@
   <!-- ── Radio mode overlay ────────────────────────────────────────────────── -->
   <div id="radio-overlay" class="hidden" role="dialog" aria-modal="true" aria-label="Radio mode">
     <div id="radio-panel">
-      <button id="radio-close" class="radio-close" aria-label="Close radio view (Esc)">&times;</button>
+      <button id="radio-close" class="radio-close" aria-label="Close the radio view (Esc) — the radio plays on" title="Close (the radio plays on)">&times;</button>
       <div id="radio-art-wrap">
         <span id="radio-art-ph" aria-hidden="true"></span>
         <img id="radio-art" alt="" decoding="async">
         <canvas id="radio-scope" aria-hidden="true"></canvas>
       </div>
       <div id="radio-side">
-        <div class="radio-eyebrow"><span aria-hidden="true">📻</span> RADIO · seeded from
+        <div class="radio-eyebrow"><span aria-hidden="true">📻</span> RADIO ·
           <span id="radio-seed-label"></span></div>
         <div id="radio-title"></div>
         <div id="radio-artist"></div>
@@ -3129,6 +3262,7 @@
           <ul id="radio-upnext-list" role="list"></ul>
         </div>
         <div class="radio-actions">
+          <button id="radio-notthis" title="Skip it, and hear it less from now on">Not this</button>
           <button id="radio-save">Save as playlist</button>
           <button id="radio-stop">Stop radio</button>
         </div>
@@ -3231,7 +3365,7 @@
         </div>
         <div class="eq-leveling">
           <label class="eq-rg-label" for="eq-rg">Volume leveling</label>
-          <select id="eq-rg" title="Even out loudness across tracks: by their ReplayGain tags, else by the loudness the server measured (SID, modules, chip tunes, untagged files). Auto: per album while an album plays in order, else per track">
+          <select id="eq-rg" title="Even out loudness across tracks: by their ReplayGain or Sound Check tags (Settings › Use loudness tags), else by the loudness the server measured (SID, modules, chip tunes, untagged files). Auto: per album while an album plays in order, else per track">
             <option value="off">Off</option>
             <option value="track">Per track</option>
             <option value="album">Per album</option>
@@ -3292,6 +3426,11 @@
                     role="tab" aria-controls="ti-meta-pane"   aria-selected="true">Info</button>
             <button id="ti-tab-lyrics" class="ti-tab-btn"
                     role="tab" aria-controls="ti-lyrics-pane" aria-selected="false">Lyrics</button>
+            <!-- Tags tab: every tag of a regular audio file, as stored (ID3,
+                 Vorbis comments, MP4, APE …) — trackinfo._loadTags from
+                 /api/tracks/{id}/tags; hidden when the file has none. -->
+            <button id="ti-tab-tags" class="ti-tab-btn" hidden
+                    role="tab" aria-controls="ti-tags-pane" aria-selected="false">Tags</button>
             <!-- Scene tab: shown INSTEAD of Lyrics for retro/demoscene tracks
                  (which have no lyrics); hidden for regular audio.  Populated by
                  trackinfo._loadScene from /api/artist/scene (Demozoo). -->
@@ -3446,6 +3585,12 @@
           <!-- Lyrics pane -->
           <div id="ti-lyrics-pane" class="ti-lyrics-pane">
             <div id="ti-lyrics-state" class="ti-lyrics-state">No lyrics loaded.</div>
+          </div>
+
+          <!-- Tags pane: the file's tags, one row each (trackinfo._showTags). -->
+          <div id="ti-tags-pane" class="ti-tags-pane hidden">
+            <div id="ti-tags-state" class="ti-lyrics-state">No tags loaded.</div>
+            <div id="ti-tags-body" class="ti-tags-body" hidden></div>
           </div>
 
           <!-- Scene pane (retro/demoscene tracks) — Demozoo identity,
@@ -3761,6 +3906,7 @@
           <div class="sc-row"><kbd>← / →</kbd><span>Previous / next track in Track Info</span></div>
           <div class="sc-row"><kbd>V</kbd> / <kbd>Shift</kbd>+<kbd>V</kbd><span>Next / previous visualizer</span></div>
           <div class="sc-row"><kbd>N</kbd><span>Show / hide the now-playing cover</span></div>
+          <div class="sc-row"><kbd>0</kbd><span>Home</span></div>
           <div class="sc-row"><kbd>1–6</kbd><span>All Tracks, Artists, Album Artists, Albums, Genres, Years</span></div>
           <div class="sc-row"><kbd>⌥ 1–6</kbd><span>History, Most Played, Recently Added, Top Rated, Unplayed, Duplicates</span></div>
         </div>
@@ -3777,6 +3923,7 @@
           <div class="sc-row"><kbd>↑ / ↓</kbd><span>In the queue: the row above / below (Enter plays it)</span></div>
           <div class="sc-row"><kbd>⌥ ↑ / ↓</kbd><span>In the queue: move the row up / down</span></div>
           <div class="sc-row"><kbd>Delete</kbd><span>In the queue: remove the row (Undo in the message)</span></div>
+          <div class="sc-row"><kbd>F2</kbd><span>On a Home card: its other keys (▶, Queue …) — Tab between them, Escape goes back</span></div>
           <div class="sc-row"><kbd>?</kbd><span>Show this help</span></div>
         </div>
       </div>
@@ -3788,7 +3935,7 @@
        destination produces silence (the analyser still receives data,
        so visualizers keep twitching — but no sound hits the speakers). -->
   <audio id="audio-el" preload="none" crossorigin="anonymous"></audio>
-  <script type="module" src="/assets/js/app.js?v=201"></script>
+  <script type="module" src="/assets/js/app.js?v=202"></script>
   <!-- Cast picker is intentionally a plain script (not a module) — it
        wires itself on DOMContentLoaded and exposes ``SoniqBoomCastPicker``
        on window for tests + the dev console.  Loading it as a sibling

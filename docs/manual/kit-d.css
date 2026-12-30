@@ -213,3 +213,8 @@ code.d-nowrap { white-space: nowrap; }
   .d-media.reveal li { opacity: 1; transform: none; transition: none; }
   .d-spokes a { transition: none; }
 }
+
+/* Home: a desktop figure beside a phone one, same height. */
+.fig-2.d-lp-home { grid-template-columns: 1.32fr .46fr; align-items: start; }
+.fig-2.d-lp-home figure { margin: 0; }
+@media (max-width: 760px) { .fig-2.d-lp-home { grid-template-columns: 1fr; } }

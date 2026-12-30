@@ -411,7 +411,11 @@ async def test_the_artists_view_folds_a_musicians_spellings(lib):
     # rows of no scene musician stay as they were (a collaboration is a tag)
     assert "composer" not in by["Pop Band"] and "composer" not in by["Rob Hubbard & Ben Daglish"]
     assert counts["artists"] == sum(1 for r in rows if not r.get("label"))
-    assert names == sorted(names, key=str.lower)
+    # (the web list's order: letters first, then "#" — core/browse_order.py)
+    from soniqboom.core.browse_order import name_key
+    named = [r["artist"] for r in rows if not r.get("label")]
+    assert named == sorted(named, key=name_key)
+    assert all(r.get("label") for r in rows[len(named):])
 
 
 async def test_search_finds_a_musician_by_any_name(lib, dz):

@@ -73,7 +73,7 @@ to).  `LICENSE_DIR=dir build.sh …` also copies the library's licence texts.
 - `sunvoxrender.c`: AGPL-3.0-or-later (SoniqBoom).
 - [SunVox Library](https://warmplace.ru/soft/sunvox/sunvox_lib.php): its
   source is under the MIT licence (`lib_sunvox/LICENSE`; the SunDog engine
-  too, `sundog.txt`); its use terms (`LICENSE.txt`) allow using it in any
+  too, `sundog.txt`); its use terms (`sunvox.txt`) allow using it in any
   product, commercial ones too, with the line "Powered by SunVox (modular
   synth & tracker) Copyright (c) 2008 - 2026, Alexander Zolotov
   <nightradio@gmail.com>, WarmPlace.ru" and the other texts of that folder

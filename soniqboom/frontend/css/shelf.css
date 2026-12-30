@@ -1,0 +1,121 @@
+/* SPDX-FileCopyrightText: 2026 S.F. Cyris
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ *
+ * Shelf mechanics (js/shelf.js) — both shells.  Scroll, snap, the peek, the
+ * edge fades, the hover arrows' placement and when they show.  No colours and
+ * no sizes of its own: each shell sets
+ *   --sb-card-w   a uniform card's width (shelf.js widens it into --sb-cw for the peek)
+ *   --sb-gap      the gap between cards
+ *   --sb-pad      the row's side padding (the first card's x; snap padding)
+ *   --sb-fade     the edge fade's width (default 60px)
+ *   --sb-shelf-pad-top / --sb-shelf-pad-bottom  room for a hover lift and its shadow (4px / 8px)
+ *   --sb-arrow-size, --sb-arrow-inset, --sb-arrow-bg, --sb-arrow-fg,
+ *   --sb-arrow-border, --sb-arrow-radius, --sb-arrow-shadow,
+ *   --sb-arrow-hover-bg, --sb-arrow-hover-fg
+ */
+
+/* Hidden means hidden: a display set below must not beat the attribute. */
+.sb-row[hidden], .sb-arrow[hidden], .sb-card[hidden], .sb-row-hint[hidden], .sb-row-more[hidden],
+#home-view[hidden], #lib-home[hidden] { display: none !important; }
+
+.sb-row { position: relative; padding: 0 var(--sb-pad, 28px); }
+.sb-row-head { display: flex; align-items: baseline; gap: 10px; min-width: 0; }
+.sb-row-head .sb-row-title { margin: 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sb-row-more { margin-left: auto; flex: none; }
+.sb-row-extra:empty { display: none; }
+
+.sb-shelf {
+  --sb-fade: 60px;
+  position: relative;                 /* the cards' offsetParent (shelf.js reveal) */
+  display: flex;
+  gap: var(--sb-gap, 16px);
+  overflow-x: auto;
+  overflow-y: hidden;
+  /* the shelf spans the row's padding, so cards scroll out under the edge */
+  margin: 0 calc(-1 * var(--sb-pad, 28px));
+  /* room above / below the cards inside the clip (a hover lift, a shadow):
+     a shell that draws a deeper shadow raises these */
+  padding: var(--sb-shelf-pad-top, 4px) var(--sb-pad, 28px) var(--sb-shelf-pad-bottom, 8px);
+  scroll-padding-left: var(--sb-pad, 28px);
+  scroll-padding-right: var(--sb-pad, 28px);
+  scroll-snap-type: x proximity;
+  overscroll-behavior-x: contain;     /* a sideways swipe at an end is not browser Back */
+  scrollbar-width: none;
+  -webkit-overflow-scrolling: touch;
+  -webkit-user-select: none;
+  user-select: none;
+}
+.sb-shelf::-webkit-scrollbar { display: none; }
+.sb-shelf:focus { outline: none; }   /* (tabindex -1: only a click on a gap focuses it) */
+.sb-shelf[data-snap="mandatory"] { scroll-snap-type: x mandatory; }
+/* every card in view (shelf.js): no right padding to scroll to */
+.sb-shelf.fits { padding-right: 0; }
+
+.sb-card {
+  position: relative;
+  flex: none;
+  width: var(--sb-cw, var(--sb-card-w, 154px));
+  min-width: var(--sb-cw, var(--sb-card-w, 154px));
+  max-width: var(--sb-cw, var(--sb-card-w, 154px));
+  scroll-snap-align: start;
+}
+/* a card that keeps its own width (the resume card, See all) */
+.sb-card.sb-fixed { width: auto; min-width: 0; max-width: none; }
+.sb-card[draggable="true"] { -webkit-user-drag: element; }
+.sb-card-art { position: relative; aspect-ratio: 1 / 1; background-position: center; background-size: cover; background-repeat: no-repeat; }
+.sb-card-main { display: block; width: 100%; text-align: left; font: inherit; color: inherit; background: none; border: 0; padding: 0; cursor: pointer; }
+.sb-card-title, .sb-card-sub, .sb-card-kicker, .sb-card-note { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.sb-card-play { position: absolute; z-index: 1; cursor: pointer; }
+
+/* ▶: on hover or focus where there is a pointer; always where there is none */
+.sb-card-play { opacity: 0; }
+.sb-card:hover .sb-card-play, .sb-card:focus-within .sb-card-play { opacity: 1; }
+@media (hover: none) { .sb-card-play { opacity: 1; } }
+
+/* Edge fades: right only at the start, both while scrolled, left at the end;
+   none when the shelf doesn't overflow. */
+.sb-shelf.at-start {
+  -webkit-mask-image: linear-gradient(to right, #000 calc(100% - var(--sb-fade)), transparent);
+          mask-image: linear-gradient(to right, #000 calc(100% - var(--sb-fade)), transparent);
+}
+.sb-shelf.scrolled {
+  -webkit-mask-image: linear-gradient(to right, transparent, #000 var(--sb-fade), #000 calc(100% - var(--sb-fade)), transparent);
+          mask-image: linear-gradient(to right, transparent, #000 var(--sb-fade), #000 calc(100% - var(--sb-fade)), transparent);
+}
+.sb-shelf.at-end {
+  -webkit-mask-image: linear-gradient(to right, transparent, #000 var(--sb-fade));
+          mask-image: linear-gradient(to right, transparent, #000 var(--sb-fade));
+}
+
+/* Hover arrows: a mouse or trackpad only; touch screens swipe. */
+.sb-arrow { display: none; }
+@media (hover: hover) and (pointer: fine) {
+  .sb-arrow {
+    display: grid;
+    place-items: center;
+    position: absolute;
+    z-index: 3;
+    top: var(--sb-arrow-top, 50%);
+    width: var(--sb-arrow-size, 40px);
+    height: var(--sb-arrow-size, 40px);
+    padding: 0;
+    border-radius: var(--sb-arrow-radius, 50%);
+    border: 1px solid var(--sb-arrow-border, transparent);
+    background: var(--sb-arrow-bg, rgba(34, 38, 45, .92));
+    color: var(--sb-arrow-fg, #fff);
+    box-shadow: var(--sb-arrow-shadow, 0 6px 18px rgba(0, 0, 0, .55));
+    font-size: 17px;
+    line-height: 1;
+    cursor: pointer;
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity .15s, background-color .15s, color .15s;
+  }
+  .sb-arrow-l { left: var(--sb-arrow-inset, 10px); }
+  .sb-arrow-r { right: var(--sb-arrow-inset, 10px); }
+  .sb-row:hover .sb-arrow.can { opacity: 1; pointer-events: auto; }
+  .sb-arrow:hover { background: var(--sb-arrow-hover-bg, var(--sb-arrow-bg, rgba(34, 38, 45, .92))); color: var(--sb-arrow-hover-fg, var(--sb-arrow-fg, #fff)); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .sb-arrow { transition: none; }
+}

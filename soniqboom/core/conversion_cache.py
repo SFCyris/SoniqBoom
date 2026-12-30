@@ -2159,6 +2159,18 @@ def _unlink_cached(path_str: str) -> None:
             pass
 
 
+def drop_since(when: float) -> int:
+    """Remove every entry made at ``when`` (epoch seconds) or later: renders
+    an outdated player made under this version's keys (``core/players``).
+    Returns how many.  One being streamed stays on disk until its reader is
+    done (``_purge_entry``)."""
+    with _state_lock:
+        late = [(k, e) for k, e in _meta.items() if float(e.get("created_at") or 0) >= when]
+    for key, entry in late:
+        _purge_entry(key, entry)
+    return len(late)
+
+
 def _purge_entry(cache_key: str, expect: "dict | None" = None) -> None:
     """Remove a single cache entry from metadata (``expect``: only when it is
     still that entry — not a render that replaced it meanwhile).

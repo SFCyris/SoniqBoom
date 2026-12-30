@@ -44,8 +44,8 @@ started, …) also puts the previous version back.
 
 Both then: compare what ``install.sh`` installs outside Python
 (``core.install_inputs``) with what it last installed — when it differs the
-result says to run ``bash install.sh`` (system packages and native renderers
-need ``sudo``, which the server doesn't have) — record the upgrade in
+result says so (``needs_install``: the new version looks at its players after
+the start and updates what it can — ``core/players``) — record the upgrade in
 ``<data>/update/pending.json`` (the server's command line and working folder
 as the install folder's path, so a restart lands in the new version's folder
 and a rollback in the previous one's), start the health watch
@@ -339,7 +339,9 @@ def carry_over(install: Path, staging: Path) -> list[str]:
     carried: list[str] = []
     venv = install / ".venv"
     if not (venv / "bin" / "python").exists():
-        raise UpdateError(f"{venv} isn't there — run bash install.sh once first")
+        raise UpdateError(f"{venv} isn't there — "
+                          + ("open Start menu › SoniqBoom › Finish update (Repair) first"
+                             if uc._windows_managed() else "run bash install.sh once first"))
     dev = install.stat().st_dev
     for entry in install.iterdir():
         try:
@@ -697,8 +699,12 @@ def run(version: str, *, kind: "str | None" = None, install: "Path | None" = Non
             result_path().unlink(missing_ok=True)
             (uc.state_dir() / uc.BOOTED_NAME).unlink(missing_ok=True)
             _start_watch(pending)
-            note = (" — then run bash install.sh in the SoniqBoom folder"
-                    if pending.get("needs_install") else "")
+            from soniqboom.core import players
+            note = ("" if not pending.get("needs_install") else
+                    " — it updates its players after the start" if players.auto_enabled() else
+                    " — then open Start menu › SoniqBoom › Finish update (Repair)"
+                    if uc._windows_managed() else
+                    " — then run bash install.sh in the SoniqBoom folder")
             _emit("restart", f"Restarting into SoniqBoom {version}{note}",
                   needs_install=bool(pending.get("needs_install")))
             log.warning("upgrade: %s in place, restarting", version)

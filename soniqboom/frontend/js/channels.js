@@ -135,7 +135,7 @@ export function openChannelDialog({ playlistId, playlistName = '', smart = false
   const localWarn = fillWithSettingsLinks(el('div', { class: 'chan-dlg-local', role: 'note',
                                 style: 'color:var(--state-warn,#e0a030);font-size:11px;margin:8px 0 0;line-height:1.35' }),
     ['This URL names this computer (localhost): other devices can’t reach it. Open SoniqBoom at its network address and copy the URL there, or ask an admin to set the public address (',
-     { text: 'Settings › Users › Sign-in', page: 'users', anchor: 'sso-base' }, ').']);
+     { text: 'Settings › Services › External access', page: 'services', anchor: 'public-address' }, ').']);
   localWarn.hidden = true;
   out.append(urlLbl, url, localWarn, outBtns, outHint);
 

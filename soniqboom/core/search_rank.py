@@ -303,3 +303,272 @@ def rank(store, ids, terms: list[str], scope: str | None = None) -> list[str]:
     rows = [r.sort_key(tid, tracks[tid]) for tid in ids if tid in tracks]
     rows.sort(reverse=True)
     return [row[2] for row in rows]
+
+
+# ── Prominence: the tie-break of a set's first rows, per account ─────────────
+#
+# Best match above is lexical and the same for everyone (``core/search_sets``
+# keeps one ranked order per search, shared by every account).  The first
+# ``HEAD`` rows of that order are then re-sorted per request
+# (``prominent_head``) — only among rows the lexical order ties:
+#
+# * a run of rows with the same score (``Ranker.key``) is one tie;
+# * the exact-title tier is one tie as a whole: its rows share every
+#   comparison but the evidence sum (6.), which no longer outranks
+#   prominence there — the "small lift among exact titles";
+#
+# and within a tie by ``prominence``, in this order (the first difference
+# decides; the lexical order, ties newest first, decides the rest):
+#
+# 1. derivative or package rows last — a title, a file name or the file's
+#    folder with remix / rmx / cover / arranged / arr. / medley / tribute, or
+#    an online collection's unopened package (``catalogue.is_package_format``);
+#    not when the query itself asks for one of those words;
+# 2. the account's rating (3–5 stars above an unrated row, 1–2 below it),
+#    then its plays;
+# 3. an own file (*My music*: ``view_scope.ids(store, "mine")``) before a
+#    collection copy;
+# 4. original signals, counted (``original_signals``): the HVSC composer's
+#    folder (``MUSICIANS/…``) named by the query (a name word of three letters
+#    or more, no article or preposition); a game (or another name of it)
+#    whose words are all in the query (not in the ``game:`` scope, where every
+#    row has its game); an HVSC composer's tune with either of those; a file
+#    of several tunes; a compo win (``scene_place`` 1).
+
+HEAD = 200
+
+_DERIVATIVE_WORDS = frozenset(("remix", "remixes", "remixed", "rmx", "cover", "covers",
+                               "arranged", "arr", "medley", "tribute"))
+
+
+def _path_tail_words(p: str | None) -> list[str]:
+    """The words of a path's file name and its folder (not the folders above:
+    an artist's or a library's own folder names say nothing of one file)."""
+    if not p:
+        return []
+    parts = str(p).replace("\\", "/").rsplit("/", 2)[-2:]
+    return _scope_words(" ".join(parts))
+
+
+# Words of a composer folder's name that never make it "named by the query".
+_NOT_NAME_WORDS = frozenset(("the", "and", "for", "with", "von", "van", "der", "den", "die",
+                             "das", "del", "les", "los", "las"))
+
+
+def _name_words(v: str) -> set:
+    return {w for w in _scope_words(v) if len(w) >= 3 and w not in _NOT_NAME_WORDS}
+
+
+def is_derivative(t: dict, q_words=frozenset()) -> bool:
+    """Is track ``t`` a derivative (a remix, a cover, an arrangement …: a word
+    of ``_DERIVATIVE_WORDS`` in its title or file name) or an unopened
+    package?  ``q_words``: the query's words — a derivative word the query
+    holds itself marks nothing (``monty remix`` asks for remixes)."""
+    from soniqboom.core.catalogue import is_package_format
+    if is_package_format(t.get("format")):
+        return True
+    if not q_words.isdisjoint(_DERIVATIVE_WORDS):
+        return False
+    title = t.get("title")
+    if isinstance(title, str) and not _DERIVATIVE_WORDS.isdisjoint(_scope_words(title)):
+        return True
+    return not _DERIVATIVE_WORDS.isdisjoint(_path_tail_words(t.get("path")))
+
+
+def _game_words_of(t: dict):
+    for v in (t.get("game"), *(t.get("game_aliases") or ())):
+        if isinstance(v, str) and v.strip():
+            w = _game_words(v)
+            if w:
+                yield v, w
+
+
+def original_signals(t: dict, q_words, *, games: bool = True) -> tuple[int, bool, bool, bool]:
+    """``(count, composer, game, original)`` — how many original signals
+    track ``t`` has for a query of the words ``q_words`` (a set:
+    ``_scope_words``); whether its HVSC folder's composer and its game are
+    among them; ``original``: an HVSC composer's own tune of what the query
+    names (its composer or its game) — the one case the head calls an
+    original.
+    ``games=False`` (a search ranked by the ``game:`` scope, where every row
+    is matched by its game): the game is no signal."""
+    from soniqboom.core.composers import hvsc_folder
+    n = 0
+    composer = game = False
+    folder = hvsc_folder(t.get("path"))
+    if folder and not q_words.isdisjoint(_name_words(folder)):
+        n += 1
+        composer = True
+    for _v, w in (_game_words_of(t) if games else ()):
+        if q_words.issuperset(w):
+            n += 1
+            game = True
+            break
+    original = bool(folder) and (composer or game)
+    if original:
+        n += 1                          # (the composer's own tune of it)
+    try:
+        if int(t.get("subsongs") or 0) > 1:
+            n += 1
+    except (TypeError, ValueError):
+        pass
+    if t.get("scene_place") in (1, "1"):
+        n += 1
+    return n, composer, game, original
+
+
+class HeadRow:
+    """One row of a prominent head: its id, score, prominence and why."""
+    __slots__ = ("tid", "key", "prom", "deriv", "orig", "composer", "game", "own", "pos",
+                 "rating", "plays", "original")
+
+    def __init__(self, tid, key, prom, deriv, orig, composer, game, own, pos, rating, plays,
+                 original):
+        self.tid, self.key, self.prom, self.deriv = tid, key, prom, deriv
+        self.orig, self.composer, self.game, self.own, self.pos = orig, composer, game, own, pos
+        self.rating, self.plays, self.original = rating, plays, original
+
+
+_TITLE_FULL = 1 << 44
+_TIER_SHIFT = 24        # (the score without the evidence sum: ``Ranker.key``'s low bits)
+
+
+def tier(key: int) -> int:
+    """The lexical tier of a score: every comparison but the evidence sum."""
+    return key >> _TIER_SHIFT
+
+
+def _tie_of(key: int) -> int:
+    # (the exact-title tier is one tie; elsewhere, an equal score)
+    return -1 - tier(key) if key >= 0 and key & _TITLE_FULL else key
+
+
+def query_words(terms) -> frozenset:
+    """The query's words as ``_scope_words`` cuts them (``terms``: a set's
+    ``terms``)."""
+    return frozenset(_scope_words(" ".join(terms or ())))
+
+
+def prominent_head(store, ids: list[str], terms: list[str], scope: str | None,
+                   uid: str | None) -> list[HeadRow]:
+    """``ids`` (the first rows of a set's Best match order, at most
+    ``HEAD``) re-sorted by prominence among lexical ties, for account
+    ``uid`` (see the section comment).  Each row with what decided it."""
+    from soniqboom.core import view_scope
+    r = Ranker(terms, scope)
+    tracks = store._tracks
+    ratings = store.ratings_view(uid or "")
+    plays = store.play_stats_view(uid or "")
+    mine = view_scope.ids(store, "mine") or frozenset()
+    qw = query_words(terms)
+    rows: list[HeadRow] = []
+    for pos, tid in enumerate(ids):
+        t = tracks.get(tid)
+        if t is None:
+            rows.append(HeadRow(tid, -1, (1, 0, 0, 1, 0), True, 0, False, False, False, pos,
+                                0, 0, False))
+            continue
+        k = r.key(t)
+        deriv = is_derivative(t, qw)
+        orig, comp, game, first = original_signals(t, qw, games=scope != "game")
+        try:
+            rating = int(ratings.get(tid) or 0)
+        except (TypeError, ValueError):
+            rating = 0
+        # (unrated sits between 2 and 3 stars: a disliked tune goes down)
+        stars = rating if rating > 0 else 2.5
+        st = plays.get(tid)
+        try:
+            n = int((st or {}).get("count") or 0) if isinstance(st, dict) else 0
+        except (TypeError, ValueError):
+            n = 0
+        own = tid in mine
+        rows.append(HeadRow(tid, k, (1 if deriv else 0, -stars, -n, 0 if own else 1, -orig),
+                            deriv, orig, comp, game, own, pos, rating, n, first))
+    out: list[HeadRow] = []
+    i = 0
+    while i < len(rows):
+        tie = _tie_of(rows[i].key)
+        j = i + 1
+        while j < len(rows) and _tie_of(rows[j].key) == tie:
+            j += 1
+        run = rows[i:j]
+        if len(run) > 1:
+            run.sort(key=lambda h: (h.prom, h.pos))
+        out += run
+        i = j
+    return out
+
+
+def _same_words(a, b) -> bool:
+    return bool(a) and a == b
+
+
+def top_result(store, head: list[HeadRow], terms: list[str], rset_ids=None) -> dict | None:
+    """The Top result of a search whose prominent head is ``head`` — only on
+    a confident match, else None:
+
+    * ``{"kind": "track", "id", "title", "artist", "platform", "year",
+      "why": [...]}`` (``platform``: ``composers.platform_of``, "" for its
+      catch-all "Other formats") when the query's words are the head's title or its
+      game's (case, accents and punctuation aside; a game without its
+      leading "the"), the head is strictly ahead of row 2 — on the lexical
+      tier (``tier``) or on prominence —, is no derivative or package, and
+      has something tied to the query or the account to stand on: its HVSC
+      composer or its game named by the query, an own file, the account's
+      rating of 3 stars or more, or its plays (a tune that merely shares the
+      query's words — "hubbard" by another composer, one more SID titled
+      "Last Ninja" — is no Top result; several tunes alone don't make one).
+      ``why``: ``"original"`` (an HVSC composer's own tune of what the query
+      names), ``"composer"`` (its HVSC composer is named by the query),
+      ``"own"`` (an own file);
+    * else ``{"kind": "game", "name", "count"}`` when a game among the head's
+      rows has the query's words as its name (``count``: the set's tracks of
+      that game — ``rset_ids``);
+    * else None."""
+    if not head or not terms:
+        return None
+    tracks = store._tracks
+    qs = _scope_words(" ".join(terms))
+    qg = qs[1:] if len(qs) > 1 and qs[0] == "the" else qs
+    h = head[0]
+    t = tracks.get(h.tid)
+    if t is not None and not h.deriv:
+        title = t.get("title") if isinstance(t.get("title"), str) else ""
+        named = _same_words(_scope_words(title), qs) or any(
+            _same_words(w, qg) for _v, w in _game_words_of(t))
+        ahead = len(head) < 2 or tier(h.key) > tier(head[1].key) or h.prom < head[1].prom
+        backed = h.composer or h.game or h.own or h.rating >= 3 or h.plays > 0
+        if named and ahead and backed:
+            from soniqboom.core.composers import OTHER_PLATFORM, platform_of
+            plat = platform_of(t.get("format"))
+            if plat == OTHER_PLATFORM:
+                plat = ""               # (the catch-all names no platform: left out)
+            why = [w for w, on in (("original", h.original), ("composer", h.composer),
+                                   ("own", h.own)) if on]
+            year = t.get("year")
+            try:
+                year = int(year) if year not in (None, "") else None
+            except (TypeError, ValueError):
+                year = None
+            return {"kind": "track", "id": h.tid, "title": title,
+                    "artist": t.get("artist") or "", "platform": plat,
+                    "year": year, "why": why}
+    if not qg:
+        return None
+    from soniqboom.core.store import _game_key
+    games: dict = {}
+    for row in head:
+        t = tracks.get(row.tid)
+        if t is None:
+            continue
+        for v, w in _game_words_of(t):
+            if _same_words(w, qg):
+                name = " ".join(v.split())
+                games[name] = games.get(name, 0) + 1
+    if not games:
+        return None
+    name = max(games, key=lambda g: (games[g], g))
+    tids = store._tag_game.get(_game_key(name)) or set()
+    count = len(tids & rset_ids) if rset_ids is not None else len(tids)
+    return {"kind": "game", "name": name, "count": count}

@@ -44,7 +44,7 @@ _WAVEFORM_POOL = ThreadPoolExecutor(
 _WAVEFORM_DECODE_SEM = asyncio.Semaphore(2)
 
 
-async def _compute_waveform_safe(path: str, points: int = 200):
+async def _compute_waveform_safe(path: str, points: int = 200, *, flac=None):
     """Compute a track's waveform WITHOUT forking ffmpeg from a worker thread.
 
     ``scanner._compute_waveform`` decodes via a blocking ``subprocess.run``;
@@ -56,7 +56,7 @@ async def _compute_waveform_safe(path: str, points: int = 200):
     streaming path uses — then crunch the PCM in the pool (numpy doesn't fork).
     """
     async with _WAVEFORM_DECODE_SEM:
-        return await _compute_waveform_unbounded(path, points)
+        return await _compute_waveform_unbounded(path, points, flac=flac)
 
 
 # Decodes up to this many bytes of PCM (~47 s at 22.05 kHz mono f32le) are
@@ -223,24 +223,47 @@ class _WaveformAccumulator:
         return {"peaks": [float(v) for v in peaks], "rms": rms}
 
 
-async def _compute_waveform_unbounded(path: str, points: int = 200):
+async def _compute_waveform_unbounded(path: str, points: int = 200, *, flac=None):
     """ffmpeg-decode ``path`` to mono 22.05 kHz f32le and reduce it to a
     waveform as it streams (``_WaveformAccumulator``), the reduction off the
     loop in ``_WAVEFORM_POOL``.  A spawn failure, a decode running longer
     than ``_WAVEFORM_DECODE_TIMEOUT_S`` (ffmpeg is killed) or any other error
-    gives the blank ``[0.0] * points`` (never stored)."""
+    gives the blank ``[0.0] * points`` (never stored).
+
+    ``flac``: a FLAC file — a list the decode's damage finding is appended to
+    (``flac_damage.Damage``, or None for a clean decode; nothing when the
+    decode failed), with the file's length as ``flac[0]`` on the way in.  The
+    decode then keeps a missing stretch as silence where it is in the file
+    (``flac_damage.filters``) instead of dropping it, so the waveform shows
+    the gaps and keeps the file's length."""
     from soniqboom.config import settings
+    from soniqboom.core import flac_damage
+    probe = None
+    if flac is not None:
+        dur = flac.pop() if flac else None
+        probe = flac_damage.Probe()
+        args = ["-hide_banner", "-nostats", "-loglevel", "info", "-i", path, "-vn",
+                "-af", "ashowinfo," + flac_damage.filters(dur)]
+    else:
+        args = ["-i", path]
     try:
         proc = await forksafe.spawn(
-            settings.ffmpeg_path, "-i", path,
+            settings.ffmpeg_path, *args,
             "-ac", "1", "-ar", "22050", "-f", "f32le", "-",
             stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.DEVNULL,
+            stderr=asyncio.subprocess.PIPE if probe is not None else asyncio.subprocess.DEVNULL,
         )
     except Exception:               # noqa: BLE001 — ffmpeg missing / spawn failure
         return [0.0] * points
     loop = asyncio.get_running_loop()
     acc = _WaveformAccumulator(points)
+
+    async def _drain_err() -> None:
+        while True:
+            chunk = await proc.stderr.read(65536)
+            if not chunk:
+                return
+            probe.feed(chunk)
 
     async def _drain() -> None:
         pending = bytearray()
@@ -256,7 +279,8 @@ async def _compute_waveform_unbounded(path: str, points: int = 200):
         await proc.wait()
 
     try:
-        await asyncio.wait_for(_drain(), timeout=_WAVEFORM_DECODE_TIMEOUT_S)
+        jobs = (_drain(),) if probe is None else (_drain(), _drain_err())
+        await asyncio.wait_for(asyncio.gather(*jobs), timeout=_WAVEFORM_DECODE_TIMEOUT_S)
     except (Exception, asyncio.CancelledError) as exc:   # noqa: BLE001 — timeout / error / cancel
         try:
             proc.kill()
@@ -266,6 +290,8 @@ async def _compute_waveform_unbounded(path: str, points: int = 200):
         if isinstance(exc, asyncio.CancelledError):
             raise
         return [0.0] * points
+    if probe is not None and proc.returncode == 0:
+        flac.append(probe.result(dur))
     return await loop.run_in_executor(_WAVEFORM_POOL, acc.result)
 
 
@@ -718,6 +744,7 @@ async def update_tags(track_id: str, body: _TagUpdate, user=_Depends(_require_ed
     # cached lyrics for this track — the next LYRICS open re-resolves with the
     # corrected tags instead of serving a stale (possibly mismatched) result.
     _forget_lyrics(track_id)
+    _forget_tags(track_id)
     return {"id": track_id, "applied": applied}
 
 
@@ -879,6 +906,7 @@ async def update_meta(track_id: str, body: _MetaUpdate, user=_Depends(_require_e
             applied[k] = cur.get(k)
     # Edited artist/title/album change the LRCLib match — drop cached lyrics.
     _forget_lyrics(track_id)
+    _forget_tags(track_id)
     return {"id": track_id, "applied": applied}
 
 # ── Shared httpx client for LRCLib requests ──────────────────────────────────
@@ -1056,6 +1084,7 @@ async def _maybe_writeback_lyrics(track, lyrics_text: str) -> None:
                 wrote = await asyncio.to_thread(write_lyrics, p, lyrics_text)
                 if wrote:
                     log.info("Lyrics writeback: embedded fetched lyrics into %s", p.name)
+                    _forget_tags(track.id)
             except Exception:
                 log.debug("Lyrics writeback failed for %s", p, exc_info=True)
 
@@ -2265,6 +2294,7 @@ async def remove_track(track_id: str, _user=_Depends(_require_edit)):
     removed = await delete_track(track_id)
     if not removed:
         raise HTTPException(404, "Track not found")
+    _forget_tags(track_id)
     _forget_lyrics(track_id)
     return {"deleted": track_id}
 
@@ -3507,6 +3537,160 @@ async def _resolve_online_lyrics(artist, title, album, duration):
     return None, clean
 
 
+# ── Tags (the Track Info "Tags" tab) ──────────────────────────────────────────
+
+# Read tags per (track, size, mtime) — a tag edit or a new file reads again.
+_tags_cache: "dict[tuple, dict]" = {}
+_TAGS_CACHE_MAX = 256
+
+
+def _forget_tags(track_id: str) -> None:
+    for k in [k for k in _tags_cache if k[0] == track_id]:
+        _tags_cache.pop(k, None)
+
+
+def _is_catalogue(p: str) -> bool:
+    try:
+        from soniqboom.core import catalogue
+        return catalogue.is_catalogue_path(p)
+    except Exception:                      # noqa: BLE001
+        return False
+
+
+_TAG_TAIL = 64 * 1024        # an MP3's end: APEv2 + ID3v1 (mp3gain, old taggers)
+
+
+def _share_tag_window(source, rel: str, ext: str, size: int) -> "bytes | None":
+    """The tag bytes of share file ``rel`` (``core/tag_window.tag_window``);
+    for an MP3 also its last ``_TAG_TAIL`` bytes, appended, so an APEv2 /
+    ID3v1 tag at the end is read too.  Blocking."""
+    from soniqboom.core.tag_window import tag_window
+    win = tag_window(source, rel, ext, size)
+    if win and ext == ".mp3" and size > len(win):
+        n = min(_TAG_TAIL, size - len(win))
+        win += source.read_at(rel, size - n, n, lane="scan")
+    return win
+
+
+def _tags_of_window(data: bytes, ext: str) -> dict:
+    """``tag_dump.read_tags`` of a tag window — a compact file of the same
+    format, written to a temp file for mutagen (removed in every case)."""
+    import tempfile
+    from soniqboom.core.tag_dump import read_tags
+    fd, name = tempfile.mkstemp(suffix=ext)
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(data)
+        return read_tags(name)
+    finally:
+        Path(name).unlink(missing_ok=True)
+
+
+@router.get("/{track_id}/tags")
+async def get_track_tags(track_id: str, peek: bool = False):
+    """Every tag of the track's file (``core/tag_dump.py``):
+    ``{"formats": [...], "tags": [{"key", "name", "value"}], "from": ...}``.
+
+    A local file is read where it is; a network-share file from its cached
+    copy, else from just its tag bytes (MP3 / FLAC / MP4 on a share with range
+    reads, ``core/tag_window.py``), else from the whole file, fetched into the
+    share cache.  An archive member is extracted; an online collection's file
+    is read only from a copy already fetched (else ``"not_fetched": true``).
+    ``peek``: never fetch or extract a whole file — the reply is then
+    ``{"tags": null, "needs_fetch": true}`` (the Tags tab stays and reads on
+    open).  Replies with tags are kept per (track, size, mtime)."""
+    from soniqboom.core.tag_dump import read_tags
+    track = await get_track(track_id)
+    if not track:
+        raise HTTPException(404, "Track not found")
+    key = (track_id, getattr(track, "file_size", None), getattr(track, "mtime", None))
+    hit = _tags_cache.get(key)
+    if hit is not None:
+        return hit
+    path_str = track.path or ""
+    ext = Path(path_str.split("::")[-1]).suffix.lower()
+    loop = asyncio.get_running_loop()
+    result = None
+    src = "file"
+    # An online collection's file (also a member of one of its packages): only
+    # a copy already fetched by a play / prewarm — never fetched for its tags.
+    if _is_catalogue(path_str):
+        cached = await loop.run_in_executor(None, _catalogue_copy, path_str)
+        if cached is None:
+            return {"formats": [], "tags": None, "not_fetched": True}
+        result = await loop.run_in_executor(None, read_tags, cached)
+        src = "cached copy"
+    # An archive member before a share file: "ftp://…/a.zip::x.mp3" is a member.
+    elif "::" in path_str:
+        if peek:
+            return {"formats": [], "tags": None, "needs_fetch": True}
+        local = await _resolve_zip_member_to_local(path_str)
+        if local is None:
+            raise HTTPException(404, "The file can't be read")
+        try:
+            result = await loop.run_in_executor(None, read_tags, local)
+        finally:
+            local.unlink(missing_ok=True)
+        src = "archive"
+    elif is_remote_path(path_str):
+        from soniqboom.core.filesource import get_source, parse_remote_path
+        from soniqboom.core.remote_cache import get_cache
+        from soniqboom.core.tag_window import supports_ranges
+        scan_root, rel = parse_remote_path(path_str)
+        if not rel:
+            raise HTTPException(404, "The file can't be read")
+        size = int(getattr(track, "file_size", 0) or 0)
+        ident = (size, getattr(track, "mtime", None)) if size else None
+        # (a copy of another version of the file is dropped, not read)
+        cached = await loop.run_in_executor(
+            None, lambda: get_cache().get_cached(scan_root, rel, ident=ident))
+        if cached is not None:
+            result = await loop.run_in_executor(None, read_tags, cached)
+            src = "cached copy"
+        else:
+            source = get_source(scan_root)
+            if source is None:
+                raise HTTPException(503, "The share is not reachable")
+            if supports_ranges(source):
+                try:
+                    win = await loop.run_in_executor(
+                        None, lambda: _share_tag_window(source, rel, ext, size))
+                except Exception:          # noqa: BLE001 — fall back to the whole file
+                    win = None
+                if win:
+                    got = await loop.run_in_executor(None, _tags_of_window, win, ext)
+                    # No tags in the tag bytes is not believed (a layout the
+                    # window doesn't know): the whole file answers that.
+                    if got["tags"]:
+                        result = got
+                        src = "tag header"
+                        if ext == ".flac":
+                            result = {**got, "note": "Pictures and a cue sheet are not "
+                                                     "listed for a file read from its tag "
+                                                     "header."}
+            if result is None:
+                if peek:
+                    return {"formats": [], "tags": None, "needs_fetch": True}
+                try:
+                    local = await loop.run_in_executor(
+                        None, lambda: get_cache().fetch(scan_root, rel, source, ident=ident))
+                except Exception as exc:   # noqa: BLE001
+                    logging.getLogger(__name__).warning(
+                        "Tags of %s: reading it from the share failed (%s)", path_str, exc)
+                    raise HTTPException(503, "The file could not be read from the share")
+                result = await loop.run_in_executor(None, read_tags, local)
+                src = "share"
+    else:
+        present, result = await loop.run_in_executor(None, _if_present, Path(path_str), read_tags)
+        if not present:
+            raise HTTPException(404, "The file is not there")
+    result = {**result, "from": src}
+    if len(_tags_cache) >= _TAGS_CACHE_MAX:
+        _tags_cache.pop(next(iter(_tags_cache)))
+    _tags_cache[key] = result
+    return result
+
+
 @router.get("/{track_id}/lyrics")
 async def get_lyrics(track_id: str, user=_Depends(_current_user)):
     """Return lyrics: embedded tags first, then the online providers
@@ -4047,6 +4231,11 @@ async def get_track_waveform(track_id: str, response: Response,
     wire = explicit_wire(subsong if isinstance(subsong, int) else None, request)
     waveform = await get_waveform(track_id) if wire is None else None
     if waveform is not None and not _waveform_is_blank(waveform):
+        # A FLAC's stored waveform may predate the damage check: look once
+        # this run, in the background (core/flac_damage.check_played).
+        from soniqboom.core import flac_damage
+        if track_id not in flac_damage._PLAY_CHECKED:
+            _bg_damage_check(track_id)
         return {"waveform": waveform}
 
     track = await get_track(track_id)
@@ -4413,18 +4602,50 @@ async def get_track_waveform(track_id: str, response: Response,
                     None, get_cache().fetch, scan_root, remote_path, source)
             except Exception as exc:
                 raise HTTPException(502, f"Could not fetch remote file: {exc}")
-        result = await _compute_waveform_safe(str(local_path))
+        result, damaged = await _waveform_and_damage(track_id, track, str(local_path))
         stored, response = _normalise_waveform(result)
         if not _waveform_is_blank(stored):
             await store_waveform(track_id, stored)
-        return {"waveform": response}
+        return {"waveform": response, **damaged}
 
     # ── Standard local files: compute directly from source ───────────────
-    result = await _compute_waveform_safe(track.path)
+    result, damaged = await _waveform_and_damage(track_id, track, track.path)
     stored, response = _normalise_waveform(result)
     if not _waveform_is_blank(stored):
         await store_waveform(track_id, stored)
-    return {"waveform": response}
+    return {"waveform": response, **damaged}
+
+
+_DAMAGE_TASKS: set = set()
+
+
+def _bg_damage_check(track_id: str) -> None:
+    from soniqboom.core import flac_damage
+    task = asyncio.get_running_loop().create_task(flac_damage.check_played(track_id))
+    _DAMAGE_TASKS.add(task)                     # (held until done: no early GC)
+    task.add_done_callback(_DAMAGE_TASKS.discard)
+
+
+async def _waveform_and_damage(track_id: str, track, path: str):
+    """The waveform of the file at ``path`` and, for a FLAC, what its decode
+    found: ``{"damaged": {...}}`` (``flac_damage.Damage.to_dict``) when audio
+    is missing — the track is marked damaged — else ``{}`` (a clean decode
+    takes an old damage mark off).  A copy that isn't the size the library
+    knows is not judged (``flac_damage.record``)."""
+    from soniqboom.core import flac_damage
+    if not flac_damage.is_flac(path) or not flac_damage.is_flac(track.path):
+        return await _compute_waveform_safe(path), {}
+    box = [float(getattr(track, "duration", 0) or 0) or None]
+    result = await _compute_waveform_safe(path, flac=box)
+    if not box:
+        return result, {}                       # the decode failed: no finding
+    damage = box[0]
+    try:
+        size = await asyncio.to_thread(os.path.getsize, path)
+    except OSError:
+        return result, {}
+    flac_damage.record(track_id, damage, flac_damage.FOUND_PLAYING, size=size)
+    return result, ({"damaged": damage.to_dict()} if damage is not None else {})
 
 
 # ── Ratings ──────────────────────────────────────────────────────────────────

@@ -28,7 +28,7 @@ import time
 from typing import Literal
 
 from fastapi import APIRouter, Cookie, Depends, HTTPException, Request, Response
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StrictBool
 
 from soniqboom.core.users import (
     DISPLAY_NAME_MAX_LEN,
@@ -1296,6 +1296,60 @@ async def save_my_play_queue(body: PlayQueueBody, user: User = Depends(require_u
         user.id, keep, current_index=idx, position=body.position,
         changed_by=(body.client or "").strip() or "SoniqBoom Web")
     return {"ok": True, "changed": changed}
+
+
+# ── The account's ♥ (its Subsonic song stars) ───────────────────────────────
+# The web player's heart is the account's Subsonic song star (UX8 D13): the
+# same per-account list ``star`` / ``unstar`` / ``getStarred2`` read and write
+# (core/subsonic_state.py), so a ♥ given in the browser shows in a Subsonic
+# app and back.  A tune of a multi-tune file (``<track id>~<n>``) stars the
+# file, as Subsonic star does.  Only what the account sees is listed or
+# changed (core/access.py: a hidden track answers as a missing one).
+
+class StarBody(BaseModel):
+    on: StrictBool = Field(..., description="true: ♥ the track; false: take the ♥ away "
+                                            "(a JSON boolean: \"yes\", 1 or \"true\" are refused)")
+
+
+@router.get("/me/stars")
+async def get_my_stars(user: User = Depends(require_user)):
+    """``{"song": [track ids, newest first], "changed_ms"}`` — the account's
+    ♥ (Subsonic song stars) it can see; ``changed_ms`` moves with every
+    change (a client's cache version)."""
+    from soniqboom.core import access as _access
+    from soniqboom.core.store import get_store as _lib_store
+    from soniqboom.core.subsonic_state import get_state
+    st = get_state()
+    store = _lib_store()
+    songs = st.starred(user.id, "song")
+    order = sorted(songs.items(), key=lambda kv: -_star_ts(kv[1]))
+    ids = [k for k, _v in order if store.get_track(k) is not None]
+    return {"song": _access.filter_ids(ids, store),
+            "changed_ms": st.starred_changed_ms(user.id, "song")}
+
+
+def _star_ts(v) -> float:
+    return v if isinstance(v, (int, float)) and not isinstance(v, bool) and v == v else 0.0
+
+
+@router.put("/me/stars/{track_id}")
+async def put_my_star(track_id: str, body: StarBody, user: User = Depends(require_user)):
+    """♥ (``on``) or un-♥ a track → ``{"id": the file id stored, "on"}``;
+    404 for a track the account can't see (or that doesn't exist)."""
+    from soniqboom.api.subsonic import _split_id
+    from soniqboom.core import access as _access
+    from soniqboom.core.store import get_store as _lib_store
+    from soniqboom.core.subsonic_state import _MAX_ID_LEN, get_state
+    store = _lib_store()
+    base = _split_id(store, track_id)[0] if 0 < len(track_id) <= _MAX_ID_LEN else None
+    if base is None or store.get_track(base) is None or not _access.allows_id(base, store):
+        raise HTTPException(404, "Track not found")
+    st = get_state()
+    if body.on:
+        await st.star(user.id, "song", [base])
+    else:
+        await st.unstar(user.id, "song", [base])
+    return {"id": base, "on": body.on}
 
 
 # ── Admin: user management ──────────────────────────────────────────────────

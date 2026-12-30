@@ -60,7 +60,7 @@ def _wav_seconds_and_tail_peak(p: Path) -> "tuple[float, int]":
 def _no_fake_left(tmp_path: Path) -> bool:
     """No process still runs the stand-in (its path is on its command line)."""
     import subprocess
-    out = subprocess.run(["ps", "-ax", "-o", "command="], capture_output=True, text=True).stdout
+    out = subprocess.run(["ps", "-axww", "-o", "command="], capture_output=True, text=True).stdout
     return str(tmp_path / "fake_adplay.py") not in out
 
 

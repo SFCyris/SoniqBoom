@@ -670,7 +670,8 @@
   #ti-panel .ti-art-placeholder { font-size: 54px; }
   #ti-panel .ti-stats { flex: 1 1 auto; min-width: 0; }
   #ti-panel .ti-right { min-height: 0; }
-  #ti-panel :is(.ti-meta-pane, .ti-scene-pane) { padding: 14px 14px 22px; }
+  #ti-panel :is(.ti-meta-pane, .ti-scene-pane, .ti-tags-pane) { padding: 14px 14px 22px; }
+  #ti-panel .ti-tags-pane .ti-label { min-width: 0; }
   #ti-panel .ti-lyrics-pane { padding: 18px 16px 24px; }
   #ti-panel .ti-label { flex: 0 0 84px; min-width: 0; overflow-wrap: anywhere; }
   #ti-panel .ti-tab-btn { padding: 10px 12px 8px; }

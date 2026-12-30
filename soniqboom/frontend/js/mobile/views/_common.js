@@ -9,6 +9,7 @@ import { offlineKind, offlineBadge } from '../../offline.js';
 import { healthBadge, canReport, mark as healthMark, isUnplayable } from '../../health.js';
 import { playNow, playNext, addToEnd } from '../queue_ops.js';
 import { quickShare, shareItems, serviceEntry, sharingOn, sharingKnown } from '../../share_link.js';
+import { isDownloaded, downloadTrack, removeDownload, offlineSupported } from '../../offline_audio.js';
 
 // "1 track", "2 tracks", "1,234 tracks" — a count with its noun.
 export function countNoun(n, one, many = `${one}s`) {
@@ -251,6 +252,48 @@ export function actionToast(msg, label, onAction, ms = 5000) {
 }
 actionToast.dismiss = (el) => { if (el) Toast.dismiss(el); };
 
+// [m-keep:begin] — tests/js/m_track_sheet.test.mjs runs this region as is
+/** Whether ``track`` can be kept on this phone (offline_audio.js): a library
+ *  track (an id; not a station), Cache Storage there (a secure page, not a
+ *  private window), and its stream is what plays — not one tune of a
+ *  multi-tune file (its play asks for ``subsong``, which the service worker
+ *  never answers from the kept copy: sw.js) and not a track that doesn't play
+ *  at all (``unplayable``: health.js isUnplayable). */
+export function offlineKeepable(track, { supported = true, unplayable = false } = {}) {
+  if (!supported || !track || typeof track !== 'object') return false;
+  if (track.station || !track.id || typeof track.id !== 'string') return false;
+  if (Number.isInteger(track.subsong) || track.id.includes('~')) return false;
+  return !unplayable;
+}
+// [m-keep:end]
+
+// "Keep on this phone" / "Remove from this phone" (offline_audio.js — the
+// desktop's download key's store: the service worker plays a kept track with
+// no network).
+function keepEntry(track) {
+  if (!offlineKeepable(track, { supported: offlineSupported(), unplayable: isUnplayable(track) })) return [];
+  const name = `\u201c${track.title || 'track'}\u201d`;
+  if (isDownloaded(track.id)) {
+    return [{ label: '\u2715\uFE0E Remove from this phone', onSelect: async () => {
+      try {
+        await removeDownload(track.id);
+        Toast.info(`Removed ${name} from this phone.`);
+      } catch (_) {
+        Toast.error('Could not remove it \u2014 try again.');
+      }
+    } }];
+  }
+  return [{ label: '\u2193\uFE0E Keep on this phone', onSelect: async () => {
+    Toast.info(`Keeping ${name} on this phone\u2026`);
+    try {
+      await downloadTrack(track);
+      Toast.ok(`${name} plays without a connection now.`);
+    } catch (_) {
+      Toast.error(`Could not keep ${name} \u2014 try again.`);
+    }
+  } }];
+}
+
 /** Standard long-press action sheet for a track row.
  *  Deliberately NO tag-editing on mobile — playback + playlist actions only,
  *  and (edit rights) reporting a playback problem, which is no tag edit.
@@ -277,6 +320,7 @@ export function trackActions(track, ctx, { nowPlaying = false } = {}) {
       if (op) actionToast(`Added ${name} to the end of the queue.`, 'Undo', op.undo);
     }},
     { label: '♫ Add to Playlist…', onSelect: () => addToPlaylistSheet(track, ctx) },
+    ...keepEntry(track),
     // Every account rates for itself (readonly too): its own stars.
     ...(track.id ? [{ label: '\u2605\uFE0E Rate…', onSelect: () => rateSheet(track, ctx) }] : []),
     // A public link (Settings › Services › Public share links; admin / edit):

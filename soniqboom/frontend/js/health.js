@@ -52,6 +52,7 @@ const KINDS = {
   unplayable: ['⊗', 'can’t play', true],
   empty:    ['∅', 'no tunes', true],
   glitched: ['≈', 'glitched', false],
+  damaged:  ['◫', 'damaged',  false],
   partial:  ['◐', 'partial',  false],
 };
 
@@ -83,6 +84,17 @@ export function foundLine(t) {
   return parts.join(' · ');
 }
 
+/** When and how missing audio was found: "Found when it was played · 20 Dec
+ *  2026" / "Found by the library check · 20 Dec 2026". */
+export function damagedLine(t) {
+  if (!t || t.defect !== 'damaged') return '';
+  const parts = [t.defect_renderer === 'library check' ? 'Found by the library check'
+    : 'Found when it was played'];
+  const d = _when(t.defect_at);
+  if (d) parts.push(d);
+  return parts.join(' · ');
+}
+
 // "The Amiga player (uade) stops …" → "the Amiga player (uade) stops …"
 // (the badge's text goes on after "Can’t play:").
 const _lowerFirst = (s) => (/^The /.test(s) ? `t${s.slice(1)}` : s);
@@ -99,6 +111,7 @@ export function healthOf(t) {
   else if (t.defect === 'corrupt') key = 'corrupt';
   else if (t.defect === 'empty') key = 'empty';
   else if (t.health === 'glitched') key = 'glitched';
+  else if (t.defect === 'damaged') key = 'damaged';
   else if (t.defect === 'partial') key = 'partial';
   if (!key) return null;
   const [glyph, word, skipped] = KINDS[key];
@@ -114,9 +127,11 @@ export function healthOf(t) {
     + ' — passed by when a list plays through';
   else if (key === 'unplayable') what = (_lowerFirst(detail) || 'its renderer can’t play it')
     + ' — passed by when a list plays through';
+  else if (key === 'damaged') what = detail || 'parts of the audio are missing — the gaps play as silence';
   else what = detail || 'plays with substituted content';
   const by = (key === 'broken' || key === 'glitched') ? reportedLine(t)
     : key === 'unplayable' ? foundLine(t)
+    : key === 'damaged' ? damagedLine(t)
     : (key === 'empty' || OPENED_RE.test(String(t.defect_detail || ''))) ? 'Found when it was opened'
     : 'Detected when scanned';
   const note = (key === 'broken' || key === 'glitched') && t.health_note ? ` — “${t.health_note}”` : '';

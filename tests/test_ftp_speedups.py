@@ -388,7 +388,13 @@ def test_no_type_or_noop_per_transfer(tmp_path):
     sh = _Ftp(lib)
     try:
         _ops(sh.src, 1)
-        time.sleep(0.2)                                 # (the pool's first warm-up)
+        before, quiet = dict(sh.srv.commands), 0        # (the pool's first warm-up:
+        deadline = time.monotonic() + 15                #  until no command arrives
+        while quiet < 5 and time.monotonic() < deadline:  # for half a second)
+            time.sleep(0.1)
+            now = dict(sh.srv.commands)
+            before, quiet = now, quiet + 1 if now == before else 0
+        _ops(sh.src, 1)     # (a warmed connection lent now sets its mode once)
         before = dict(sh.srv.commands)
         _ops(sh.src, 10)
         after = dict(sh.srv.commands)

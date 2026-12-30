@@ -7,10 +7,18 @@ Endpoints
 ─────────
 Smart playlists (curated views based on play stats / ratings):
     GET /smart/most-played      Tracks sorted by play count (desc)
-    GET /smart/recently-added   Tracks sorted by added_at (desc)
+    GET /smart/recently-added   Tracks sorted by added_at (desc); ``scope=``
+                                mine|online|all narrows it (absent: as before)
     GET /smart/unplayed         Tracks with zero plays
     GET /smart/top-rated        Tracks sorted by star rating (desc)
     GET /smart/history          Listening history (chronological log)
+
+Radio (``core/radio.py``):
+    GET  /smart/radio           The seeded Instant Mix
+    GET  /smart/stations        The stations a scope holds (Library Radio,
+                                Deep cuts, platforms, compo winners)
+    GET  /smart/station         Deal a station's next tracks
+    POST /smart/not-this        "Not this": lower a tune for 90 days
 
 Duplicate management (format-variant deduplication):
     GET  /smart/duplicates                 All duplicate groups
@@ -24,16 +32,17 @@ import asyncio
 import logging
 import time
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Body, Depends, HTTPException, Query
 
 from soniqboom.api.tracks import json_route, public_track
-from soniqboom.api.users import listener_uid, require_edit
+from soniqboom.api.users import current_user, listener_uid, require_edit
 
 from soniqboom.core.data import (
     get_all_play_stats, get_all_ratings, get_track,
 )
 from soniqboom.core import availability
 from soniqboom.core.search_sets import for_fields
+from soniqboom.core import view_scope
 from soniqboom.core.store import get_store
 
 log = logging.getLogger(__name__)
@@ -95,12 +104,66 @@ async def most_played(limit: int = Query(100, ge=1, le=500),
                       fields)
 
 
+_SCOPE_RE = "^(mine|online|all)$"
+
+
 @json_route(router, "/smart/recently-added")
-async def recently_added(limit: int = Query(100, ge=1, le=500), fields: str | None = None):
-    """Return the most recently added tracks (by added_at timestamp)."""
+async def recently_added(limit: int = Query(100, ge=1, le=500), fields: str | None = None,
+                         scope: str | None = Query(None, pattern=_SCOPE_RE)):
+    """Return the most recently added tracks (by added_at timestamp) —
+    ``scope``: only *My music* / *Online collections* (``all`` and absent:
+    every track, as before)."""
     store = get_store()
-    return for_fields(availability.mark_rows(
-        store.recently_added(limit, exclude=availability.hidden(store)), store), fields)
+    excl = availability.hidden(store)
+    if scope in (None, "all"):
+        rows = store.recently_added(limit, exclude=excl)
+    else:
+        rows = _recent_in(store, view_scope.ids(store, scope) or frozenset(), limit, excl,
+                          scope)
+    return for_fields(availability.mark_rows(rows, store), fields)
+
+
+_RECENT_ORDER: "dict[tuple, list]" = {}     # (store, browse seq, catalogue gen, scope) → ids
+
+
+def _recent_in(store, ids, limit: int, excl, scope: str | None = None) -> list[dict]:
+    """The ``limit`` newest of ``ids`` (``excl`` left out), newest first —
+    the order of ``store.recently_added`` (``_sorted_added_at``: by the
+    added value, then the id, both descending).  With ``scope``, the scope's
+    whole order is kept per browse state (one walk of the index after a
+    change; a request then reads its head); without, a small set is ranked
+    directly and a large one walks the index."""
+    import heapq
+    from soniqboom.core import catalogue
+    from soniqboom.core.store import _added_value
+    order = store._sorted_added_at
+    tracks = store._tracks
+    if scope is not None:
+        key = (store, store._browse_seq, catalogue.generation(), scope)
+        ranked = _RECENT_ORDER.get(key)
+        if ranked is None:
+            ranked = [tid for _a, tid in reversed(order) if tid in ids]
+            if len(_RECENT_ORDER) >= 4:
+                _RECENT_ORDER.clear()
+            _RECENT_ORDER[key] = ranked
+        out: list[dict] = []
+        for tid in ranked:
+            if tid in tracks and not (excl and tid in excl):
+                out.append(store._meta_dict(tid))
+                if len(out) >= limit:
+                    break
+        return out
+    if len(ids) * 8 < len(order):
+        keyed = [(_added_value(t), tid) for tid in ids
+                 if (t := tracks.get(tid)) is not None and not (excl and tid in excl)]
+        return [store._meta_dict(tid) for _a, tid in heapq.nlargest(limit, keyed)]
+    out = []
+    for _a, tid in reversed(order):
+        if tid in ids and tid in tracks and not (excl and tid in excl):
+            out.append(store._meta_dict(tid))
+            if len(out) >= limit:
+                break
+    return out
 
 
 @json_route(router, "/smart/unplayed")
@@ -176,9 +239,18 @@ async def instant_mix(
     """Build an endless, varied queue around a seed track.
 
     Returns the seed first, followed by up to ``limit`` tracks chosen by genre /
-    artist / era / tempo / rating / format affinity, artist-diversified. Pure
-    in-memory; scoring runs off the event loop.
+    artist / era / tempo / rating / format affinity, artist-diversified (the
+    listener's ♥ and "Not this" weigh in). Pure in-memory; scoring runs off
+    the event loop.
     """
+    return await _seed_mix(seed, limit, uid)
+
+
+async def _seed_mix(seed: str, limit: int, uid: str, keep=None, queued=()) -> list[dict]:
+    """``/smart/radio``'s rows: the seed, then its mix.  ``keep(id)``: a
+    filter of the candidates (a station's scope / search / queued ids).
+    No other copy of the seed's song, the last play's or a ``queued`` one's
+    is dealt, and one copy of each song (``radio.one_per_song``)."""
     seed_track = await get_track(seed)
     seed_dict = _as_dict(seed_track)
     if seed_dict is None:
@@ -190,13 +262,11 @@ async def instant_mix(
     # copy just the selected ~60 on the way out (never mutating the store).
     store = get_store()
     ratings = await get_all_ratings(uid=uid)
-    try:
-        history = store.get_history(40, uid=uid) or []
-    except Exception:
-        history = []
-    recent_ids = [h.get("track_id") for h in history if isinstance(h, dict) and h.get("track_id")]
+    recent_ids = _recent_ids(store, uid)
+    stars, not_this = _listener_marks(uid)
 
-    from soniqboom.core.radio import build_instant_mix
+    from soniqboom.core.radio import build_instant_mix, songs_of
+    avoid = songs_of(store, [seed_dict.get("id"), *recent_ids[:1], *queued])
     candidates = store.similar_candidates(seed_dict)   # on-loop: atomic vs scanner, cheap
     # Never deal a track that can't play right now (Mark / Hide): an endless mix
     # would stumble from one "source offline" error to the next.  The seed is the
@@ -204,6 +274,8 @@ async def instant_mix(
     skip = availability.unplayable(store)
     if skip:
         candidates = [c for c in candidates if c.get("id") not in skip]
+    if keep is not None:
+        candidates = [c for c in candidates if keep(c.get("id"))]
     # Precompute the retro sample-lineage Jaccard on the loop (cheap inverted-
     # index walk) so the off-thread scorer skips re-tokenising every candidate.
     sample_jaccard = store.retro_sample_jaccard(seed_dict, candidates)
@@ -215,14 +287,181 @@ async def instant_mix(
         recent_ids=recent_ids,
         limit=limit,
         sample_jaccard=sample_jaccard,
+        stars=stars,
+        not_this=not_this,
+        avoid_songs=avoid,
     )
-
-    def _clean(t: dict) -> dict:
-        d = dict(t)              # copy — candidates are live store references
-        d.pop("embedding", None)
-        return d
-
     return availability.mark_rows([_clean(seed_dict), *(_clean(t) for t in mix)], store)
+
+
+def _clean(t: dict) -> dict:
+    d = dict(t)              # copy — candidates are live store references
+    d.pop("embedding", None)
+    return d
+
+
+def _recent_ids(store, uid: str) -> list[str]:
+    """The listener's last ``radio.RECENT_N`` plays (ids)."""
+    from soniqboom.core.radio import RECENT_N
+    try:
+        history = store.get_history(RECENT_N, uid=uid) or []
+    except Exception:
+        history = []
+    return [h.get("track_id") for h in history if isinstance(h, dict) and h.get("track_id")]
+
+
+def _listener_marks(uid: str) -> tuple:
+    """(♥ song ids — the account's Subsonic stars —, "Not this" id → decay)."""
+    from soniqboom.core.radio import not_this_decay
+    from soniqboom.core.subsonic_state import get_state
+    if not uid:
+        return {}, {}
+    st = get_state()
+    return st.starred(uid, "song"), not_this_decay(st.not_this(uid))
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+#  STATIONS  (seedless / composite radios — core/radio.py)
+# ══════════════════════════════════════════════════════════════════════════════
+#
+# GET /smart/stations[?scope=]  → {"stations": [{kind, key, label, total,
+#     names}], "scope"} — ``scope`` absent: the account's ``view_scope``
+#     pref, else ``all``.
+# GET /smart/station?kind=library|deep|platform|winners|seed[&key=][&seed=]
+#     [&q=][&scope=][&limit=30][&exclude=id,id…] → {kind, key, label,
+#     tracks: [rows as /smart/radio]}.  ``q``: a search the station is
+#     narrowed to (AND-ed with the scope; one that parses to no predicate:
+#     422).  ``exclude``: the ids already queued (≤ 500).
+# POST /smart/not-this {"track_id"} → {"ok": true}: lowers the tune in the
+#     account's stations and mixes for 90 days (404: a track it can't see).
+#
+# No route here reads a file: the deal is index data, the rows the store's.
+
+_EXCLUDE_MAX = 500
+_Q_MAX = 500
+
+
+def _scope_of(asked: str | None, user) -> str:
+    if view_scope.normalize(asked):
+        return asked
+    saved = (getattr(user, "prefs", None) or {}).get("view_scope") if user else None
+    return view_scope.normalize(saved) or "all"
+
+
+@json_route(router, "/smart/stations")
+async def list_stations(scope: str | None = Query(None, pattern=_SCOPE_RE),
+                        uid: str = Depends(listener_uid), user=Depends(current_user)):
+    """The stations ``scope`` holds for the account (``radio.station_list``)."""
+    from soniqboom.core.radio import station_list
+    sc = _scope_of(scope, user)
+    return {"stations": station_list(get_store(), uid, sc), "scope": sc}
+
+
+async def _q_ids(store, q: str, uid: str):
+    """The ids of the search ``q`` (a set), or a 422 when it parses to no
+    positive predicate — never a whole-library deal."""
+    from soniqboom.api.search import search_predicates
+    from soniqboom.core.data import search_indexes_for
+    preds = search_predicates(q, uid or None)
+    refuse = HTTPException(422, "The search names nothing to narrow the station to.")
+    if not any(v not in (None, "", [], ()) for k, v in preds.items()
+               if k not in ("negate", "uid")):
+        raise refuse                    # (nothing, or only exclusions: "-word")
+    await search_indexes_for(preds)
+    ids = store._candidate_ids(**preds)
+    if ids is None:                     # (resolves to no predicate after all: "&", '""')
+        raise refuse
+    return ids if isinstance(ids, (set, frozenset)) else set(ids)
+
+
+def _exclude_ids(raw: str | None) -> list[str]:
+    if not raw:
+        return []
+    return [i for i in (x.strip() for x in raw.split(",")) if i][:_EXCLUDE_MAX]
+
+
+@json_route(router, "/smart/station")
+async def deal_station(
+    kind: str = Query(..., pattern="^(library|deep|platform|winners|seed)$"),
+    key: str = Query("", max_length=200),
+    seed: str | None = Query(None, max_length=300),
+    q: str | None = Query(None, max_length=_Q_MAX),
+    scope: str | None = Query(None, pattern=_SCOPE_RE),
+    limit: int = Query(30, ge=1, le=100),
+    exclude: str | None = Query(None, max_length=_EXCLUDE_MAX * 80),
+    uid: str = Depends(listener_uid),
+    user=Depends(current_user),
+):
+    """Deal a station's next ``limit`` tracks (``radio.station_pool`` +
+    ``radio.build_station``; ``kind=seed``: the Instant Mix of ``seed``)."""
+    from soniqboom.core import radio
+    store = get_store()
+    sc = _scope_of(scope, user)
+    q_ids = await _q_ids(store, q, uid) if q is not None else None
+    excl = _exclude_ids(exclude)
+    vkey = radio.view_key(store)
+    pop = radio.population(store, sc, vkey)
+    if kind == "seed":
+        if not seed:
+            raise HTTPException(422, "A seed station needs ``seed``.")
+        ex = set(excl)
+
+        def keep(tid):
+            return tid in pop and tid not in ex and (q_ids is None or tid in q_ids)
+        rows = await _seed_mix(seed, limit, uid, keep, excl)
+        label = (rows[0].get("title") if rows else "") or ""      # (the seed: first)
+        rows = [r for r in rows if r.get("id") not in ex]
+        return {"kind": "seed", "key": seed, "label": label, "tracks": rows[:limit + 1]}
+    if kind == "platform":
+        label = radio.platform_label(key)
+    elif kind == "winners":
+        key, label = radio.WINNERS_KEY, radio.LABELS["winners"]
+    else:
+        key, label = kind, radio.LABELS[kind]
+    ratings = store.ratings_view(uid)
+    plays = store.play_stats_view(uid)
+    got = radio.station_pool(store, uid, kind, key=key, scope=sc, q_ids=q_ids,
+                             exclude=excl, new_account=not ratings and not plays, vkey=vkey)
+    if got is None:
+        raise HTTPException(404, "No such station.")
+    rows, own, prefer = got
+    stars, not_this = _listener_marks(uid)
+    recent = _recent_ids(store, uid)
+    dealt = await asyncio.to_thread(
+        radio.build_station, kind, candidates=rows, ratings=ratings, play_stats=plays,
+        stars=stars, not_this=not_this, recent_ids=recent, own_ids=own,
+        scope=sc, limit=limit, prefer=prefer,
+        avoid_songs=radio.songs_of(store, [*recent[:1], *excl]))
+    return {"kind": kind, "key": key, "label": label,
+            "tracks": availability.mark_rows([_clean(t) for t in dealt], store)}
+
+
+@router.post("/smart/not-this")
+async def not_this(body: dict = Body(...), uid: str = Depends(listener_uid)):
+    """"Not this": the account's stations and mixes lower ``track_id`` for
+    90 days (D12).  A tune id stands for its file (as a ♥ does).  Before
+    any account exists (``uid`` ""), nothing is kept — the Subsonic state
+    has no such user (its ♥ neither)."""
+    tid = body.get("track_id") if isinstance(body, dict) else None
+    if not isinstance(tid, str) or not tid.strip() or len(tid) > 300:
+        raise HTTPException(422, "track_id is required.")
+    store = get_store()
+    base = _file_of(store, tid.strip())
+    if base is None:
+        raise HTTPException(404, "Track not found")
+    if uid:
+        from soniqboom.core.subsonic_state import get_state
+        await get_state().add_not_this(uid, base)
+    return {"ok": True}
+
+
+def _file_of(store, tid: str) -> str | None:
+    """The file id a (tune) id stands for, when the account sees it."""
+    from soniqboom.api.subsonic import _split_id
+    base = _split_id(store, tid)[0]
+    if store.get_track(base) is None or not _access.allows_id(base, store):
+        return None
+    return base
 
 
 # ══════════════════════════════════════════════════════════════════════════════

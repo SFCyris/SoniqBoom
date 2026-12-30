@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "soniqboom"
-version = "2.5.1"
+version = "2.5.5"
 description = "Self-hosted music server for personal libraries — FLAC, MP3, Opus, SID, MIDI, plus 20+ tracker formats"
 requires-python = ">=3.11"
 license = "AGPL-3.0-or-later"
@@ -34,7 +34,10 @@ dependencies = [
     "PyYAML>=6.0",
     "python-dotenv>=1.2.2",
     "websockets>=11.0",
-    "watchdog>=4.0.0",
+    # Linux: 7 has another inotify class; core/watcher.py can't see on it that
+    # a folder's reader ended (its drive was unmounted) and re-arm the watch.
+    "watchdog>=4.0.0,<7; sys_platform == 'linux'",
+    "watchdog>=4.0.0; sys_platform != 'linux'",
     "defusedxml>=0.7.1",
     "anyio>=4.14.2",       # async I/O helpers (internet-radio relay)
     "orjson>=3.11.6",    # fast JSON serialization for the large track/search list pages

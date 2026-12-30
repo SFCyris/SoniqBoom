@@ -191,7 +191,7 @@ def process_table() -> "dict[int, tuple[int, str, str]]":
             return table
     try:
         from soniqboom.core import forksafe
-        out = forksafe.run(["ps", "-A", "-o", "pid=,ppid=,stat=,command="],
+        out = forksafe.run(["ps", "-A", "-ww", "-o", "pid=,ppid=,stat=,command="],
                            capture_output=True, text=True, timeout=3).stdout
     except Exception:                                       # noqa: BLE001
         return {}

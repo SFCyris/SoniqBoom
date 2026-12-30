@@ -81,6 +81,11 @@ class User:
     # offers a password change — which still asks for the current password.
     # Absent in older records: False.
     local_password: bool = False
+    # Per-account preferences of the web pages (``GET/PUT /api/me/prefs``;
+    # the keys and values ``PREFS`` allows: Home's scope, whether its
+    # Start-here row is hidden, the View, autoplay, …).  None until the account sets one; absent in
+    # older records: None.  Unknown keys / values are dropped on load.
+    prefs: dict | None = None
 
     def to_public(self) -> dict:
         """Fields safe to return over the API (no password hash)."""
@@ -93,6 +98,8 @@ class User:
         # whether one is configured.  The user can rotate it via
         # ``PUT /api/me/subsonic-password`` if they forget it.
         d["subsonic_password"] = bool(d.pop("subsonic_password", None))
+        # (the page reads them from ``GET /api/me/prefs``)
+        d.pop("prefs", None)
         return d
 
     def to_storage(self) -> dict:
@@ -121,7 +128,73 @@ class User:
             oidc_iss=_opt_str(d.get("oidc_iss")),
             oidc_sub=_opt_str(d.get("oidc_sub")),
             local_password=d.get("local_password") is True,
+            prefs=normalize_prefs(d.get("prefs")),
         )
+
+
+# The per-account preferences an account may set (``User.prefs``): key →
+# allowed values (``None``: the key's default — the key is dropped).
+PREFS: dict[str, tuple] = {
+    "home_scope": ("mine", "online", "all", None),
+    "home_start_hidden": (True, False, None),
+    # the library's View (My music / Online / All) outside Home; None: All
+    "view_scope": ("mine", "online", "all", None),
+    # similar tunes follow when a finite queue ends
+    "autoplay": (True, False, None),
+    # the first tune with voices opens its Voices view by itself; and
+    # whether that has happened for this account
+    "voices_open_self": (True, False, None),
+    "voices_opened": (True, False, None),
+    # the web Genres list also lists game, group and party names
+    "genre_names_web": (True, False, None),
+    # the three-step first start was finished or skipped
+    "first_run_done": (True, False, None),
+    # Home's "SoniqBoom on your phone" card was dismissed
+    "phone_card_hidden": (True, False, None),
+}
+PREFS_DEFAULTS: dict = {"home_scope": None, "home_start_hidden": False,
+                        "view_scope": None, "autoplay": True,
+                        "voices_open_self": True, "voices_opened": False,
+                        "genre_names_web": False, "first_run_done": False,
+                        "phone_card_hidden": False}
+
+
+def _pref_ok(key, value) -> bool:
+    allowed = PREFS.get(key)
+    if allowed is None:
+        return False
+    # (``True == 1``: a bool key takes a real bool only, a str key a str)
+    return any(value is a if (a is None or isinstance(a, bool)) else
+               (type(value) is type(a) and value == a) for a in allowed)
+
+
+def normalize_prefs(raw) -> dict | None:
+    """A stored ``prefs`` value as the record keeps it: only the keys and
+    values ``PREFS`` allows, defaults left out; None when nothing is left."""
+    if not isinstance(raw, dict):
+        return None
+    out = {k: v for k, v in raw.items()
+           if isinstance(k, str) and _pref_ok(k, v) and v is not None
+           and v != PREFS_DEFAULTS.get(k, object())}
+    return out or None
+
+
+def check_prefs_patch(patch) -> dict:
+    """``patch`` (a ``PUT /api/me/prefs`` body) if every key and value is
+    allowed — else ValueError naming the first that isn't."""
+    if not isinstance(patch, dict):
+        raise ValueError("prefs: an object of preferences")
+    for k, v in patch.items():
+        if k not in PREFS:
+            raise ValueError(f"prefs: unknown preference {k!r}")
+        if not _pref_ok(k, v):
+            raise ValueError(f"prefs: {k} cannot be {v!r}")
+    return dict(patch)
+
+
+def prefs_view(prefs: dict | None) -> dict:
+    """Every preference with its value (the defaults filled in)."""
+    return {**PREFS_DEFAULTS, **(prefs or {})}
 
 
 def _opt_str(v) -> str | None:

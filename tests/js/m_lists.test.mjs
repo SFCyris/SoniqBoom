@@ -111,9 +111,10 @@ const fnOf = (name) => {
   assert.ok(m, `${name} not found`);
   return m[0];
 };
-const crumbFns = (crumb) => new Function('crumb',
+// (``allScope``: All's View params — library.js; {} for Everything)
+const crumbFns = (crumb, allScope = {}) => new Function('crumb', 'allScope',
   `${['isAlbumCrumb', 'crumbFilter', 'crumbOrdered', 'listSource'].map(fnOf).join('')}
-   return { isAlbumCrumb, crumbFilter, crumbOrdered, listSource };`)(crumb);
+   return { isAlbumCrumb, crumbFilter, crumbOrdered, listSource };`)(crumb, allScope);
 
 test("an album's tracks come, and play, in album order; its shuffle and other groups' lists without it", () => {
   const album = crumbFns({ field: 'album', value: 'Ordered Album', label: 'Ordered Album', count: 12 });
@@ -150,7 +151,7 @@ test("an album's page asks for album order, in list rows; play from here and Pla
 
 test('Back from a group shows the list kept when it was opened, with no request', () => {
   const open = LIB.match(/function openGroup\(item\) \{[\s\S]*?\n  \}\n/)[0];
-  assert.match(open, /groupSnap = mode === 'groups' && groupAll\.length\s*\? \{ group, all: groupAll, filter: gFilter, scrollTop: root\.scrollTop, stale: false \} : null;/);
+  assert.match(open, /groupSnap = mode === 'groups' && groupAll\.length\s*\? \{ group, all: groupAll, filter: gFilter, scrollTop: root\.scrollTop, stale: false,\s*raw: groupRaw, genre: genreMeta \} : null;/);
   const up = LIB.match(/function up\(\) \{[\s\S]*?\n  \}\n/)[0];
   assert.match(up, /render\(\{ restore: snap \}\);/);
   const restore = LIB.match(/function restoreGroupList\(snap\) \{[\s\S]*?\n  \}\n/)[0];
@@ -187,7 +188,10 @@ test('the filter typed while a group list loads applies when it comes; another c
 
 test('the All list has Play / Shuffle too (E9: every list), its size said once known', () => {
   const paint = LIB.match(/function paintListHead\(n\) \{[\s\S]*?\n  \}\n/)[0];
-  assert.match(paint, /const on = !inFolder\(\) && \(!!crumb \|\| group === 'all'\) && \(n == null \|\| n > 0\);/);
+  assert.match(paint, /const on = !inFolder\(\) && \(!!crumb \|\| group === 'all'\) && \(n == null \|\| n > 0 \|\| none\);/);
+  // (All narrowed by the View, empty: the head stays for its View key, no Play / Shuffle)
+  assert.match(paint, /const none = n === 0 && !crumb && group === 'all' && !inFolder\(\) && !!vs && vs\.shown\(\) && vs\.scope\(\) !== 'all';/);
+  assert.match(paint, /headPlay\.classList\.toggle\('hidden', none\);/);
   assert.match(LIB, /if \(crumb && crumb\.of\) paintListHead\(0\);\s*else paintListHead\(crumb \? crumb\.count : null\);/);
   // (a failed first page hides it only while its list still shows)
   assert.match(LIB, /if \(offset === 0 && gen === viewGen\) \{ paintListHead\(0\); showLoadError\(gen\); \}/);
@@ -218,4 +222,19 @@ test('Back from a playlist shows the list kept when it was opened, with no reque
   assert.match(LIB, /document\.addEventListener\('sb:m-playlists-changed', snapStale\);/);
   const COMMON = readFileSync(new URL('../../soniqboom/frontend/js/mobile/views/_common.js', import.meta.url), 'utf8');
   assert.equal((COMMON.match(/playlistsChanged\(\);/g) || []).length, 2);
+});
+
+test('All, narrowed by the View: its list, count, Play / Shuffle and queue ask with the View\'s q', () => {
+  const q = { q: 'source:collection' };
+  const f = crumbFns(null, q);
+  assert.deepEqual(f.crumbFilter(), q);
+  const src = f.listSource();
+  assert.equal(src.ordered.url, '/api/tracks');
+  assert.deepEqual(src.ordered.params, q);
+  assert.deepEqual(src.shuffle.params, q);
+  // (a copy: the list's params can't change the View's)
+  f.crumbFilter().q = 'x';
+  assert.equal(q.q, 'source:collection');
+  // a group's tracks are never narrowed
+  assert.deepEqual(crumbFns({ field: 'artist', value: 'A', label: 'A' }, q).crumbFilter(), { artist: 'A' });
 });

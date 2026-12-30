@@ -1149,6 +1149,29 @@ def test_a_revoke_while_the_stream_starts_cuts_it(env, server, monkeypatch):
 
 
 @needs_ff
+@pytest.mark.parametrize("codec", ["mp3", "aac"])
+def test_the_encoder_sends_its_first_sound_at_once(codec):
+    """Two seconds of PCM are enough for the first frames: ffmpeg 7.1 first
+    read 4.6 s of it, which is silence for the listener."""
+    p = subprocess.Popen([cs._ffmpeg(), *cs._encoder_args(codec, 192)], stdin=subprocess.PIPE,
+                         stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    got = []
+    th = threading.Thread(target=lambda: got.append(p.stdout.read1(65536)))
+    th.start()
+    try:
+        p.stdin.write(bytes(2 * cs.BYTES_PER_S))         # (left open: more would follow)
+        p.stdin.flush()
+        th.join(10)
+        assert got and got[0]
+    finally:
+        p.kill()
+        th.join(10)
+        p.stdin.close()
+        p.stdout.close()
+        p.wait(10)
+
+
+@needs_ff
 def test_a_track_that_never_starts_is_skipped_and_the_channel_ends(env, server, monkeypatch):
     """A track whose answer never comes (a hung render or remote fetch)
     is given up after OPEN_STALL_S — silence meanwhile — and counts as a failure:

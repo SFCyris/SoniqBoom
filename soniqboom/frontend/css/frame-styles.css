@@ -229,3 +229,14 @@
   box-shadow: var(--fr-lamp-glow);
   pointer-events: none;
 }
+
+/* A track drag over a sidebar playlist (js/playlist/sidebar_drop.js): the row
+   that takes it in an amber outline (amber = engaged). */
+:root[data-ui-style="retro"] .sidebar-playlist-item.drop-over {
+  background: rgba(255,177,43,0.10);
+  box-shadow: inset 0 0 0 1px var(--fr-lamp);
+}
+:root[data-theme="light"][data-ui-style="retro"] .sidebar-playlist-item.drop-over {
+  background: rgba(210,122,0,0.10);
+  box-shadow: inset 0 0 0 1px #d27a00;
+}

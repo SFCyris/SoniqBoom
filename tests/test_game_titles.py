@@ -1461,7 +1461,7 @@ def test_the_worker_forkserver_is_started_and_named_for_the_reaper():
     scanner.prepare_worker_forkserver()
     pid = forkserver._forkserver._forkserver_pid
     assert pid
-    cmd = subprocess.run(["ps", "-o", "command=", "-p", str(pid)], capture_output=True, text=True).stdout
+    cmd = subprocess.run(["ps", "-ww", "-o", "command=", "-p", str(pid)], capture_output=True, text=True).stdout
     assert "multiprocessing.forkserver" in cmd and "'soniqboom'" in cmd
 
 

@@ -543,3 +543,15 @@
   #playlist-panel #playlist-tracks .queue-row.playing .queue-playing-icon::before { animation: none !important; }
   .plx-dropline { transition: none; }
 }
+
+/* A track drag over a playlist in the sidebar (js/playlist/sidebar_drop.js):
+   a row that takes it is outlined in the accent; a smart / imported one that
+   refuses it is struck through (a drop there says why). */
+.sidebar-playlist-item.drop-over {
+  color: var(--text0);
+  background: rgba(240,114,42,0.14);
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+.sidebar-playlist-item.drop-refused { opacity: 0.55; cursor: not-allowed; }
+.sidebar-playlist-item.drop-refused .pl-name { text-decoration: line-through; }
+:root[data-theme="light"] .sidebar-playlist-item.drop-over { background: rgba(180,73,11,0.10); box-shadow: inset 0 0 0 1px #b4490b; }

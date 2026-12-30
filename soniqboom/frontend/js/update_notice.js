@@ -12,8 +12,10 @@
  *    badge, the status line, Check now, the "Check for updates daily"
  *    switch, the steps for this install with a copy button, Upgrade now
  *    (ZIP / git installs) or the Watchtower button (Docker), Skip.
- *  - ``onUpdateEvent(msg)`` (app.js, library WebSocket): ``update_available``
- *    and the upgrade's ``update_progress`` frames.
+ *    Below it, on a ZIP / git install, the players: what the server's own
+ *    check (core/players) is updating, updated, or couldn't.
+ *  - ``onUpdateEvent(msg)`` (app.js, library WebSocket): ``update_available``,
+ *    the upgrade's ``update_progress`` and the players' ``players_update`` frames.
  *
  * Every call is to ``/api/admin/update…`` — admin-only on the server too.
  */
@@ -105,6 +107,33 @@ function _toastRelease(st) {
   el.insertBefore(a, el.querySelector('button'));
 }
 
+// What finishes it where the server can't, in a sentence.
+const _finishDo = (win) => (win ? `open ${_WIN_FINISH}` : 'run bash install.sh in the SoniqBoom folder');
+
+// Does the server update its players itself after an upgrade (core/players)?
+const _playersAuto = (st) => !!(st && st.players && st.players.auto);
+
+// What finishes an upgrade whose release has new players.  The server does it
+// itself unless that is switched off; then install.sh.  Installed by the
+// Windows installer (GET …/update → ``windows``): its Start-menu entry
+// "Finish update (Repair)" does that.
+const _WIN_FINISH = 'Start menu \u203a SoniqBoom \u203a Finish update (Repair)';
+function _finishWords(st) {
+  const win = !!(st && st.windows);
+  const auto = _playersAuto(st);
+  return {
+    toast: auto ? ' Its players are updated in the background — Settings › About shows how far it is.'
+      : win ? ` Open ${_WIN_FINISH} to finish it.`
+      : ' Run bash install.sh in the SoniqBoom folder to finish it.',
+    pending: (to) => (win ? `Open ${_WIN_FINISH} to finish the upgrade to ${to}.`
+      : `Run bash install.sh in the SoniqBoom folder to finish the upgrade to ${to}.`),
+    confirm: auto ? ' SoniqBoom then updates its players in the background, without another restart.'
+      : win ? ` This release also needs ${_WIN_FINISH} afterwards (new system packages or players).`
+      : ' This release also needs bash install.sh to be run afterwards '
+      + '(new system packages or players).',
+  };
+}
+
 function _toastResult(st) {
   const r = st.result;
   if (!r || !r.finished) return;
@@ -113,7 +142,7 @@ function _toastResult(st) {
   _ls(RESULT_KEY, key);
   if (r.status === 'ok') {
     Toast.ok(`SoniqBoom was upgraded to ${r.to}.`
-      + (r.needs_install ? ' Run bash install.sh in the SoniqBoom folder to finish it.' : ''));
+      + (r.needs_install ? _finishWords(st).toast : ''));
   } else {
     Toast.error(_resultText(r));
   }
@@ -139,6 +168,7 @@ export async function initUpdateNotice() {
     _setState(await _api());
   } catch (_) { return; }
   _toastResult(_state);
+  _toastPlayers(_state);
   _toastRelease(_state);
 }
 
@@ -253,15 +283,92 @@ function _render(st) {
     wrap.hidden = !(st.steps || []).length;
     if (avail && !wrap.dataset.opened) { wrap.open = true; wrap.dataset.opened = '1'; }
   }
+  _renderPlayers(st);
   if (st.progress && st.progress.error && !running) {
     _msg(st.progress.error, 'err');
   } else if (!running && st.install_pending && st.result) {
-    _msg(`Run bash install.sh in the SoniqBoom folder to finish the upgrade to ${st.result.to}.`,
-      'info');
+    _msg(_finishWords(st).pending(st.result.to), 'info');
   } else if (!running && st.result && st.result.status !== 'ok'
              && st.result.from === st.version) {
     _msg(_resultText(st.result), 'err');
   }
+}
+
+const _names = (list) => list.map((p) => `${p.key} (${p.label})`).join(', ');
+
+/** The players' status line, rows, hint and button label for ``st.players``. */
+export function playersView(pl, win = false) {
+  const rows = [
+    ...pl.failed.map((p) => `${p.key} (${p.label}): not updated — ${p.error}`),
+    ...pl.pending.map((p) => `${p.key} (${p.label}): ${p.have ? 'an older version' : 'not installed'}`),
+    ...pl.manual.map((p) => `${p.key} (${p.label}): ${p.have || 'not installed'}`
+      + (p.want ? ` — this version of SoniqBoom uses ${p.want}` : '')),
+  ];
+  let status;
+  if (pl.state === 'waiting') status = 'The players are checked shortly after the start.';
+  else if (pl.state === 'checking') status = 'Checking the players…';
+  else if (pl.state === 'updating' && pl.current) {
+    status = `Updating ${pl.current.key} (${pl.current.label})… This can take a few minutes; `
+      + 'everything else keeps playing.';
+  } else if (pl.state === 'stopped') {
+    status = 'The check was interrupted. It runs again after the next start.';
+  } else if (pl.state === 'error') {
+    status = `The players couldn't be checked: ${pl.error}`;
+  } else {
+    const left = rows.length;
+    status = (pl.updated.length ? `Updated: ${_names(pl.updated)}. ` : '')
+      + (left ? `${left} player${left === 1 ? ' needs' : 's need'} attention:`
+        : (pl.updated.length ? '' : 'All players are up to date.'));
+  }
+  const finish = _finishDo(win);
+  let hint = '';
+  if (pl.state === 'done') {
+    if (pl.manual.length) hint = `What the server can't update itself: ${finish}.`;
+    else if (pl.failed.some((p) => p.install)) hint = `Try again, or ${finish}.`;
+  }
+  const button = pl.failed.length ? 'Try again' : (pl.pending.length ? 'Update players now' : 'Check players');
+  return { status: status.trim(), rows, hint, button, busy: pl.state === 'checking' || pl.state === 'updating' };
+}
+
+const PLAYERS_KEY = 'sb_players_toasted';
+
+/** One notice per set of players the server's check left over — also after an
+ *  update by hand, when nothing else says so. */
+function _toastPlayers(st) {
+  const pl = st && st.players;
+  if (!pl || pl.state !== 'done') return;
+  const left = [...pl.failed.filter((p) => p.install), ...pl.manual];
+  if (!left.length) return;
+  const key = left.map((p) => `${p.key}:${p.want || p.error}`).sort().join('|');
+  if (_ls(PLAYERS_KEY) === key) return;
+  _ls(PLAYERS_KEY, key);
+  Toast.error(`Players that need attention: ${left.map((p) => p.key).join(', ')}. See Settings › About.`);
+}
+
+function _renderPlayers(st) {
+  const box = $('about-players');
+  if (!box) return;
+  const pl = st.players;
+  box.hidden = !pl || pl.state === 'none';
+  if (box.hidden) return;
+  const v = playersView(pl, !!st.windows);
+  $('about-players-status').textContent = v.status;
+  const ul = $('about-players-list');
+  ul.hidden = !v.rows.length;
+  ul.replaceChildren(...v.rows.map((t) => {
+    const li = document.createElement('li');
+    li.textContent = t;
+    return li;
+  }));
+  const hint = $('about-players-hint');
+  hint.hidden = !v.hint;
+  hint.textContent = v.hint;
+  const btn = $('btn-players-update');
+  btn.textContent = v.button;
+  btn.disabled = v.busy;
+  const auto = $('setting-players-auto');
+  auto.checked = !!pl.auto;
+  auto.disabled = false;
 }
 
 async function _skip(version) {
@@ -286,8 +393,7 @@ async function _upgrade() {
     `Upgrade SoniqBoom ${st.version} to ${rel.version}? The release is downloaded from GitHub and `
     + 'checked against its SHA-256, the packages are updated and the server restarts for '
     + 'everyone. If the new version doesn’t start, the previous one is put back.'
-    + (needsInstall ? ' This release also needs bash install.sh to be run afterwards '
-      + '(new system packages or players).' : ''),
+    + (needsInstall ? _finishWords(st).confirm : ''),
     { title: 'Upgrade SoniqBoom', okLabel: 'Upgrade' });
   if (!ok) return;
   // (the server restarts: unsaved Settings forms are asked about — admin.js)
@@ -330,6 +436,17 @@ function _wire() {
   $('setting-update-check')?.addEventListener('change', async (e) => {
     try {
       _render(await _api('/settings', { method: 'PUT', body: JSON.stringify({ check: e.target.checked }) }));
+    } catch (err) { _msg(err.message, 'err'); e.target.checked = !e.target.checked; }
+  });
+  $('btn-players-update')?.addEventListener('click', async (e) => {
+    e.target.disabled = true;
+    try {
+      await _api('/players', { method: 'POST' });        // (its frames draw the rest)
+    } catch (err) { _msg(err.message, 'err'); e.target.disabled = false; }
+  });
+  $('setting-players-auto')?.addEventListener('change', async (e) => {
+    try {
+      _render(await _api('/settings', { method: 'PUT', body: JSON.stringify({ players: e.target.checked }) }));
     } catch (err) { _msg(err.message, 'err'); e.target.checked = !e.target.checked; }
   });
   $('btn-update-skip')?.addEventListener('click', () => {
@@ -382,6 +499,13 @@ export async function onUpdateEvent(msg) {
   if (msg.event === 'update_available') {
     await initUpdateNotice();
     if ($('about-update') && !$('about-update').hidden) loadUpdatePanel();
+    return;
+  }
+  if (msg.event === 'players_update') {
+    if (!_state || !msg.players) return;
+    _setState({ ..._state, players: msg.players });
+    _toastPlayers(_state);
+    _renderPlayers(_state);
     return;
   }
   if (msg.event !== 'update_progress') return;

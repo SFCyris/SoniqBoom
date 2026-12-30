@@ -268,12 +268,15 @@ async def test_a_first_page_reads_only_as_far_as_it_needs_and_the_rest_follows(s
     monkeypatch.setattr(search_sets, "RANK_SLICE", 16)
     monkeypatch.setattr(search_sets, "MERGE_SLICE", 10)
     async with _client() as c:
-        # a preview-sized page: every member scored, the merged order read 10 rows deep
+        # a preview-sized page: every member scored, the merged order read as
+        # deep as the prominent head (``search_rank.HEAD`` rows: the first
+        # rows are re-sorted among lexical ties per account), not further
+        monkeypatch.setattr(search_rank, "HEAD", 30)
         j = (await c.get("/api/search/page", params={"q": "crack", "limit": 8})).json()
         rset = s._result_sets[j["rs"]]
         o = rset.orders[(search_sets.RANK, False)]
         n = j["total"]
-        assert n > 100 and o.pos == n and o.ids is None and len(o.out) == 10
+        assert n > 100 and o.pos == n and o.ids is None and len(o.out) == 30
         want = search_rank.rank(s, set(rset.ids), ["crack"])
         assert [t["id"] for t in j["tracks"]] == want[:8]
         # a deeper page reads on; a list page finishes the order in the background

@@ -387,7 +387,7 @@ function _showPreview(tracks, stations = [], total = null, fix = null, names = n
     }
 
     row.addEventListener('click', () => {
-      Player.setQueue([t], 0);
+      Player.setQueue([t], 0, { oneOff: true });   // (on its own: no autoplay after it)
       _hidePreview();
       // Also do a full search to populate the library
       query(input.value);
@@ -409,6 +409,11 @@ function _showPreview(tracks, stations = [], total = null, fix = null, names = n
         ? `${total.toLocaleString()} matches — ↵ all results · ↓ to play a row`
         : '↵ full results · ↓ to play a row');
   if (named) hint.textContent = hint.textContent.replace('↓ to play a row', '↓ to open or play a row');
+  // (how the matches split — "12 in my music · 31 online" — once its counts
+  // are in: _paintPreviewCounts)
+  if (!stationsFirst && _lastCountsText != null && _lastCountsText === _lastTracksText && _lastCountsLine) {
+    _appendPreviewCounts(hint, _lastCountsLine);
+  }
   dd.appendChild(hint);
 
   // Restore a preserved keyboard selection (same-list re-render), else anchor
@@ -632,6 +637,8 @@ let _lastTracksText = null;   // the text _lastTracks answer
 let _lastFix = null;          // _lastTracks' answer when it holds near matches (corrected)
 let _lastNames = null;        // the artists and albums _lastTracksText names (/api/search/names)
 let _exactFor = null;         // the text "Only exact matches" was asked for (no near matches)
+let _lastCountsText = null;   // the text _lastCountsLine counts
+let _lastCountsLine = '';     // "12 in my music · 31 online" (Library.searchCounts), '' for none
 let _curStations = [];
 
 // Station matches come from the Radio Browser directory (a third party), so
@@ -718,6 +725,7 @@ async function _quickSearch(text, exact = false) {
       _lastFix = j && j.corrected ? j : null;
       _lastNames = names;
       _showPreview(_lastTracks, _curStations, _lastTotal, _lastFix, _lastNames);
+      if (_lastTotal && !_inStationsView()) _paintPreviewCounts(gen, (j && j.corrected_q) || text);
     }
   } catch (err) {
     if (err && err.name === 'AbortError') return;
@@ -725,6 +733,32 @@ async function _quickSearch(text, exact = false) {
   } finally {
     if (_quickAbort === ctl) _quickAbort = null;
   }
+}
+
+// The preview's footer line gets the counts line of the search — the same
+// two counts the results header shows (Library.searchCounts: only while the
+// account has music of both kinds; '' otherwise).  A reply for an older
+// keystroke is dropped (``_searchGen``).
+function _paintPreviewCounts(gen, text) {
+  const counts = Library.searchCounts;
+  if (typeof counts !== 'function') return;
+  counts(text).then((line) => {
+    if (gen !== _searchGen) return;
+    _lastCountsText = _lastTracksText;
+    _lastCountsLine = line || '';
+    if (!line || !_previewDropdown) return;
+    const hint = _previewDropdown.querySelector('.sp-hint, .sp-more');
+    if (hint) _appendPreviewCounts(hint, line);
+  }).catch(() => {});
+}
+function _appendPreviewCounts(hint, line) {
+  let c = hint.querySelector('.sp-counts');
+  if (!c) {
+    c = document.createElement('span');
+    c.className = 'sp-counts';
+    hint.appendChild(c);
+  }
+  c.textContent = ` \u00b7 ${line}`;
 }
 
 // ── Event handlers ──────────────────────────────────────────────────────────

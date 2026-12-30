@@ -207,6 +207,7 @@ export function mountSearch(root, ctx) {
       <div class="m-search-applied" id="m-search-applied" role="group" aria-label="Filters applied" hidden></div>
     </div>
     <div class="m-search-count hidden" id="m-search-count" aria-live="polite"></div>
+    <div class="m-search-split" id="m-search-split" hidden></div>
     <div id="m-search-fix" hidden></div>
     <div class="m-search-names" id="m-search-names" role="group" aria-label="Artists and albums" hidden></div>
     <ul class="m-list" id="m-search-list"></ul>
@@ -238,6 +239,30 @@ export function mountSearch(root, ctx) {
   const appliedEl = root.querySelector('#m-search-applied');
   const listEl  = root.querySelector('#m-search-list');
   const countEl = root.querySelector('#m-search-count');
+  // How the matches split between the account's own music and the online
+  // collections ("12 in my music · 31 online": scope_key.js searchCounts —
+  // only while the account has both, and the search names no ``source:``);
+  // near matches shown: the counts of the search they came from.  A search
+  // is never narrowed by the View: this line says it instead.
+  const splitEl = root.querySelector('#m-search-split');
+  let _splitSeq = 0;
+  function paintSplit(st, mySeq) {
+    const vs = ctx.viewScope;
+    const q = (st.fix && st.fix.corrected_q) || st.q;
+    if (!vs || !st.total || !q) { splitEl.hidden = true; return; }
+    if (splitEl.dataset.q === q) { splitEl.hidden = !splitEl.textContent; return; }
+    splitEl.dataset.q = q;
+    splitEl.textContent = '';
+    splitEl.hidden = true;
+    const my = ++_splitSeq;
+    // (the View's state read first: whether the account has both kinds)
+    vs.ready().then(() => vs.searchCounts(q)).then((line) => {
+      if (my !== _splitSeq || mySeq !== _seq || splitEl.dataset.q !== q) return;
+      splitEl.textContent = line || '';
+      splitEl.hidden = !line;
+      if (line && pager && pager.st.total) { measureChrome(); vl.render(true); }
+    }, () => {});
+  }
   const introEl = root.querySelector('#m-search-intro');
   const empty   = root.querySelector('#m-search-empty');
   const fixEl   = root.querySelector('#m-search-fix');
@@ -368,6 +393,7 @@ export function mountSearch(root, ctx) {
     countEl.textContent = `${countNoun(st.total, 'match', 'matches')}${sc}`
       + (st.total > 1 ? ` · ${_order(st)}` : '');
     countEl.classList.toggle('hidden', !st.total);
+    paintSplit(st, _seq);
     // Near matches shown (search_help.js): the line saying so, "Only exact matches".
     const fixed = st.total ? correctedText(st.fix) : null;
     fixEl.replaceChildren();
@@ -870,6 +896,10 @@ export function mountSearch(root, ctx) {
     empty.classList.add('hidden');
     delete empty.dataset.kind;
     countEl.classList.add('hidden');
+    splitEl.hidden = true;
+    splitEl.textContent = '';
+    splitEl.dataset.q = '';
+    _splitSeq++;
     fixEl.hidden = true;
     namesEl.hidden = true;
     namesEl.replaceChildren();

@@ -268,47 +268,55 @@
           <figure class="term type">
             <div class="term-bar"><i></i><i></i><i></i><span class="t">install · Docker Compose</span>
               <button class="term-copy" type="button" aria-label="Copy the commands"><svg class="i" aria-hidden="true"><use href="icons.svg#copy"/></svg><span>Copy</span></button></div>
-<pre><span class="ln"><span class="p">$</span>git clone https://github.com/SFCyris/SoniqBoom.git</span><span class="ln"><span class="p">$</span>cd SoniqBoom</span><span class="ln"><span class="p">$</span>docker compose up -d</span><span class="ln"><span class="p">$</span>docker compose exec soniqboom \</span><span class="ln">    soniqboom-setadm --setup-admin<span class="cursor"></span></span></pre>
+<pre><span class="ln"><span class="p">$</span>git clone https://github.com/SFCyris/SoniqBoom.git</span><span class="ln"><span class="p">$</span>cd SoniqBoom</span><span class="ln"><span class="p">$</span>docker compose up -d   <span class="c"># pulls the image</span></span><span class="ln"><span class="p">$</span>docker compose logs soniqboom 2&gt;&amp;1 \</span><span class="ln">    | grep "First-run setup code"   <span class="c"># the setup link</span><span class="cursor"></span></span></pre>
           </figure>
           <ul class="notes">
             <li><svg class="i" aria-hidden="true"><use href="icons.svg#music"/></svg><span><b>Music</b> goes in <code>./music</code> (or edit that line in <code>docker-compose.yml</code>). It mounts read-only at <code>/music</code>.</span></li>
             <li><svg class="i" aria-hidden="true"><use href="icons.svg#shield"/></svg><span><b>Everything else</b> lives in the <code>/data</code> volume and survives updates.</span></li>
             <li><svg class="i" aria-hidden="true"><use href="icons.svg#chip"/></svg><span>The image ships ffmpeg, every renderer and a General MIDI SoundFont.</span></li>
+            <li><svg class="i" aria-hidden="true"><use href="icons.svg#key"/></svg><span><b>No terminal?</b> <code>SONIQBOOM_ADMIN_USER</code> and a password file (<code>SONIQBOOM_ADMIN_PASSWORD_FILE</code>, a Docker secret) in <code>docker-compose.yml</code> create the admin at the first start.</span></li>
           </ul>
         </div>
 
         <figure class="term">
           <div class="term-bar"><i></i><i></i><i></i><span class="t">update</span>
             <button class="term-copy" type="button" aria-label="Copy the commands"><svg class="i" aria-hidden="true"><use href="icons.svg#copy"/></svg><span>Copy</span></button></div>
-<pre><span class="ln"><span class="p">$</span>git pull</span><span class="ln"><span class="p">$</span>docker compose up -d --build   <span class="c"># no rescan: /data is kept</span></span></pre>
+<pre><span class="ln"><span class="p">$</span>docker compose pull</span><span class="ln"><span class="p">$</span>docker compose up -d   <span class="c"># no rescan: /data is kept</span></span></pre>
         </figure>
 
         <div class="more">
-          <a href="reference.html#ref-docker-update"><svg class="i" aria-hidden="true"><use href="icons.svg#book"/></svg>Update a prebuilt image or the HTTPS setup</a>
+          <a href="reference.html#ref-docker-admin"><svg class="i" aria-hidden="true"><use href="icons.svg#book"/></svg>The admin from <code>docker-compose.yml</code>, with a secret</a>
+          <a href="reference.html#ref-docker-update"><svg class="i" aria-hidden="true"><use href="icons.svg#book"/></svg>Update, build from source, or the HTTPS setup</a>
           <a href="reference.html#ref-https"><svg class="i" aria-hidden="true"><use href="icons.svg#lock"/></svg>HTTPS on your own domain (Caddy)</a>
           <a href="reference.html#ref-docker-data"><svg class="i" aria-hidden="true"><use href="icons.svg#book"/></svg>What <code>/data</code> keeps</a>
         </div>
       </div>
+
     </div>
 
     <h3>First run</h3>
     <ol class="flow">
       <li><div class="node" data-n="1"><svg class="i" aria-hidden="true"><use href="icons.svg#key"/></svg></div>
-        <div class="txt"><h4>Create the admin</h4><p>The installer asks. Or open the page and enter the one-time <b>setup code</b> from the log.</p></div></li>
+        <div class="txt"><h4>Create the admin</h4><p>The installer asks. Or open the <b>setup link</b> from the log: the setup page, code filled in.</p></div></li>
       <li><div class="node" data-n="2"><svg class="i" aria-hidden="true"><use href="icons.svg#user"/></svg></div>
-        <div class="txt"><h4>Sign in</h4><p><code>http://localhost:8080</code></p></div></li>
-      <li><div class="node" data-n="3"><svg class="i" aria-hidden="true"><use href="icons.svg#gear"/></svg></div>
-        <div class="txt"><h4>Open Settings</h4><p>The gear, top right.</p></div></li>
-      <li><div class="node" data-n="4"><svg class="i" aria-hidden="true"><use href="icons.svg#folder"/></svg></div>
-        <div class="txt"><h4>Add music</h4><p><b>Music folders</b>: a local path (<b>Browse…</b>), <b>Add /music</b> on Docker, or a network share.</p></div></li>
-      <li><div class="node" data-n="5"><svg class="i" aria-hidden="true"><use href="icons.svg#scan"/></svg></div>
-        <div class="txt"><h4>Scan &amp; play</h4><p>About 2 minutes per 50,000 tracks. Progress shows in the header; click it to open Settings. A path the server can't use is refused with the reason.</p></div></li>
+        <div class="txt"><h4>Sign in</h4><p><code>http://localhost:8080</code> opens on Home's <b>First start</b>.</p></div></li>
+      <li><div class="node" data-n="3"><svg class="i" aria-hidden="true"><use href="icons.svg#folder"/></svg></div>
+        <div class="txt"><h4>Add music</h4><p>A path (<b>Browse…</b>), <b>Add /music</b> on Docker, or a network share. It scans at once.</p></div></li>
+      <li><div class="node" data-n="4"><svg class="i" aria-hidden="true"><use href="icons-a.svg#sparkle"/></svg></div>
+        <div class="txt"><h4>What do you listen to?</h4><p>C64, Amiga, Consoles, PC and AdLib, or <b>Just my own music</b>.</p></div></li>
+      <li><div class="node" data-n="5"><svg class="i" aria-hidden="true"><use href="icons.svg#play"/></svg></div>
+        <div class="txt"><h4>Press play</h4><p>A first tune of what you picked, in Track Info — with its piano roll or voices, where it has them.</p></div></li>
     </ol>
+    <ul class="notes a-notes-2">
+      <li><svg class="i" aria-hidden="true"><use href="icons.svg#info"/></svg><span><b>First start</b> shows for an admin while the server has no music folder of its own. Every step has <b>Skip</b>; <b>Set up again</b> at the foot of Home runs it once more.</span></li>
+      <li><svg class="i" aria-hidden="true"><use href="icons.svg#scan"/></svg><span><b>Scan:</b> about 2 minutes per 50,000 tracks. Progress shows in the header; click it to open Settings. A path the server can't use is refused with the reason.</span></li>
+    </ul>
 
     <div class="callout"><svg class="i" aria-hidden="true"><use href="icons.svg#info"/></svg>
-      <span><b>Setup code.</b> Until an admin exists, SoniqBoom shows only the setup page. The code is in the log (<code>run.sh</code> shows it too) and works for 24 hours.</span></div>
+      <span><b>Setup code.</b> Until an admin exists, SoniqBoom shows only the setup page. The log line with the code has a link that fills it in — <code>http://localhost:8080/#setup=…</code> (<code>run.sh</code> shows that link too). Where Docker maps another host port, use that port. It works for 24 hours.</span></div>
     <div class="more">
-      <a href="reference.html#ref-setup-code"><svg class="i" aria-hidden="true"><use href="icons.svg#book"/></svg>Setup code, rate limits and <code>setup-admin.sh</code></a>
+      <a href="reference.html#ref-setup-code"><svg class="i" aria-hidden="true"><use href="icons.svg#book"/></svg>Setup code and link, rate limits and <code>setup-admin.sh</code></a>
+      <a href="reference.html#ref-first-start"><svg class="i" aria-hidden="true"><use href="icons.svg#book"/></svg>First start, step by step</a>
     </div>
   </section>
 
@@ -316,20 +324,76 @@
     <h2 class="sec"><span class="num">03</span>Browse your library</h2>
     <p class="sec-sub short">Many ways in, one click to play — and Back always returns you to where you were.</p>
     <ul class="facts">
-      <li><svg class="i" aria-hidden="true"><use href="icons-a.svg#keyboard"/></svg><b>1</b>–<b>6</b> switch views</li>
+      <li><svg class="i" aria-hidden="true"><use href="icons-a.svg#keyboard"/></svg><b>0</b> Home · <b>1</b>–<b>6</b> views</li>
       <li><svg class="i" aria-hidden="true"><use href="icons.svg#play"/></svg><b>P</b> play all · <b>⇧P</b> shuffle</li>
       <li><svg class="i" aria-hidden="true"><use href="icons-a.svg#locate"/></svg><b>G</b> finds what's playing</li>
       <li><svg class="i" aria-hidden="true"><use href="icons-a.svg#repeat"/></svg>Back keeps your place</li>
     </ul>
 
+    <h3 id="home">Home</h3>
+    <p class="a-line">SoniqBoom opens on <b>Home</b>: what you played last, things to try, radio and what's new, in rows that scroll sideways.</p>
+    <div class="fig-2">
+      <figure>
+        <div class="frame"><div class="chrome"><i></i><i></i><i></i></div>
+          <img src="img/73-home-retro.png" alt="Home in the Retro hi-fi style, dark theme: Good evening, Demo with the date, 448,347 tunes and 988 added this week, the My music, Online collections and Everything keys with the Everything lamp lit amber, Shuffle everything and Search keys; Continue where you left off with a display window reading Paused here, Amazing Grace, a segmented bar at 0:45 with 3:03 left and a Resume key, then cards for an album, a composer and an album; Start here with Watch a SID play, Solo a voice, Follow the pattern, Scene radio, live and Your own music; and the Radio row with Library Radio, Deep cuts, then Amiga, C64, Console, Atari ST and AdLib stations, the C64 card raised under the pointer with its ▶ key and the row's › key showing" width="2432" height="1846" loading="lazy"></div>
+        <figcaption><b>Retro hi-fi</b>, dark theme.</figcaption>
+      </figure>
+      <figure>
+        <div class="frame"><div class="chrome"><i></i><i></i><i></i></div>
+          <img src="img/73b-home-retro-light.png" alt="The same Home in the Retro hi-fi style, light theme: the keys on a light panel with the Everything lamp lit, the resume card's dark display window, and a Radio card raised under the pointer with its ▶ key" width="2432" height="1846" loading="lazy"></div>
+        <figcaption><b>Retro hi-fi</b>, light theme.</figcaption>
+      </figure>
+    </div>
+    <div class="a-views reveal">
+      <div><b>Continue where you left off</b><span>The resume card, then albums, composers and folders you played.</span></div>
+      <div><b>Start here</b><span>One click each: a SID on the piano roll, a voice solo, a module's pattern, scene radio, compo winners, your own music.</span></div>
+      <div><b>Radio</b><span>Library Radio from your whole library, Deep cuts from your plays, C64, Amiga, Console … stations that shuffle a platform's tunes, and internet stations, live.</span></div>
+      <div><b>Rediscover</b><span>On this day, compo winners you haven't played, forgotten favourites, more by composers you play.</span></div>
+      <div><b>Recently added to your folders</b><span>The newest albums and folders of your own music.</span></div>
+      <div><b>New in the online collections</b><span>The newest tunes of HVSC, Modland, Aminet and scene.org.</span></div>
+      <div><b>Most played · Top rated</b><span>Your plays and your ratings.</span></div>
+    </div>
+    <ul class="notes a-notes-2">
+      <li><svg class="i" aria-hidden="true"><use href="icons-a.svg#filter"/></svg><span><b>My music · Online collections · Everything</b> narrows every row but Continue and the live stations. Remembered for your account, on every device.</span></li>
+      <li><svg class="i" aria-hidden="true"><use href="icons-a.svg#repeat"/></svg><span><b>Sideways:</b> with a mouse, <b>‹</b> <b>›</b> appear on the row under the pointer; a trackpad scrolls sideways; on touch, swipe.</span></li>
+      <li><svg class="i" aria-hidden="true"><use href="icons.svg#play"/></svg><span><b>Resume</b> plays the paused queue where it stopped — <em>Paused here</em> for this browser, <em>Paused on …</em> for another device.</span></li>
+      <li><svg class="i" aria-hidden="true"><use href="icons-a.svg#compass"/></svg><span><b>A card</b> opens its album, composer or folder; <b>▶</b> plays. Right-click a card for its menu.</span></li>
+      <li><svg class="i" aria-hidden="true"><use href="icons-a.svg#list"/></svg><span><b>Drag</b> a track, album or folder card into an open playlist or the Queue panel.</span></li>
+      <li><svg class="i" aria-hidden="true"><use href="icons-a.svg#locate"/></svg><span><b>Back to Home:</b> <b>Home</b> in the sidebar, the logo, or <span class="kbd">0</span>. gear → <b>Appearance</b> → <b>Open on</b>: Home or <b>The last view</b>, per browser.</span></li>
+      <li><svg class="i" aria-hidden="true"><use href="icons-a.svg#phone"/></svg><span><b>SoniqBoom on your phone:</b> a card with a QR code of this server's address and the Subsonic apps, until <b>Hide</b>.</span></li>
+    </ul>
+    <div class="fig-2 d-lp-home">
+      <figure>
+        <div class="frame"><div class="chrome"><i></i><i></i><i></i></div>
+          <img src="img/74-home-modern.png" alt="Home in the Modern style: the greeting, the My music, Online collections and Everything switch with Everything chosen, an orange Shuffle everything key and Search, the resume card with Amazing Grace paused at 0:45 and an orange Resume key, the Start here tiles tagged PIANO, VOICES, PATTERN and LIVE, and the Radio row with Library Radio, Deep cuts and the platform stations, an orange ▶ on the C64 card and a round › key over its last card" width="2432" height="1846" loading="lazy"></div>
+        <figcaption><b>Modern</b>.</figcaption>
+      </figure>
+      <figure class="d-port">
+        <div class="frame"><img src="img/75-mobile-home-retro.png" alt="Home on the phone page: HOME on the top bar's display, the Home key lit first among All, Folders and Artists, the greeting with 448,347 tunes and 988 added this week, the My music, Online and All keys with All lit, the resume card for Amazing Grace with a Resume key, a wide Shuffle everything key, the Recent row with ▶ on each card, and Start here below" width="1170" height="2532" loading="lazy"></div>
+        <figcaption>On the <a href="#mobile">phone</a>.</figcaption>
+      </figure>
+    </div>
+    <div class="a-keys reveal" aria-label="Keyboard on Home">
+      <div><span class="kbd">←</span> <span class="kbd">→</span><span>card to card</span></div>
+      <div><span class="kbd">↑</span> <span class="kbd">↓</span><span>row to row</span></div>
+      <div><span class="kbd">Enter</span><span>open or play the card</span></div>
+      <div><span class="kbd">Space</span><span>play the card</span></div>
+      <div><span class="kbd">F2</span><span>the card's other keys</span></div>
+      <div><span class="kbd">Esc</span><span>back to the card</span></div>
+    </div>
+    <div class="more">
+      <a href="reference.html#ref-home"><svg class="i" aria-hidden="true"><use href="icons.svg#book"/></svg>Home: each row, the switch, keys and drag</a>
+    </div>
+
     <h3>Ways in</h3>
     <div class="a-views reveal">
+      <div><b><a href="#home">Home</a></b><span>Rows to pick up, try and rediscover.</span><kbd class="kbd">0</kbd></div>
       <div><b>All Tracks</b><span>Everything, loaded as you scroll.</span><kbd class="kbd">1</kbd></div>
       <div><b>Folders</b><span>Your music folders and shares, folder by folder.</span></div>
       <div><b>Artists</b><span>Each name with its number of tracks.</span><kbd class="kbd">2</kbd></div>
       <div><b>Album Artists</b><span>Grouped by the album artist tag.</span><kbd class="kbd">3</kbd></div>
-      <div><b>Albums</b><span><b>⊞</b> switches to a cover grid.</span><kbd class="kbd">4</kbd></div>
-      <div><b>Genres</b><span>Every genre a track lists.</span><kbd class="kbd">5</kbd></div>
+      <div><b>Albums</b><span>A cover grid, newest first; <b>☰</b> switches to a list, <b>⊞</b> back.</span><kbd class="kbd">4</kbd></div>
+      <div><b>Genres</b><span>The genres your tracks name, of two tracks or more; <b>Show all</b> adds the rest.</span><kbd class="kbd">5</kbd></div>
       <div><b>Years</b><span>Digits filter this list.</span><kbd class="kbd">6</kbd></div>
       <div><b>Scene</b><span>Composers, games, parties, chips … (with retro tunes)</span></div>
       <div><b>Galaxy</b><span>Your formats as constellations.</span></div>
@@ -371,7 +435,7 @@
           <span class="a-btn ghost">← Back<i class="a-pin">2</i></span>
         </div>
         <div class="a-mock-body">
-          <div class="a-rail"><i class="a-pin">3</i><span>#</span><span>A</span><span>B</span><span class="on">C</span><span>D</span><span>E</span><span>…</span><span>L</span><span>M</span><span>…</span><span>W</span><span>Z</span></div>
+          <div class="a-rail"><i class="a-pin">3</i><span>A</span><span>B</span><span class="on">C</span><span>D</span><span>E</span><span>…</span><span>L</span><span>M</span><span>…</span><span>W</span><span>Z</span><span>#</span></div>
           <div class="a-rows">
             <div class="a-row th"><span>Title</span><span>Artist</span><span>Year</span><span>Type</span></div>
             <div class="a-row"><span>Commando</span><span>Rob Hubbard</span><span>1985</span><span><em>SID</em></span></div>
@@ -391,9 +455,9 @@
       <ol class="a-legend">
         <li><b>Play all · Shuffle</b> on every track list — genre, artist, album, folder, search, smart view. <span class="kbd">P</span> / <span class="kbd">Shift</span>+<span class="kbd">P</span>.</li>
         <li><b>Back</b> returns the list as you left it: scroll, selection, filter text, grid or list.</li>
-        <li><b>A–Z rail</b> on long lists sorted by name — click a letter to jump; <b>#</b> is digits and signs.</li>
-        <li><b>Now playing</b> wears a small equalizer. <b>◎ Locate</b> on the player bar, or <span class="kbd">G</span>, scrolls back to it.</li>
-        <li><b>Right-click</b> a track: play, queue, save audio, rate, pivot to its artist, album or folder, get info. A selection gets play, queue, add to playlist, share, save audio and get info.</li>
+        <li><b>A–Z rail</b> on long lists sorted by name — click a letter to jump; <b>#</b>, at the foot, is digits and signs.</li>
+        <li><b>Now playing</b> wears a small equalizer. <b>◎ Locate</b> on the player bar, or <span class="kbd">G</span>, scrolls back to it. Hover a row for its <b>▶</b>: one click plays from there.</li>
+        <li><b>Right-click</b> a track: play, queue, <b>Radio from here</b>, <b>More like this</b>, <b>Copy link</b>, save audio, rate, pivot to its artist, album or folder, get info. A selection gets play, queue, add to playlist, share, save audio and get info.</li>
         <li><b>Select</b> with <span class="kbd">⌘</span>/<span class="kbd">Ctrl</span>- or <span class="kbd">Shift</span>-click; the bar plays, queues, adds to a playlist or saves.</li>
       </ol>
     </div>
@@ -430,6 +494,31 @@
       <a href="reference.html#ref-track-menu"><svg class="i" aria-hidden="true"><use href="icons.svg#book"/></svg>The right-click menu</a>
       <a href="reference.html#ref-sort-columns"><svg class="i" aria-hidden="true"><use href="icons.svg#book"/></svg>Select, sort and columns</a>
       <a href="reference.html#ref-multi-values"><svg class="i" aria-hidden="true"><use href="icons.svg#book"/></svg>Several values in one tag</a>
+    </div>
+
+    <h3 id="view-scope">My music · Online · All</h3>
+    <div class="a-views reveal">
+      <div><b>View</b><span><b>My music · Online · All</b>, beside the search box: what the lists show. Remembered for your account.</span></div>
+      <div><b>Sort</b><span>Albums: Recently added, Recently played, Most played, A–Z, Year, Random (<b>↻</b> deals again). Artists, Album Artists and Composers: A–Z, Most tunes, Most played.</span></div>
+      <div><b>Genres</b><span>Real genres. <b>Games, groups, parties</b> adds the game, group and party names.</span></div>
+      <div><b>Radio</b><span><b>◉ Radio</b> beside Shuffle on an album, a composer or a folder: a radio of its tunes.</span></div>
+    </div>
+    <ul class="notes a-notes-2">
+      <li><svg class="i" aria-hidden="true"><use href="icons-a.svg#filter"/></svg><span><b>View</b> narrows All Tracks, the name lists, Scene lists, Recently Added and the sidebar counts. Search looks everywhere, with a line such as <em>24 in my music · 10 online</em>.</span></li>
+      <li><svg class="i" aria-hidden="true"><use href="icons-a.svg#sort"/></svg><span><b>Sort</b> sits beside the filter box and is remembered in this browser, per list. Accented names sort with their letter, other scripts after Z, digits and signs last.</span></li>
+      <li><svg class="i" aria-hidden="true"><use href="icons.svg#info"/></svg><span>The <b>View</b> shows when the account sees both its own music and online collections. Home has its own switch.</span></li>
+      <li><svg class="i" aria-hidden="true"><use href="icons.svg#folder"/></svg><span><b>Empty library:</b> the lists say so, with <b>Open Music folders settings</b> for admins and <em>Scene radio plays now ▶</em> (not in offline mode).</span></li>
+    </ul>
+
+    <h3 id="addresses">Every view has an address</h3>
+    <div class="a-views reveal">
+      <div><b>Address bar</b><span>An album, a composer, a search … each view has its own address: bookmark it, reload it, send it.</span></div>
+      <div><b>Back · Forward</b><span>The browser's keys and the header's <b>← Back</b> walk the views, scroll and filter as you left them.</span></div>
+      <div><b>Copy link</b><span>Right-click a track, or Track Info: its album opens with the track picked. Nothing plays until <b>▶ Play</b>.</span></div>
+    </div>
+    <div class="more">
+      <a href="reference.html#ref-view-scope"><svg class="i" aria-hidden="true"><use href="icons.svg#book"/></svg>View, sorts and the genres switch</a>
+      <a href="reference.html#ref-routes"><svg class="i" aria-hidden="true"><use href="icons.svg#book"/></svg>Addresses, track links and Back</a>
     </div>
 
     <h3>The Library Galaxy</h3>
@@ -532,6 +621,9 @@
     <ul class="notes a-notes-2">
       <li><svg class="i" aria-hidden="true"><use href="icons-a.svg#sort"/></svg><span>Click a column header to sort every match; <b>Best match</b> restores the ranking.</span></li>
       <li><svg class="i" aria-hidden="true"><use href="icons.svg#play"/></svg><span><b>Play all</b> and <b>Shuffle</b> play all of the matches, not just the loaded rows.</span></li>
+      <li><svg class="i" aria-hidden="true"><use href="icons-a.svg#trophy"/></svg><span><b>Originals first:</b> among equal matches near the top, remixes, covers and packs go last; your ratings and plays, your own files and the composer's own tune lift a row.</span></li>
+      <li><svg class="i" aria-hidden="true"><use href="icons-a.svg#star"/></svg><span><b>Top result:</b> a confident match gets a card above the results — <em>Original · Rob Hubbard · SID · 1985</em>, <b>▶</b> and <b>Show all versions</b> (a game: <b>Show the game</b>).</span></li>
+      <li><svg class="i" aria-hidden="true"><use href="icons-a.svg#filter"/></svg><span><b>Counts:</b> <em>24 in my music · 10 online</em> beside the heading and in the preview.</span></li>
     </ul>
     <figure class="a-fig-narrow">
       <div class="frame"><div class="chrome"><i></i><i></i><i></i></div>
@@ -620,11 +712,11 @@
       <li><div class="node" data-n="1"><svg class="i" aria-hidden="true"><use href="icons.svg#play"/></svg></div>
         <div class="txt"><h4>Play anything</h4><p>Any track is the seed.</p></div></li>
       <li><div class="node" data-n="2"><svg class="i" aria-hidden="true"><use href="icons-a.svg#radio"/></svg></div>
-        <div class="txt"><h4>Press 📻</h4><p>The radio button in the player toolbar.</p></div></li>
+        <div class="txt"><h4>Press 📻</h4><p>The radio button in the player toolbar, or right-click → <b>Radio from here</b>.</p></div></li>
       <li><div class="node" data-n="3"><svg class="i" aria-hidden="true"><use href="icons-a.svg#infinity"/></svg></div>
         <div class="txt"><h4>Endless queue</h4><p>Picked by genre, artist, era, tempo and format; refills itself.</p></div></li>
       <li><div class="node" data-n="4"><svg class="i" aria-hidden="true"><use href="icons-a.svg#wave"/></svg></div>
-        <div class="txt"><h4>Radio view</h4><p>Cover with a live oscilloscope, up next, <b>Save as playlist</b>.</p></div></li>
+        <div class="txt"><h4>Radio view</h4><p>Cover with a live oscilloscope, up next, <b>Not this</b>, <b>Save as playlist</b>.</p></div></li>
     </ol>
     <div class="split">
       <figure>
@@ -635,7 +727,8 @@
       <ul class="notes">
         <li><svg class="i" aria-hidden="true"><use href="icons-a.svg#joystick"/></svg><span>A SID radio stays chiptune; a FLAC radio follows the genre. Picks spread across artists.</span></li>
         <li><svg class="i" aria-hidden="true"><use href="icons-a.svg#list"/></svg><span>Click any upcoming entry to jump to it.</span></li>
-        <li><svg class="i" aria-hidden="true"><use href="icons.svg#info"/></svg><span><b>Stop radio</b>, <span class="kbd">Esc</span> or <b>×</b> ends it; queued tracks keep playing. Shuffle stays off meanwhile.</span></li>
+        <li><svg class="i" aria-hidden="true"><use href="icons.svg#info"/></svg><span><span class="kbd">Esc</span> or <b>×</b> closes the view; the radio plays on, with <b>Radio: <i>like “title”</i></b> on the player bar. <b>Stop radio</b>, or the chip's <b>×</b>, ends it; queued tracks keep playing. Shuffle stays off meanwhile.</span></li>
+        <li><svg class="i" aria-hidden="true"><use href="icons-a.svg#infinity"/></svg><span><b>Autoplay:</b> when the queue runs out, a radio like the last track goes on — <em>Autoplay: like “title”</em>, with <b>Turn off</b>. More in <a href="#my-radio">My radio</a>.</span></li>
       </ul>
     </div>
 
@@ -650,6 +743,7 @@
         <li><svg class="i" aria-hidden="true"><use href="icons-a.svg#diamond"/></svg><span>Select one track, press <b>◆</b> in the player toolbar.</span></li>
         <li><svg class="i" aria-hidden="true"><use href="icons-a.svg#list"/></svg><span>Its <b>ten</b> closest matches with a similarity score; click one to play it.</span></li>
         <li><svg class="i" aria-hidden="true"><use href="icons-a.svg#wave"/></svg><span>Tracks played before also compare by loudness contour.</span></li>
+        <li><svg class="i" aria-hidden="true"><use href="icons.svg#play"/></svg><span>Right-click → <b>More like this</b> plays the track and 29 like it, as a list.</span></li>
       </ul>
     </div>
 
@@ -689,7 +783,7 @@
       <li><div class="node" data-n="1"><svg class="i" aria-hidden="true"><use href="icons-c.svg#plus"/></svg></div>
         <div class="txt"><h4>New</h4><p>Sidebar <b>Playlists</b> → <b>+ New</b>, then name it.</p></div></li>
       <li><div class="node" data-n="2"><svg class="i" aria-hidden="true"><use href="icons-c.svg#list"/></svg></div>
-        <div class="txt"><h4>Add tracks</h4><p>Select rows → <b>+ Playlist</b>, right-click → <b>Add to playlist…</b>, or drag rows into the panel.</p></div></li>
+        <div class="txt"><h4>Add tracks</h4><p>Select rows → <b>+ Playlist</b>, right-click → <b>Add to playlist…</b>, or drag rows into the panel or onto a playlist in the sidebar.</p></div></li>
       <li><div class="node" data-n="3"><svg class="i" aria-hidden="true"><use href="icons-c.svg#drag"/></svg></div>
         <div class="txt"><h4>Reorder</h4><p>Drag a row's handle; several selected rows move together.</p></div></li>
       <li><div class="node" data-n="4"><svg class="i" aria-hidden="true"><use href="icons.svg#play"/></svg></div>
@@ -819,12 +913,12 @@
     <div class="fig-2">
       <figure>
         <div class="frame"><div class="chrome"><i></i><i></i><i></i></div>
-          <img src="img/24-stations.png" alt="The Stations view in the Modern style: a now-playing card showing Nectarine Demoscene Radio with its current track, the tuner dial, and the Scene list of demoscene and chiptune stations with codec and stream counts, Nectarine marked as a favourite" width="2880" height="1800"></div>
+          <img src="img/24-stations.png" alt="The Stations view in the Modern style: a now-playing card showing Nectarine Demoscene Radio with its current track, the tuner dial, and the Scene list of demoscene and chiptune stations with codec and stream counts, Nectarine marked as a favourite, and in the player bar the station's live waveform with LIVE and the current track" width="2880" height="1800"></div>
         <figcaption>Modern: now-playing card, dial, station cards.</figcaption>
       </figure>
       <figure>
         <div class="frame"><div class="chrome"><i></i><i></i><i></i></div>
-          <img src="img/24b-stations-retro.png" alt="The same view in the Retro hi-fi style: a tuner with a display showing the station and its current track, TUNED and STEREO lamps, a needle signal meter, the favourites as numbered preset keys with the playing one lit, and a backlit glass dial above the station cards, and the station on a cassette in the player bar's corner" width="2880" height="1800"></div>
+          <img src="img/24b-stations-retro.png" alt="The same view in the Retro hi-fi style: a tuner with a display showing the station and its current track, TUNED and STEREO lamps, a needle signal meter, the favourites as numbered preset keys with the playing one lit, and a backlit glass dial above the station cards, and the station on a cassette in the player bar's corner, with its live waveform in amber and LIVE and the current track over it" width="2880" height="1800"></div>
         <figcaption>Retro hi-fi: a receiver, Favorites on 8 preset keys.</figcaption>
       </figure>
     </div>
@@ -874,6 +968,26 @@
       <a href="reference.html#ref-radio-play"><svg class="i" aria-hidden="true"><use href="icons.svg#book"/></svg>The relay, quality and the phone page</a>
       <a href="reference.html#ref-radio-view"><svg class="i" aria-hidden="true"><use href="icons.svg#book"/></svg>Card, dial and the Retro receiver</a>
       <a href="reference.html#ref-radio-meta"><svg class="i" aria-hidden="true"><use href="icons.svg#book"/></svg>Song titles, covers, <code>radio_art_lookup</code></a>
+    </div>
+
+    <h3 id="my-radio">My radio — stations from your library</h3>
+    <p class="a-line"><b>Stations → My radio</b>: endless radios dealt from your own library, weighted by what you rate, play and ♥.</p>
+    <div class="a-views reveal">
+      <div><b>📻 Library Radio</b><span>Your whole library, from 25 tunes. Under <b>All</b>, three picks in four are your own music.</span></div>
+      <div><b>🔎 Deep cuts</b><span>Tunes you haven't played, by the 20 composers you play most.</span></div>
+      <div><b>🕹️ C64 Radio, Amiga Radio …</b><span>The six largest platforms.</span></div>
+      <div><b>🏆 Compo winners</b><span>Tunes that won their competition.</span></div>
+    </div>
+    <ul class="notes a-notes-2">
+      <li><svg class="i" aria-hidden="true"><use href="icons-c.svg#radio"/></svg><span><b>A card</b> starts its radio and opens the radio view. Home's Radio row starts with Library Radio and Deep cuts.</span></li>
+      <li><svg class="i" aria-hidden="true"><use href="icons-c.svg#queue"/></svg><span><b>Radio: <i>label</i></b> on the player bar while a radio runs: click it for the radio view, <b>×</b> stops the radio. Playing another list or a station ends it too.</span></li>
+      <li><svg class="i" aria-hidden="true"><use href="icons-c.svg#star"/></svg><span><b>♥</b> on the player bar loves a track, for your account; Subsonic apps see it as a star. Radios and mixes play loved tracks more.</span></li>
+      <li><svg class="i" aria-hidden="true"><use href="icons.svg#refresh"/></svg><span><b>Not this</b> in the radio view skips the track and plays it less for 90 days.</span></li>
+      <li><svg class="i" aria-hidden="true"><use href="icons-a.svg#infinity"/></svg><span><b>Autoplay</b> (on): a finite queue you played that runs out goes on as a radio like its last track. Not after a single tune played on its own, after the radio's <b>STOP</b> until you play again, a station, Repeat or the sleep timer, nor on the <code>/multiroom</code> page (its own queue). <b>Turn off</b> in its notice, or gear → <b>Playback</b> → <b>Autoplay</b>.</span></li>
+      <li><svg class="i" aria-hidden="true"><use href="icons-a.svg#filter"/></svg><span>The stations follow your <a href="#view-scope">View</a>: My music, Online or All.</span></li>
+    </ul>
+    <div class="more">
+      <a href="reference.html#ref-radio-mine"><svg class="i" aria-hidden="true"><use href="icons.svg#book"/></svg>My radio, autoplay, ♥ and Not this</a>
     </div>
   </section>
 
@@ -941,6 +1055,9 @@
       <li><svg class="i" aria-hidden="true"><use href="icons.svg#laptop"/></svg><span><b>Media keys</b>, the lock screen and your system's media controls play, pause, skip and seek.</span></li>
       <li><svg class="i" aria-hidden="true"><use href="icons.svg#refresh"/></svg><span><b>No network pause between tracks:</b> the next one is fetched in the last 20 seconds. <b>Crossfade</b> is under <b>⚙ → Playback</b>.</span></li>
       <li><svg class="i" aria-hidden="true"><use href="icons-b.svg#moon"/></svg><span><b>⋯ → Sleep timer:</b> End of this track, or 15, 30 or 60 minutes with a fade-out.</span></li>
+      <li><svg class="i" aria-hidden="true"><use href="icons-c.svg#star"/></svg><span><b>♥</b> beside the title loves the track; <b>Radio: <i>label</i></b> shows while a <a href="#my-radio">radio</a> runs.</span></li>
+      <li><svg class="i" aria-hidden="true"><use href="icons-c.svg#radio"/></svg><span><b>A station</b> draws its sound live under the title: bars scroll in from the right. Paused or silent, the strip is flat; with visualizations off or while casting <span class="badge beta">Beta</span>, it stays empty.</span></li>
+      <li><svg class="i" aria-hidden="true"><use href="icons-b.svg#stems"/></svg><span><b>VOICES</b> key while a tune with voices plays, with <b>PIANO</b> beside it for a SID or <b>PATTERN</b> for a module with a pattern grid: <a href="#np-voices">Voices</a>, the <a href="#np-piano">piano</a> or the <a href="#np-pattern">pattern view</a>. A key lights while its view is open.</span></li>
     </ul>
     </div>
     <div class="more">
@@ -999,6 +1116,8 @@
     <ul class="b-keys">
       <li><span class="kbd">X</span>open Voices for the playing tune</li>
     </ul>
+    <div class="callout"><svg class="i" aria-hidden="true"><use href="icons.svg#info"/></svg>
+      <span><b>Your first tune with voices</b> opens Voices by itself, once per account (a SID opens the Piano). The notice <em>Opened Voices for this tune</em> (or <em>Opened Piano…</em>) has <b>Don’t open by itself</b>.</span></div>
     <ul class="notes">
       <li><svg class="i" aria-hidden="true"><use href="icons-b.svg#stems"/></svg><span><b>A row per voice</b> with <b>M</b> (mute) and <b>S</b> (solo). <b>All voices</b> goes back to the saved render.</span></li>
       <li><svg class="i" aria-hidden="true"><use href="icons.svg#chip"/></svg><span><b>Real mixes, not filters:</b> the tune is rendered again with the other voices off inside the emulation, from the same position.</span></li>
@@ -1029,6 +1148,7 @@
       <li><svg class="i" aria-hidden="true"><use href="icons.svg#chip"/></svg><span><b>Registers:</b> note and cents, frequency, pulse width, waveform bits, ADSR and the filter.</span></li>
       <li><svg class="i" aria-hidden="true"><use href="icons-b.svg#skip"/></svg><span><b>Slow play ½× / ¼×</b> drops the pitch an octave or two. <b>Keep pitch</b> time-stretches instead.</span></li>
       <li><svg class="i" aria-hidden="true"><use href="icons.svg#browser"/></svg><span>The browser reads the registers with its own copy of the SID engine; it needs WebAssembly with SIMD.</span></li>
+      <li><svg class="i" aria-hidden="true"><use href="icons.svg#play"/></svg><span><b>PIANO</b> on the player bar opens it for the playing SID.</span></li>
     </ul>
     <div class="more">
       <a href="reference.html#ref-piano"><svg class="i" aria-hidden="true"><use href="icons.svg#book"/></svg>How the registers are read, catching up, casting</a>
@@ -1046,7 +1166,7 @@
         <figcaption>Illustration: <b>note · instrument · volume · effect</b> per channel.</figcaption>
       </figure>
       <ul class="notes">
-        <li><svg class="i" aria-hidden="true"><use href="icons.svg#info"/></svg><span><b>Open Track Info:</b> ⓘ on the player bar, <span class="kbd">I</span>, a click on the cover, or <b>Get info</b>. <span class="kbd">←</span> <span class="kbd">→</span> step, <span class="kbd">Esc</span> closes.</span></li>
+        <li><svg class="i" aria-hidden="true"><use href="icons.svg#info"/></svg><span><b>Open Track Info:</b> ⓘ on the player bar, <span class="kbd">I</span>, a click on the cover, or <b>Get info</b>. <span class="kbd">←</span> <span class="kbd">→</span> step, <span class="kbd">Esc</span> closes. <b>PATTERN</b> on the player bar opens it at the grid.</span></li>
         <li><svg class="i" aria-hidden="true"><use href="icons-b.svg#grid"/></svg><span><b>Note · instrument · volume · effect</b>, with the pattern order strip to jump anywhere.</span></li>
         <li><svg class="i" aria-hidden="true"><use href="icons-b.svg#meter"/></svg><span><b>Follow</b> keeps the playhead in view; each column glows with its channel's level.</span></li>
         <li><svg class="i" aria-hidden="true"><use href="icons-b.svg#lyrics"/></svg><span><b>Song message</b> shown as written; <b>▶ Scroller</b> plays it as a demoscene scroller.</span></li>
@@ -1133,7 +1253,7 @@
     <div class="b-cards">
       <div class="card"><svg class="i" aria-hidden="true"><use href="icons-b.svg#sliders"/></svg><h4>10 bands</h4><p>32&nbsp;Hz–16&nbsp;kHz, ±12&nbsp;dB in 0.5&nbsp;dB steps. Presets: Flat, Bass Boost, Rock, Pop, Jazz, Classical, Vocal.</p></div>
       <div class="card"><svg class="i" aria-hidden="true"><use href="icons.svg#shield"/></svg><h4>Headroom</h4><p><b>Bypass</b> compares at the same level. <b>Pre-gain</b> makes room for boosts; <b>CLIP</b> lights on overload.</p></div>
-      <div class="card"><svg class="i" aria-hidden="true"><use href="icons-b.svg#meter"/></svg><h4>Volume leveling</h4><p><b>Per album</b> (default), <b>Per track</b>, <b>Auto</b> or <b>Off</b> — ReplayGain tags, or loudness SoniqBoom measures.</p></div>
+      <div class="card"><svg class="i" aria-hidden="true"><use href="icons-b.svg#meter"/></svg><h4>Volume leveling</h4><p><b>Per album</b> (default), <b>Per track</b>, <b>Auto</b> or <b>Off</b> — ReplayGain or Sound Check tags, or loudness SoniqBoom measures.</p></div>
     </div>
     <div class="fig-2">
       <figure>
@@ -1288,6 +1408,7 @@
           <li><svg class="i" aria-hidden="true"><use href="icons.svg#refresh"/></svg><span>Queue, position and shuffle survive a page reload.</span></li>
           <li><svg class="i" aria-hidden="true"><use href="icons-c.svg#sync"/></svg><span>Saved on the server: another device or a Subsonic app can resume it.</span></li>
           <li><svg class="i" aria-hidden="true"><use href="icons-c.svg#star"/></svg><span><b>Ratings:</b> the <b>★</b> column or the right-click stars; each account rates for itself, and Track Info shows the average of every account's once three or more accounts rated the track.</span></li>
+          <li><svg class="i" aria-hidden="true"><use href="icons-c.svg#star"/></svg><span><b>♥</b> on the player bar: your account's loved tracks, a star in Subsonic apps.</span></li>
         </ul>
       </div>
     </div>
@@ -1325,6 +1446,7 @@
         <li><span><span class="c-k wide">Esc</span></span><span>close a panel or overlay</span></li>
       </ul></div>
       <div class="c-kgroup"><h4><svg class="i" aria-hidden="true"><use href="icons.svg#folder"/></svg>Jump to a view</h4><ul>
+        <li><span><span class="c-k">0</span></span><span><a href="#home">Home</a></span></li>
         <li><span><span class="c-k">1</span>–<span class="c-k">6</span></span><span>All Tracks, Artists, Album Artists, Albums, Genres, Years</span></li>
         <li><span><span class="c-k">⌥</span><span class="c-plus">+</span><span class="c-k">1</span>–<span class="c-k">6</span></span><span>History, Most Played, Recently Added, Top Rated, Unplayed, Duplicates</span></li>
         <li><span><span class="c-k">H</span><span class="c-k">D</span></span><span>History · Duplicates</span></li>
@@ -1589,14 +1711,17 @@
       <ul class="notes">
         <li><svg class="i" aria-hidden="true"><use href="icons-d.svg#phone"/></svg><span><b>Opens by itself</b> on a phone or tablet, at <code>/m</code>. A computer with a mouse or trackpad gets the desktop page.</span></li>
         <li><svg class="i" aria-hidden="true"><use href="icons-d.svg#apps"/></svg><span><b>Library · Search · Radio · Queue · Now&nbsp;Playing</b>, a tap-to-expand mini-player, Settings behind the gear.</span></li>
+        <li><svg class="i" aria-hidden="true"><use href="icons.svg#play"/></svg><span>The Library opens on <a href="#home">Home</a>: the resume card, then rows you swipe sideways. Switch: <b>My music · Online · All</b>.</span></li>
         <li><svg class="i" aria-hidden="true"><use href="icons.svg#refresh"/></svg><span><b>Switch</b> with <b>Desktop site</b> (iPad, largest phones) and the header's <b>📱</b>. Each choice sticks.</span></li>
         <li><svg class="i" aria-hidden="true"><use href="icons.svg#user"/></svg><span>Sign in on the phone; Radio streams straight to it. Cast <span class="badge beta">Beta</span> from the mini-player.</span></li>
         <li><svg class="i" aria-hidden="true"><use href="icons-d.svg#cassette"/></svg><span>Always the <b>Retro hi-fi</b> look, light or dark with the device.</span></li>
+        <li><svg class="i" aria-hidden="true"><use href="icons-d.svg#apps"/></svg><span>Settings → <b>Apps on this phone</b>: the server address to type into an app, the Subsonic apps, and <b>Create an app password</b>.</span></li>
+        <li><svg class="i" aria-hidden="true"><use href="icons-d.svg#phone"/></svg><span>From the third visit, a notice offers once to put SoniqBoom on the Home Screen (not when it opens as an app already).</span></li>
       </ul>
       <div class="d-gest" role="list" aria-label="Touch gestures on a track">
         <div class="d-g" role="listitem"><span class="d-g-row d-tap"><i></i>Commando — Rob Hubbard</span><p><b>Tap</b> plays from there.</p></div>
         <div class="d-g" role="listitem"><span class="d-g-row d-swipe"><i></i>Lightforce — Rob Hubbard</span><p><b>Swipe left</b> adds to the queue (in the queue or a playlist: removes).</p></div>
-        <div class="d-g" role="listitem"><span class="d-g-row d-hold"><i></i>Delta — Rob Hubbard</span><p><b>Long-press</b>: ▶ Play now · ↪ Play next · + Add to end of queue · ♫ Add to Playlist…; with edit rights also ↗︎ Share… and ⚠︎ Report a problem….</p></div>
+        <div class="d-g" role="listitem"><span class="d-g-row d-hold"><i></i>Delta — Rob Hubbard</span><p><b>Long-press</b>: ▶ Play now · ↪ Play next · + Add to end of queue · ♫ Add to Playlist… · ↓ Keep on this phone; with edit rights also ↗︎ Share… and ⚠︎ Report a problem….</p></div>
         <p class="d-g-foot">Queue changes show <b>Undo</b> for a few seconds.</p>
       </div>
     </div>
@@ -1615,15 +1740,18 @@
           <li><b>Continue</b> reopens the last folder.</li></ul></div>
       <div class="card" id="mobile-lists"><svg class="i d-ico" aria-hidden="true"><use href="icons.svg#book"/></svg><h4>Lists</h4>
         <ul><li>Filter by the start of a word.</li>
+          <li><b>View: All</b> picks My music, Online or All, as on the desktop.</li>
           <li>An <b>A–Z strip</b> on lists of more than 40.</li>
           <li>Albums in disc and track order: <b>2-07</b>.</li></ul></div>
       <div class="card" id="mobile-search"><svg class="i d-ico" aria-hidden="true"><use href="icons.svg#search"/></svg><h4>Search</h4>
         <ul><li>Keys: <b>All · Title · Artist · Album · Genre · Game</b>.</li>
           <li><b>Filters</b>: year, format, added, rating, length …</li>
-          <li>With a key: best match first. Matching artists and albums above the tracks.</li></ul></div>
+          <li>With a key: best match first. Matching artists and albums above the tracks.</li>
+          <li><em>33 in my music · 10 online</em> under the field.</li></ul></div>
       <div class="card"><svg class="i d-ico" aria-hidden="true"><use href="icons.svg#play"/></svg><h4>Now Playing</h4>
         <ul><li>A cassette with the cover as its label; the reels turn.</li>
           <li><b>⋯ More</b>: Play next, Add to Playlist…, Go to artist, ☾ Sleep timer …</li>
+          <li><b>VOICES</b> under the medium mutes or solos voices; <b>♥</b> loves the track; <b>Radio: <i>label</i></b> with <b>STOP</b> while a radio runs.</li>
           <li>While music plays, the screen stays on (<b>Keep the screen on</b>).</li></ul></div>
       <div class="card"><svg class="i d-ico" aria-hidden="true"><use href="icons.svg#laptop"/></svg><h4>iPad &amp; big screens</h4>
         <ul><li>Labels beside symbols, an album column, two-column Settings.</li>
@@ -1701,9 +1829,14 @@
     <div class="split">
       <div class="d-apps">
         <p class="d-apps-head"><svg class="i" aria-hidden="true"><use href="icons-d.svg#apps"/></svg>OpenSubsonic API · your server's address</p>
-        <div class="chips"><span class="chip">Amperfy</span><span class="chip">Symfonium</span><span class="chip">DSub</span><span class="chip">Feishin</span><span class="chip">Airsonic-refix <b>web</b></span></div>
+        <div class="chips"><span class="chip">Amperfy <b>tested</b></span></div>
+        <p class="d-apps-head">Reported compatible</p>
+        <div class="chips"><span class="chip">DSub</span><span class="chip">Substreamer</span><span class="chip">play:Sub</span><span class="chip">Symfonium</span><span class="chip">Tempo</span><span class="chip">Feishin</span><span class="chip">Sublime Music</span></div>
+        <p class="d-apps-head">In a browser</p>
+        <div class="chips"><span class="chip">Airsonic-refix <b>web</b></span></div>
       </div>
       <ul class="notes">
+        <li><svg class="i" aria-hidden="true"><use href="icons-d.svg#phone"/></svg><span><b>On the phone:</b> scan the QR code under gear → <b>Account</b> → <b>Subsonic apps</b> or on desktop Home; it is the server's address.</span></li>
         <li><svg class="i" aria-hidden="true"><use href="icons.svg#key"/></svg><span>Sign in with your SoniqBoom <b>username and password</b>, a <b>Subsonic app password</b> or an <b>OpenSubsonic API key</b> (gear → <b>Account</b>).</span></li>
         <li><svg class="i" aria-hidden="true"><use href="icons-d.svg#link"/></svg><span>With <a href="#share-links">share links</a> on, songs an app shares become links of at most 30 days.</span></li>
         <li><svg class="i" aria-hidden="true"><use href="icons-d.svg#tower"/></svg><span>Your <a href="#channels">channels</a> are among its internet radio stations.</span></li>
@@ -1821,11 +1954,11 @@
           <li>Needs HTTPS or <code>localhost</code>.</li></ul></div>
       <div class="card"><svg class="i d-ico" aria-hidden="true"><use href="icons-d.svg#phone"/></svg><h4>Phone page: starts offline</h4>
         <ul><li>Shows <em>Can’t reach SoniqBoom</em> with <b>Retry</b>, and carries on once the server answers.</li>
-          <li>Keeps no music; no download key.</li></ul></div>
+          <li>Long-press a track → <b>↓ Keep on this phone</b> keeps a copy in the browser; <b>✕ Remove from this phone</b> drops it.</li></ul></div>
     </div>
     <figure>
       <div class="frame"><div class="chrome"><i></i><i></i><i></i></div>
-        <img src="img/21-transport.png" alt="The player bar in the Modern style: the cover, title and artist, the transport keys, the waveform seek bar, and the toolbar with shuffle, repeat, radio, download for offline, equalizer, lyrics, now playing, cast, playlists, queue and ⋯, and the Pulse meter under the title, with a bar for each channel of the playing module" width="2880" height="248"></div>
+        <img src="img/21-transport.png" alt="The player bar in the Modern style: the cover, title and artist with ♥ beside them, the VOICES and PATTERN keys and the transport keys, the waveform seek bar, and the toolbar with shuffle, repeat, radio, download for offline, equalizer, more like this, lyrics, now playing, cast, playlists, queue and ⋯, and the Pulse meter under the title, with a bar for each channel of the playing module" width="2880" height="248"></div>
       <figcaption>The <b>player toolbar</b>: ⤓ sits beside shuffle, repeat and EQ.</figcaption>
     </figure>
     <figure>
@@ -2418,6 +2551,7 @@
     <ul class="notes d-notes-2">
       <li><svg class="i" aria-hidden="true"><use href="icons-f.svg#palette"/></svg><span><b>Style</b>: Retro hi-fi (default) or Modern — the top bar's Style button, the equalizer's switch, or gear → <b>Appearance</b> → <b>Look</b>.</span></li>
       <li><svg class="i" aria-hidden="true"><use href="icons-b.svg#moon"/></svg><span><b>Theme</b>: Dark (default) or Light. Both are kept in this browser; the phone page is always Retro hi-fi.</span></li>
+      <li><svg class="i" aria-hidden="true"><use href="icons-a.svg#compass"/></svg><span><b>Open on</b>: <a href="#home">Home</a> (default) or <b>The last view</b> — gear → <b>Appearance</b>; on the phone, Settings → <b>Library</b> (<b>The last list</b>). Kept in this browser.</span></li>
     </ul>
 
     <div class="f-two">

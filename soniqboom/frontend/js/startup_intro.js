@@ -7,7 +7,10 @@
  *
  * The logo plays when the server's setting says so (ui-config
  * ``display_startup_logo``, Settings › Library options) and the system does not ask for
- * reduced motion.  While it plays, any key, pointer press or wheel ends it at
+ * reduced motion — and not on a server's first start (ui-config
+ * ``first_run``: an administrator of a server with no music folder yet gets
+ * the first start's steps on Home at once — first_run.js).
+ * While it plays, any key, pointer press or wheel ends it at
  * once.  The key that ends it does nothing else (Space does not start a song
  * behind the logo); the logo takes no pointer input (``pointer-events: none``),
  * so a click or scroll also does what it does on the page.
@@ -15,7 +18,7 @@
 
 /** ``cfg``: the ui-config answer (null: not known — no logo). */
 export function introWanted(cfg, win = globalThis) {
-  if (!cfg || !cfg.display_startup_logo) return false;
+  if (!cfg || !cfg.display_startup_logo || cfg.first_run === true) return false;
   try {
     if (win && typeof win.matchMedia === 'function'
         && win.matchMedia('(prefers-reduced-motion: reduce)').matches) return false;

@@ -243,7 +243,9 @@ class _Framer:
 # ── the producer (the hub's upstream) ───────────────────────────────────────
 
 def _encoder_args(codec: str, bitrate: int) -> list[str]:
-    head = ["-hide_banner", "-loglevel", "error",
+    # (-probesize: the PCM is described in full; older ffmpegs — 7.1, Debian 13 —
+    # still read 4.6 s of it before the first frame went out)
+    head = ["-hide_banner", "-loglevel", "error", "-probesize", "32",
             "-f", "f32le", "-ar", str(RATE), "-ac", str(CHANNELS), "-i", "pipe:0"]
     if codec == "aac":
         enc = ["-c:a", "aac", "-b:a", f"{bitrate}k", "-f", "adts"]

@@ -110,7 +110,7 @@ if [ -z "$PID" ] && _port_busy; then
   # port is already free (nothing to find).
   PORT_PID=$(lsof -S 5 -ti "TCP:${PORT}" -sTCP:LISTEN 2>/dev/null | head -1 || true)
   if [ -n "$PORT_PID" ]; then
-    PORT_CMD=$(ps -p "$PORT_PID" -o command= 2>/dev/null || true)
+    PORT_CMD=$(ps -ww -p "$PORT_PID" -o command= 2>/dev/null || true)
     case "$PORT_CMD" in
       *[Pp]ython*|*soniqboom*)
         PID="$PORT_PID" ;;
@@ -166,7 +166,7 @@ for i in $(seq 1 30); do
   if command -v lsof &>/dev/null; then
     HOLDER=$(lsof -S 5 -ti "TCP:${PORT}" -sTCP:LISTEN 2>/dev/null | head -1 || true)
     if [ -n "$HOLDER" ]; then
-      HCMD=$(ps -p "$HOLDER" -o command= 2>/dev/null || true)
+      HCMD=$(ps -ww -p "$HOLDER" -o command= 2>/dev/null || true)
       case "$HCMD" in
         *soniqboom*)
           if [ "$i" -le 5 ]; then

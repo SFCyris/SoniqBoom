@@ -23,9 +23,18 @@ app data dir (``<data_dir>/subsonic_state.json``)::
          "queue": {"ids": [...], "current": "<id>", "current_index": <int>,
                    "position": <ms>, "changed": <epoch s>, "changed_by": "<client>"},
          "bookmarks": {"<track id>": {"position": <ms>, "comment": "...",
-                                      "created": <epoch s>, "changed": <epoch s>}}}},
+                                      "created": <epoch s>, "changed": <epoch s>}},
+         "not_this": {"<track id>": <epoch s>}}},
      "index_stamp": {"fp": "<artist-index fingerprint>", "ms": <epoch ms>},
      "index_stamps": {"<music folder hash>": {"fp": "...", "ms": <epoch ms>}}}
+
+``not_this`` is the web player's per-account "Not this" (UX8 D12): the
+tunes the listener skipped from a radio station, lowered in the station and
+radio mixes for ``NOT_THIS_DAYS`` (``core/radio.py``).  Not a Subsonic
+concept — kept here so it is per account, goes with ``delete_user``, moves
+with ``remap_track_ids`` and is in the backup like the rest of the file.
+At most ``_MAX_NOT_THIS`` newest entries; older than ``NOT_THIS_DAYS``
+ones are ignored on read and dropped at the next save.
 
 ``index_stamp`` backs getIndexes' ``lastModified``: it only moves when the
 artist index's CONTENT changes, and it survives a restart, so a client's
@@ -70,6 +79,9 @@ _MAX_COMMENT = 1_000
 _MAX_ID_LEN = 256
 _MAX_POSITION = 2 ** 53          # ms; a JSON-safe integer (spec type is long)
 _MAX_INDEX_SCOPES = 64           # per-music-folder getIndexes stamps kept
+_MAX_NOT_THIS = 1_000            # "Not this" entries kept per user (the newest)
+NOT_THIS_DAYS = 90               # how long a "Not this" lowers a tune
+_NOT_THIS_S = NOT_THIS_DAYS * 86400
 
 
 def _num(v: Any, default: float = 0) -> float:
@@ -166,6 +178,7 @@ class SubsonicState:
     async def save(self) -> None:
         """Persist the current document (newest snapshot wins)."""
         doc = self._ensure_loaded()
+        _prune_not_this(doc)
         self._gen += 1
         gen = self._gen
         payload = json.dumps(doc, separators=(",", ":"))   # snapshot on the loop
@@ -457,6 +470,40 @@ class SubsonicState:
         await self.save()
         return True
 
+    # ── "Not this" (the web player's radio skip) ──────────────────────────────
+
+    def not_this(self, uid: str | None) -> dict[str, float]:
+        """``{track id: when (epoch s)}`` of the user's "Not this" entries
+        from the last ``NOT_THIS_DAYS`` — a new dict (older entries are left
+        out; the next save drops them)."""
+        if not uid:
+            return {}
+        u = self._user(uid, create=False)
+        b = (u or {}).get("not_this")
+        if not isinstance(b, dict):
+            return {}
+        cut = time.time() - _NOT_THIS_S
+        return {k: v for k, v in b.items()
+                if isinstance(k, str) and _num(v, -1) >= cut}
+
+    async def add_not_this(self, uid: str, track_id: str) -> bool:
+        """Record (or renew) a "Not this" for ``track_id``.  The newest
+        ``_MAX_NOT_THIS`` are kept.  False for an unusable id."""
+        if not (isinstance(track_id, str) and 0 < len(track_id.strip()) <= _MAX_ID_LEN):
+            return False
+        track_id = track_id.strip()
+        u = self._user(uid, create=True)
+        b = u.get("not_this")
+        if not isinstance(b, dict):
+            b = u["not_this"] = {}
+        b.pop(track_id, None)                   # (renewed: newest again)
+        b[track_id] = round(time.time(), 3)
+        if len(b) > _MAX_NOT_THIS:
+            for k in sorted(b, key=lambda k: _num(b[k]))[:len(b) - _MAX_NOT_THIS]:
+                b.pop(k, None)
+        await self.save()
+        return True
+
     async def delete_user(self, uid: str) -> None:
         """Forget everything stored for a deleted account."""
         if self._ensure_loaded()["users"].pop(uid, None) is not None:
@@ -505,7 +552,8 @@ class SubsonicState:
         return moved
 
     async def remap_track_ids(self, mapping: dict[str, str]) -> int:
-        """Move every user's song stars, play-queue entries and bookmarks from
+        """Move every user's song stars, play-queue entries, bookmarks and
+        "Not this" entries from
         the old track ids in ``mapping`` to the new ones (a moved / renamed
         file — ``core/modland_catalog``'s changelog refresh).  A tune id
         ``<track>~<n>`` moves with its track.  All the old ids move at once
@@ -562,13 +610,16 @@ class SubsonicState:
             b = u.get("bookmarks")
             if isinstance(b, dict):
                 moved += _shift(b)
+            nt = u.get("not_this")
+            if isinstance(nt, dict):
+                moved += _shift(nt)
         if moved or changed:
             await self.save()
         return moved
 
     def referenced_track_ids(self) -> set:
-        """The track ids any user's song stars, play queue or bookmarks name
-        (a tune id ``<track>~<n>`` as its track)."""
+        """The track ids any user's song stars, play queue, bookmarks or "Not
+        this" entries name (a tune id ``<track>~<n>`` as its track)."""
         out: set = set()
 
         def _add(key) -> None:
@@ -587,10 +638,11 @@ class SubsonicState:
                 for i in q.get("ids") or ():
                     _add(i)
                 _add(q.get("current"))
-            b = u.get("bookmarks")
-            if isinstance(b, dict):
-                for k in b:
-                    _add(k)
+            for sec in ("bookmarks", "not_this"):
+                b = u.get(sec)
+                if isinstance(b, dict):
+                    for k in b:
+                        _add(k)
         return out
 
     async def delete_bookmark(self, uid: str, track_id: str) -> bool:
@@ -600,6 +652,18 @@ class SubsonicState:
             await self.save()
             return True
         return False
+
+
+def _prune_not_this(doc: dict) -> None:
+    """Drop every user's "Not this" entries older than ``NOT_THIS_DAYS``
+    (run before a save serialises the document)."""
+    cut = time.time() - _NOT_THIS_S
+    for u in list((doc.get("users") or {}).values()):
+        b = u.get("not_this") if isinstance(u, dict) else None
+        if isinstance(b, dict) and b:
+            old = [k for k, v in b.items() if _num(v, -1) < cut]
+            for k in old:
+                b.pop(k, None)
 
 
 _state: SubsonicState | None = None

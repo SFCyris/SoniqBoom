@@ -10,8 +10,10 @@
  * up to date with ``history.replaceState`` while Settings is open and removed
  * when it closes (admin.js).  Settings never adds a history entry and never
  * opens on ``hashchange`` / ``popstate`` (the browser's Back while it is open
- * closes it, through the unsaved-changes question); library.js pushes its browse entries
- * with ``urlWithoutSettings`` so none of them carries the address.
+ * closes it, through the unsaved-changes question, and the view under it
+ * stays).  The views' own addresses (``#/…``, routes.js) are the history's
+ * entries; while Settings is open its address stands in for the view's, which
+ * comes back on close (``urlWithoutSettings``: the entry's ``sbRoute``).
  *
  * Other modules open Settings with
  * ``document.dispatchEvent(new CustomEvent('sb:open-settings', { detail: { page, anchor } }))``
@@ -135,12 +137,17 @@ export function hashBefore(loc = globalThis.location, kept = '') {
 
 /**
  * ``loc``'s path, query and hash — without a Settings address.  When the
- * hash is a Settings address, ``restore`` (the hash it took the place of —
- * ``hashBefore``) comes back in its place.
+ * hash is a Settings address, the address of the view under Settings comes
+ * back in its place: the entry's own (``state.sbRoute``, library.js routes —
+ * a view opened while Settings was open counts; none for a view with no
+ * address), else ``restore`` (the hash it took the place of — ``hashBefore``)
+ * on an entry the library never wrote.
  */
-export function urlWithoutSettings(loc = globalThis.location, restore = '') {
+export function urlWithoutSettings(loc = globalThis.location, restore = '', state = globalThis.history?.state) {
   const h = (loc && loc.hash) || '';
-  const hash = !h ? '' : isSettingsHash(h) ? _plainHash(restore) : h;
+  // (an entry of a view with no address — sbRoute '' — comes back with none)
+  const mine = state && typeof state === 'object' && typeof state.sbRoute === 'string';
+  const hash = !h ? '' : isSettingsHash(h) ? (mine ? _plainHash(state.sbRoute) : _plainHash(restore)) : h;
   return `${loc.pathname}${loc.search}${hash}`;
 }
 

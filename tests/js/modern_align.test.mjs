@@ -127,7 +127,9 @@ test('light theme (Modern): the player bar\'s cover is a pale wash, not darkened
 
 // ── the Voices tip ──────────────────────────────────────────────────────────
 test('Voices tip: a tip toast (sb-toast-tip) on Modern\'s glass; Retro\'s toast rules untouched', () => {
-  assert.match(read('js/app.js'), /Toast\.action\(VOICES_HINT_TEXT, 'Voices', \(\) => _openVoices\(\), 9000, \{ className: 'sb-toast-tip' \}\)/);
+  // (UX8 P10: the meter hint gave way to the bar's keys; the tip is now the
+  // notice after the first tune with voices opened its view by itself)
+  assert.match(read('js/app.js'), /Toast\.action\(openOnceText\(tab\), DONT_OPEN_LABEL, \(\) => \{[\s\S]{0,400}?\}, 9000, \{ className: 'sb-toast-tip' \}\)/);
   const utils = read('js/utils.js');
   assert.match(utils, /el\.className = 'sb-toast sb-toast-action' \+ \(extraCls \? ` \$\{extraCls\}` : ''\);/);
   const rule = block(APP_CSS, ':root:not([data-ui-style="retro"]) .sb-toast-host .sb-toast.sb-toast-tip');

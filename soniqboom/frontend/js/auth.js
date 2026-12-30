@@ -252,6 +252,32 @@ try {
   }
 } catch { /* no URL API */ }
 
+// The setup link the server logs with the first-run setup code
+// (``http://localhost:<port>/#setup=CODE``, core/setup_code.setup_url): taken
+// off the address at once (only that fragment; the path and query stay), and
+// the code put in the setup form when the overlay shows it (``_show``).
+// [auth-setup-hash:begin] — tests/js/auth_setup_hash.test.mjs runs this region as is
+// The code in ``hash`` ("#setup=…"), as setup_code.normalize keeps it but
+// with its dashes: upper case, no white space; null when the fragment is no
+// setup link or holds anything but base32 letters, digits 2–7 and dashes.
+function parseSetupHash(hash) {
+  const m = /^#?setup=(.*)$/s.exec(typeof hash === 'string' ? hash : '');
+  if (!m) return null;
+  let raw = m[1];
+  try { raw = decodeURIComponent(raw); } catch { return null; }
+  const code = raw.toUpperCase().replace(/\s+/g, '');
+  if (!code || code.length > 64 || !/^[A-Z2-7-]+$/.test(code) || !/[A-Z2-7]/.test(code)) return null;
+  return code;
+}
+// [auth-setup-hash:end]
+let _setupFromLink = null;
+try {
+  if (/^#setup=/.test(location.hash)) {
+    _setupFromLink = parseSetupHash(location.hash);
+    history.replaceState(history.state, '', location.pathname + location.search);
+  }
+} catch { /* no history API */ }
+
 function _ssoUi() {
   const p = location.pathname;
   if (p === '/m' || p.startsWith('/m/')) return 'm';
@@ -623,9 +649,20 @@ function _show() {
   _refreshBootstrapHint();
 
   // No account at all and the server offers it: "Create the first
-  // administrator" (setup code) is the card.
+  // administrator" (setup code) is the card — and so it is after the setup
+  // link (``#setup=``), which brings its code: filled in, once.
+  const fromLink = _setupOpen() ? _setupFromLink : null;
+  const stale = !fromLink && _setupFromLink !== null && !!STATE.authStatus?.has_any_admin;
+  if (STATE.authStatus) _setupFromLink = null;      // (used, or no setup to fill)
+  if (fromLink) _mode = 'setup';
   if (_setupOpen() && STATE.authStatus?.has_any_user === false && _mode === 'login') _mode = 'setup';
   _applyMode();
+  if (fromLink && _mode === 'setup') el.querySelector('#auth-setup-code').value = fromLink;
+  if (stale) {                                      // (the link of a setup that is done)
+    const err = el.querySelector('#auth-error');
+    err.textContent = 'SoniqBoom is set up already: an administrator exists. Sign in.';
+    err.hidden = false;
+  }
   // No account to sign in to (a fresh install, or recovery — users.json
   // can't be read): "Sign in" stays off however the overlay came up (at
   // boot, or a session ending mid-use), until re-check finds an account.
@@ -635,8 +672,10 @@ function _show() {
   // server can't be reached (Sign in off), the Retry button.
   setTimeout(() => {
     const retry = el.querySelector('#auth-retry-network');
+    const codeEl = el.querySelector('#auth-setup-code');
     const target = retry && !retry.hidden ? retry
-      : el.querySelector(_mode === 'setup' ? '#auth-setup-code' : '#auth-username');
+      : el.querySelector(_mode === 'setup' && !(fromLink && codeEl.value) ? '#auth-setup-code'
+        : '#auth-username');
     try { target.focus(); } catch (_) { /* gone */ }
   }, 50);
 }
@@ -1183,6 +1222,8 @@ function _syncUserChip() {
   chip.title = u ? `Signed in as ${u.username} (${u.role})` : '';
 }
 document.getElementById('user-chip-logout')?.addEventListener('click', () => logout());
+
+export { parseSetupHash };
 
 export const Auth = {
   boot,

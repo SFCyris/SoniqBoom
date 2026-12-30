@@ -34,7 +34,7 @@
 // strategy below changes, or app.js's `?v=N` cache-buster rolls over.  A
 // future improvement is to inject this version string at server-build
 // time so it auto-tracks the app.js version — until then, edit by hand.
-const SHELL_VERSION = 'v340';   // the shell cache's version: bump it by the rules above
+const SHELL_VERSION = 'v344';   // the shell cache's version: bump it by the rules above
 const SHELL_CACHE = `soniqboom-shell-${SHELL_VERSION}`;
 // Downloaded-for-offline audio lives in a STABLE (un-versioned) cache so it
 // survives shell upgrades — the activate cleanup only reaps `soniqboom-shell-*`.
@@ -67,9 +67,37 @@ const SHELL_PRECACHE = [
   '/assets/js/queue.js',
   '/assets/js/share_link.js',   // (library.js imports it)
   '/assets/js/channels.js',     // (Channels: loaded on use by playlist.js / admin.js)
+  '/assets/js/playlist/sidebar_drop.js',  // (playlist.js imports it: a drop on a sidebar playlist)
   '/assets/js/update_notice.js',
   '/assets/js/settings_link.js',  // (app.js and library.js import it)
+  '/assets/js/routes.js',         // (app.js, library.js and trackinfo.js import it: the views' addresses)
   '/assets/js/settings_open.js',  // (app.js, library.js and health.js import it)
+  '/assets/js/home.js',          // (Home: the landing view)
+  '/assets/js/shelf.js',
+  '/assets/js/home_model.js',
+  '/assets/js/view_scope.js',
+  '/assets/js/open_on.js',
+  '/assets/js/ti_tabs.js',        // (home.js imports it: the Start-here tiles' tabs)
+  '/assets/js/sid-wasm-player.js',  // (ti_tabs.js and player.js import it)
+  '/assets/js/vu/vumr.js',        // (sid-wasm-player.js and player.js import it)
+  '/assets/js/radio_session.js',  // (app.js and home.js import it: the radio plates)
+  '/assets/js/player/voices_keys.js',  // (app.js imports it: the bar's VOICES · PIANO / PATTERN keys)
+  '/assets/js/player/live_wave.js',    // (app.js and stations/live.js import it: a station's live wave)
+  '/assets/js/stars.js',           // (app.js imports it: ♥)
+  '/assets/js/offline_audio.js',   // (app.js imports it)
+  '/assets/js/scope_key.js',       // (library.js imports it: the View switch)
+  '/assets/js/browse_sort.js',     // (library.js imports it: the album sorts)
+  '/assets/js/genre_list.js',      // (library.js imports it: Genres)
+  '/assets/js/phone_card.js',     // (home.js: the phone card; first_run.js)
+  '/assets/js/qr.js',             // (phone_card.js imports it)
+  '/assets/js/subsonic_clients.js',  // (phone_card.js imports it)
+  '/assets/js/app_password.js',    // (Settings › Subsonic: the app password)
+  '/assets/js/first_run.js',      // (home.js: a new server's first start)
+  '/assets/css/shelf.css',
+  '/assets/css/home-styles.css',
+  '/assets/css/home-retro.css',
+  '/assets/css/phone-card.css',
+  '/assets/css/first-run.css',
 ];
 
 // The served shell names every JS module by a content-hashed URL (its import

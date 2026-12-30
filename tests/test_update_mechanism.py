@@ -917,7 +917,68 @@ def test_status_says_install_sh_is_still_needed(api, monkeypatch, state, tmp_pat
     monkeypatch.setattr(uc, "APP_ROOT", root)
     (state / "result.json").write_text(json.dumps({"status": "ok", "to": __version__,
                                                    "needs_install": True, "finished": 1}))
-    assert admin_c.get("/api/admin/update").json()["install_pending"] is True
+    # Only for what the server's own look at the players left (core/players).
+    from soniqboom.core import players
+    left = [{"key": "openmpt123", "label": "tracker modules", "have": "0.8.0", "want": "0.8.10"}]
+    for st, want in (({}, False), ({"state": "updating", "manual": left}, False),
+                     ({"state": "done"}, False), ({"state": "done", "manual": left}, True)):
+        monkeypatch.setattr(players, "_status", st)
+        monkeypatch.setattr(players, "applies", lambda: True)
+        assert admin_c.get("/api/admin/update").json()["install_pending"] is want, st
     (root / ".venv" / install_inputs.STAMP_NAME).write_text(install_inputs.digest(root))
     assert admin_c.get("/api/admin/update").json()["install_pending"] is False
     assert api_update._install_pending(None) is False
+
+
+# ── Windows (WSL, the Windows installer): wording and the by-hand step ─────
+
+def test_update_steps_on_a_windows_install(tmp_path, monkeypatch):
+    from soniqboom.core import hostenv
+    before = {k: uc.update_steps(k, "9.9.9", tmp_path) for k in ("zip", "git", "app", "docker")}
+    monkeypatch.setattr(hostenv, "managed", lambda: True)
+    steps = uc.update_steps("zip", "9.9.9", tmp_path)
+    assert steps == [{"title": "In Windows PowerShell: download the latest release and install "
+                               "it in place (your library, users and settings are kept: they "
+                               "are in the data folder). Not needed after Upgrade now: then "
+                               "Start menu › SoniqBoom › Finish update (Repair) finishes the "
+                               "update",
+                      "commands": 'powershell -NoProfile -ExecutionPolicy Bypass -File '
+                                  '"$env:LOCALAPPDATA\\SoniqBoom\\soniqboom.ps1" '
+                                  'repair -Reinstall'}]
+    assert uc.update_steps("zip", None, tmp_path) == steps
+    for k in ("git", "app", "docker"):
+        assert uc.update_steps(k, "9.9.9", tmp_path) == before[k]
+    # Not managed (macOS, Linux, someone's own WSL install): as before.
+    monkeypatch.setattr(hostenv, "managed", lambda: False)
+    assert uc.update_steps("zip", "9.9.9", tmp_path) == before["zip"]
+    assert "bash install.sh" in before["zip"][0]["commands"]
+
+
+def test_status_names_a_windows_install_only_there(api, monkeypatch):
+    from soniqboom.core import hostenv
+    admin_c, _ = api
+    plain = admin_c.get("/api/admin/update").json()
+    assert "windows" not in plain
+    monkeypatch.setattr(hostenv, "managed", lambda: True)
+    win = admin_c.get("/api/admin/update").json()
+    assert win.pop("windows") is True
+    assert set(win) == set(plain)
+
+
+@pytest.mark.parametrize("auto, managed, note", [
+    (True, False, " — it updates its players after the start"),
+    (True, True, " — it updates its players after the start"),
+    (False, False, " — then run bash install.sh in the SoniqBoom folder"),
+    (False, True, " — then open Start menu › SoniqBoom › Finish update (Repair)"),
+])
+def test_restart_note_when_the_release_needs_install_sh(tmp_path, monkeypatch, state,
+                                                         release_host, auto, managed, note):
+    from soniqboom.core import hostenv, players
+    monkeypatch.setattr(players, "auto_enabled", lambda: auto)
+    monkeypatch.setattr(hostenv, "managed", lambda: managed)
+    monkeypatch.setattr(updater, "needs_install", lambda *a, **k: True)
+    inst, res, starts, restarts = _zip_run(tmp_path, monkeypatch, release_host)
+    assert res.get("error") is None, res
+    pr = updater.progress()
+    assert pr["step"] == "restart" and pr["needs_install"] is True
+    assert pr["message"] == f"Restarting into SoniqBoom {NEW}{note}"

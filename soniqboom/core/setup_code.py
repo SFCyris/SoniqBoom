@@ -15,6 +15,10 @@ admin in the browser with it; nobody else can.  The code:
   ignored when it is typed in;
 * lives in this process's memory only — never in a file the server writes on
   purpose other than its log, never in ``/api/auth/status`` or any answer;
+* is logged with its setup link(s) on the same line (``setup_url``:
+  ``http://localhost:<port>/#setup=CODE``, and the Public address's when one
+  is set): the page fills the code in from the fragment, which no browser
+  sends to a server;
 * is compared in constant time (``secrets.compare_digest``);
 * is spent by the admin it creates (``consume``), and dropped for good once
   an admin made any other way is seen (``discard`` — from every
@@ -103,11 +107,22 @@ def expired() -> bool:
 _expired = False
 
 
-def issue(accounts_exist: bool = False, data_dir=None) -> str:
+def setup_url(code: str, base: str) -> str:
+    """The setup link: ``base`` (no trailing slash) with the code in the
+    fragment — the page fills it in (``auth.js``), and a fragment is never
+    sent to a server, so no proxy logs it."""
+    return f"{base.rstrip('/')}/#setup={code}"
+
+
+def issue(accounts_exist: bool = False, data_dir=None,
+          base_url: "str | None" = None, public_url: "str | None" = None) -> str:
     """Make the code, log it, return it formatted.  ``accounts_exist``:
     accounts exist but no enabled admin among them (said in the log line).
     ``data_dir``: the data folder, made owner-only when it holds no
-    users.json yet (a first run)."""
+    users.json yet (a first run).  ``base_url`` (``http://localhost:<port>``)
+    and ``public_url`` (the Public address, when one is set): the setup links
+    the line names — on the same line, so ``grep "First-run setup code"``
+    shows them."""
     global _code, _issued_at, _global_fails, _expired
     _restrict_log_files(data_dir)
     _code = "".join(secrets.choice(_ALPHABET) for _ in range(_LENGTH))
@@ -116,8 +131,22 @@ def issue(accounts_exist: bool = False, data_dir=None) -> str:
     _expired = False
     shown = _fmt(_code)
     lead = ("No user account is an enabled administrator. " if accounts_exist else "")
-    msg = (f"{lead}First-run setup code: {shown} — open SoniqBoom in a browser and "
-           f"enter it to create the first administrator. Do not share this code: "
+    links = []
+    for b in (base_url, public_url):
+        if b and setup_url(shown, b) not in links:
+            links.append(setup_url(shown, b))
+    if links:
+        # (the server's own port: a host that maps another port to it — Docker's
+        # ``ports: "8090:8080"`` — reaches it at that port instead)
+        mapped = ("; where another host port maps to it, as with Docker, use that port"
+                  if base_url and links[0] == setup_url(shown, base_url) else "")
+        how = (f"to create the first administrator, open {links[0]} (it fills the code in"
+               + mapped
+               + (f"; from another device: {links[1]}" if len(links) > 1 else "")
+               + ") or enter the code in SoniqBoom in a browser.")
+    else:
+        how = "open SoniqBoom in a browser and enter it to create the first administrator."
+    msg = (f"{lead}First-run setup code: {shown} — {how} Do not share this code: "
            f"whoever has it can create that administrator. Valid for 24 hours or "
            f"until an administrator exists.")
     log.warning("%s", msg)
@@ -125,17 +154,18 @@ def issue(accounts_exist: bool = False, data_dir=None) -> str:
     return shown
 
 
-def at_start(store) -> bool:
+def at_start(store, base_url: "str | None" = None, public_url: "str | None" = None) -> bool:
     """At the server's start, once the user store is loaded: a code when no
     enabled admin exists and the store is not in recovery (then users.json is
     restored, or an admin made on the server), else none.  True when a code
-    was issued."""
+    was issued.  ``base_url`` / ``public_url``: as ``issue``."""
     if store.has_any_admin() or getattr(store, "recovery_required", False):
         discard()
         return False
     data_dir = getattr(store, "_path", None)
     issue(accounts_exist=bool(store.has_any()),
-          data_dir=data_dir.parent if data_dir is not None else None)
+          data_dir=data_dir.parent if data_dir is not None else None,
+          base_url=base_url, public_url=public_url)
     return True
 
 
@@ -161,6 +191,8 @@ def _restrict_log_files(data_dir=None) -> None:
         if not name or name in seen:
             continue
         seen.add(name)
+        if not os.path.isfile(name):           # a log sent to /dev/null: never /dev itself
+            continue
         folder = os.path.dirname(name)
         _owner_only(folder)
         base = os.path.basename(name)

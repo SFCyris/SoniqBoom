@@ -381,18 +381,22 @@ class _ApiCORSMiddleware:
 # ── Request-body ceilings ─────────────────────────────────────────────────
 # A body over its path's ceiling is refused with 413 — up front when its
 # Content-Length says so, else the moment the bytes read cross it.  Sign-in
-# requests are small; the library import and soundfont upload carry whole
-# files; a client-rendered SID WAV is capped by its own handler (64 MB).
+# requests and the page preferences are small; the library import and
+# soundfont upload carry whole files; a client-rendered SID WAV is capped by
+# its own handler (64 MB).
 _BODY_MAX_DEFAULT = 16 * 1024 * 1024
 _BODY_MAX_AUTH = 64 * 1024
 _BODY_MAX_UPLOAD = 4 * 1024 * 1024 * 1024
 _BODY_MAX_SID_AUDIO = 80 * 1024 * 1024
+_BODY_MAX_PREFS = 4 * 1024            # PUT /api/me/prefs: a few short keys
 _UPLOAD_PATHS = frozenset({"/api/admin/import", "/api/admin/soundfonts/upload"})
 
 
 def _body_limit(path: str) -> int:
     if path.startswith("/api/auth/"):
         return _BODY_MAX_AUTH
+    if path == "/api/me/prefs":
+        return _BODY_MAX_PREFS
     if path in _UPLOAD_PATHS:
         return _BODY_MAX_UPLOAD
     if path.startswith("/api/tracks/") and path.endswith("/sid-audio"):
@@ -1000,6 +1004,8 @@ app.include_router(stream.router,  prefix="/api")
 app.include_router(library.router, prefix="/api")
 app.include_router(fstree.router,  prefix="/api")
 app.include_router(smart.router,   prefix="/api")
+from soniqboom.api import home as _home_api  # noqa: E402
+app.include_router(_home_api.router, prefix="/api")
 app.include_router(artist.router,  prefix="/api")
 app.include_router(users_api.router, prefix="/api")
 app.include_router(_sso_api.router, prefix="/api")
@@ -1349,6 +1355,25 @@ def _skip_short_tunes() -> int:
         return 0
 
 
+def _public_address() -> str:
+    """Settings › Services › External access: the Public address as the share
+    links use it (``api/shares.external_base``); "" when it is off or none is
+    set."""
+    try:
+        from soniqboom.api.shares import external_base
+        return external_base()
+    except Exception:                                   # noqa: BLE001
+        return ""
+
+
+def _phone_card_on() -> bool:
+    try:
+        from soniqboom.config import _CONF_PATH, _load_conf
+        return _load_conf(_CONF_PATH).get("phone_card") is not False
+    except Exception:                                   # noqa: BLE001
+        return True
+
+
 @app.get("/api/ui-config")
 async def ui_config(request: Request = None):
     """Public UI configuration — no auth required.  Safe subset only: the
@@ -1376,7 +1401,7 @@ async def ui_config(request: Request = None):
         # (library access, core/access.py: only the folders the account sees)
         aliases = {k: v for k, v in aliases.items() if acc.allows_path(k)}
         cat_roots = [r for r in cat_roots if acc.allows_path(r)]
-    return {
+    out = {
         "display_startup_logo": settings.display_startup_logo,
         "expose_local_files": settings.expose_local_files,
         "folder_aliases": aliases,
@@ -1409,7 +1434,62 @@ async def ui_config(request: Request = None):
         # Settings → Services → OpenSubsonic REST API, as this run serves it
         # (/rest): Settings › Account says so when apps can't connect.
         "subsonic": _SUBSONIC_ON,
+        # Offline mode (core/netpolicy, read live): the pages hide what needs
+        # the internet (Scene radio, online lookups).
+        "offline": _netpolicy_offline(),
     }
+    if signed_in:
+        out.update(await _ui_config_account(request))
+    return out
+
+
+def _netpolicy_offline() -> bool:
+    try:
+        from soniqboom.core import netpolicy
+        return bool(netpolicy.offline())
+    except Exception:                                   # noqa: BLE001
+        return False
+
+
+async def _ui_config_account(request: "Request | None") -> dict:
+    """ui-config's fields for a signed-in caller (decision D35: the Public
+    address to every signed-in account — the phone card's QR needs it):
+
+    * ``public_url`` — the Public address while Settings › Services ›
+      External access is on, "" when off or none is set;
+    * ``phone_card`` — Settings › Services: Home and the first start show
+      "SoniqBoom on your phone" (an account's own Hide is its pref);
+    * ``can_create_app_password`` — the account has a login password of its
+      own (not an account single sign-on made without one), so a Subsonic app
+      password can be made with it (``PUT /api/me/subsonic-password``);
+    * ``first_run`` — administrators only: no music folder of the server's
+      own is added (an online collection doesn't count) and this
+      administrator has not finished or skipped the first start
+      (``first_run_done``).  Absent for other accounts."""
+    out: dict = {"public_url": _public_address(), "phone_card": _phone_card_on()}
+    user = _ui_config_user(request)
+    if user is None:
+        return out
+    out["can_create_app_password"] = not user.auth_source or bool(user.local_password)
+    if user.role == "admin":
+        try:
+            from soniqboom.core.data import list_scan_dirs
+            own = any(not d.get("catalogue") for d in await list_scan_dirs())
+        except Exception:                               # noqa: BLE001
+            own = True                                  # (not known: no first start)
+        out["first_run"] = not own and not (user.prefs or {}).get("first_run_done", False)
+    return out
+
+
+def _ui_config_user(request: "Request | None"):
+    """The signed-in caller's account, or None (none, or an in-process call)."""
+    if request is None:
+        return None
+    try:
+        cookie = request.cookies.get("sb_session")
+        return _core_users.get_user_store().lookup_session(cookie) if cookie else None
+    except Exception:                                   # noqa: BLE001
+        return None
 
 
 def _ui_config_access(request: "Request | None"):
@@ -1874,7 +1954,7 @@ def _reap_orphaned_forkservers(own_leftovers: bool = False) -> int:
     from soniqboom.core import forksafe
     me = os.getpid()
     try:
-        out = forksafe.run(["ps", "-A", "-o", "pid=,ppid=,command="],
+        out = forksafe.run(["ps", "-A", "-ww", "-o", "pid=,ppid=,command="],
                            capture_output=True, text=True, timeout=3).stdout
     except Exception:
         return 0
@@ -2056,6 +2136,13 @@ async def startup():
         _gt.clean_leftovers()
     except Exception:                                       # noqa: BLE001
         log.debug("game-title download leftovers not removed", exc_info=True)
+
+    # The players this server built for itself come first on PATH.
+    try:
+        from soniqboom.core import players as _players
+        _players.activate()
+    except Exception:                                       # noqa: BLE001
+        log.warning("the players folder isn't on PATH", exc_info=True)
 
     # Begin emitting structured phase markers (stderr + status file).
     # The misleading "ready" banner from cli() already printed before
@@ -2252,8 +2339,17 @@ async def startup():
     # for "Create the first administrator" in the browser, written to the log
     # (core/setup_code).  Not in recovery: users.json is restored or an admin
     # made on the server there.
+    # A container or an app store may name it in the environment instead
+    # (SONIQBOOM_ADMIN_USER + _PASSWORD_FILE / _PASSWORD, core/admin_env):
+    # made here while no admin exists, so no code is needed then.
+    from soniqboom.core import admin_env
+    try:
+        admin_env.ensure_from_env(_users)
+    except Exception:                                   # noqa: BLE001
+        log.warning("SONIQBOOM_ADMIN_* could not be applied", exc_info=True)
     from soniqboom.core import setup_code
-    setup_code.at_start(_users)
+    setup_code.at_start(_users, base_url=f"http://localhost:{settings.port}",
+                        public_url=_public_address() or None)
     # Plays made while no account existed (or the data of a database converted
     # before the first account) go to the legacy owner once there is one.
     from soniqboom.api.users import claim_unowned_user_data
@@ -2521,6 +2617,10 @@ async def startup():
     _ut = asyncio.create_task(_update_check.run_scheduler(), name="update_check")
     _BG_TASKS.add(_ut)
     _ut.add_done_callback(_BG_TASKS.discard)
+
+    # A native install's players at this release's versions (core/players;
+    # conf ``players_auto``): looked at a little after every start.
+    _players.start(delay=_players.START_DELAY_S)
 
     # Loudness of local files without ReplayGain tags, measured while no
     # render runs (core/loudness; conf ``loudness_scan``).
@@ -3489,7 +3589,7 @@ async def quiesce_for_exec() -> None:
     """The source install's restart (``admin._graceful_pre_exec_flush``, on
     this loop), before the journal is sealed: what the stop's first steps
     stop — the conversion-cache packer (its ffmpeg killed, its temp file
-    removed), the shares' post-start work (the pending warm-up, the index
+    removed), a player being built (``core/players``), the shares' post-start work (the pending warm-up, the index
     re-warm timers, the cover rounds — the cover reads still running in
     worker threads are waited for, 2 s at most: one that ends after the stop
     stores nothing, so ``os.execv`` cuts no cover write), the
@@ -3526,6 +3626,10 @@ async def quiesce_for_exec() -> None:
         log.debug("pre-restart stop of the share warm-up failed", exc_info=True)
     from soniqboom.core import cover_fill
     await _bounded("share cover rounds", cover_fill.stop_and_wait(2.0), 2.5)
+
+    # A player being built (its sources, compiler and temp folder).
+    from soniqboom.core import players as _players_q
+    await _bounded("players' update", _players_q.stop(), _players_q.GENTLE_S + 4)
 
     # Renders, transcodes, pumps and prewarms first: ``os.execv`` keeps the
     # pid, so a renderer left running would stay this process's child — never
@@ -3653,6 +3757,11 @@ async def shutdown():
     for _t in list(_BG_TASKS):
         if not _t.done():
             _t.cancel()
+    try:                       # (a player being built: looked at again at the next start)
+        from soniqboom.core import players as _players_mod
+        await _players_mod.stop()
+    except Exception:          # noqa: BLE001
+        log.debug("players: the check wasn't stopped", exc_info=True)
     try:                       # (measured loudness still batched: into the store's last snapshot)
         from soniqboom.core import loudness as _loudness_mod
         _loudness_mod.stop()
@@ -4258,6 +4367,32 @@ def _get_local_ips() -> list[str]:
     return sorted(ips)
 
 
+def _banner_network_lines(port: int, addrs: "list[tuple[str, bool]]", mdns: str, *,
+                          lan: bool = True) -> list[str]:
+    """The banner's network lines: one per address (``addrs``: ``(ip, the
+    interface can be bound)`` — ✓ or ?) and the ``.local`` name.  ``lan``
+    False (WSL in NAT mode, ``hostenv.lan_reachable``: the addresses are the
+    VM's, which no other device reaches): one line saying so instead."""
+    if not lan:
+        return ["  Network:   this PC only (WSL NAT networking)"]
+    lines = []
+    label = "Network:"
+    for ip, reachable in addrs:
+        status = "✓" if reachable else "?"
+        lines.append(f"  {label:<10} {status}  http://{ip}:{port}")
+        label = " "               # indent subsequent IPs under the first
+    lines.append(f"  Hostname:  ✓  http://{mdns}:{port}")
+    return lines
+
+
+def _lan_reachable() -> bool:
+    try:
+        from soniqboom.core import hostenv
+        return hostenv.lan_reachable()
+    except Exception:                                   # noqa: BLE001
+        return True
+
+
 def _validate_and_print_banner(host: str, port: int) -> None:
     """
     Validate network reachability and print a startup banner listing every
@@ -4282,29 +4417,26 @@ def _validate_and_print_banner(host: str, port: int) -> None:
         print(f"             (server is bound to 127.0.0.1)")
         print(f"             Fix: set server.host = \"0.0.0.0\" in SoniqBoom.conf")
     else:
-        ips = _get_local_ips()
+        lan = _lan_reachable()
+        ips = _get_local_ips() if lan else []
         hostname = socket.gethostname()
         # mDNS .local name works on all Apple devices without DNS
         mdns = hostname if hostname.endswith(".local") else f"{hostname}.local"
 
-        if ips:
-            label = "Network:"
-            for ip in ips:
-                # Validate the socket is actually reachable on this IP
-                reachable = True
-                try:
-                    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
-                        probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-                        probe.settimeout(0.5)
-                        probe.bind((ip, 0))   # can we bind this interface?
-                except OSError:
-                    reachable = False
-
-                status = "✓" if reachable else "?"
-                print(f"  {label:<10} {status}  http://{ip}:{port}")
-                label = " "               # indent subsequent IPs under the first
-
-        print(f"  Hostname:  ✓  http://{mdns}:{port}")
+        addrs = []
+        for ip in ips:
+            # Validate the socket is actually reachable on this IP
+            reachable = True
+            try:
+                with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+                    probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                    probe.settimeout(0.5)
+                    probe.bind((ip, 0))   # can we bind this interface?
+            except OSError:
+                reachable = False
+            addrs.append((ip, reachable))
+        for line in _banner_network_lines(port, addrs, mdns, lan=lan):
+            print(line)
 
     # ── Optional access services ────────────────────────────────────────
     # Show which extras are mounted on this server and how clients reach
@@ -4336,7 +4468,21 @@ def _validate_and_print_banner(host: str, port: int) -> None:
     print()
     print(f"  Config:    {_CONF_PATH}")
     print(f"  Data:      {data_dir}")
+    if _data_on_windows_drive(data_dir):
+        print("  Warning:   the data folder is on a Windows drive — slow, and its "
+              "owner-only file permissions do not hold there")
+        log.warning("The data folder %s is on a Windows drive: slow, and owner-only "
+                    "file permissions do not hold there — keep it inside WSL", data_dir)
     print(f"  {SEP}\n")
+
+
+def _data_on_windows_drive(data_dir) -> bool:
+    """WSL only: the data folder lies on a Windows drive (``/mnt/c/…``)."""
+    try:
+        from soniqboom.core import hostenv
+        return hostenv.is_wsl() and hostenv.on_windows_drive(os.path.realpath(str(data_dir)))
+    except Exception:                                   # noqa: BLE001
+        return False
 
 
 # ── CLI entry point ───────────────────────────────────────────────────────────

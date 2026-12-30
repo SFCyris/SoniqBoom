@@ -7,7 +7,7 @@
  */
 // version bump needed in index.html for player.js (queue/race/EQ chain fixes)
 import { TRACKER_FORMAT_NAMES, CHIP_FORMAT_NAMES, XMP_FORMAT_NAMES, ZX_FORMAT_NAMES, MIDI_FORMAT_NAMES, Toast, subsongWireToTune, subsongStartOf, staticArtUrl,
-         levelingGain, loudnessTuneKey, measuredLoudness } from './utils.js';
+         levelingGain, loudnessTuneKey, measuredLoudness, soundCheck } from './utils.js';
 import { fmtDur } from './utils.js';
 // Experimental, flag-gated in-browser SID playback (see sid-wasm-player.js).
 // Remove the feature by deleting this import + the one branch it guards below.
@@ -557,8 +557,19 @@ export const Player = (() => {
   // The current track was picked by the listener (a click), not dealt / advanced
   // to — an unplayable pick is reported and left alone, never auto-skipped.
   let _explicitPick = false;
+  // The current track came in by the queue's own advance (a track ended, a
+  // crossfade, autoplay going on), not by a start the listener asked for.
+  let _byQueue      = false;
+  // Autoplay (the queue-end provider) held back: ``_oneOff`` — the queue is a
+  // single tune played on its own (setQueue opts.oneOff: Track Info's ▶, the
+  // Top result, the first start …; cleared by adding to the queue or a list
+  // play); ``_autoplayHeld`` — the listener pressed the radio's STOP
+  // (holdAutoplay), until they play again.  Session state, never the saved pref.
+  let _oneOff       = false;
+  let _autoplayHeld = false;
   let _playSeq      = 0;       // bumped by playTrack on every start, so a stale skip timer can tell
   let _playSeqVoid  = 0;       // …the bumps that started nothing (_abandonStart: the queue emptied)
+  let _startWatch   = null;    // "▶ Resume"'s start, waited for ({ seq, fin(result), timer } — _watchStart)
   // Tracks the listener queued by hand (Add to queue / Play next).  Re-dealing
   // a view-backed queue replaces what the VIEW put there, never these.
   const _manual     = new WeakSet();
@@ -582,7 +593,7 @@ export const Player = (() => {
   // a radio session is active the queue advances sequentially, the view source is
   // not extended, and the shuffle toggle is REFUSED (callers check ``radioActive``
   // and say why) — a shuffled "next" would re-seed the radio from an unrelated
-  // track.  Set by RadioMode.start/stop via setRadioActive().
+  // track.  Set by radio_session.js (start/stop) via setRadioActive().
   let _radioActive  = false;
   // Settings → "Tracks on unavailable drives": in Mark / Hide mode the server
   // flags a track that can't play right now (its drive or share is offline, no
@@ -1172,6 +1183,7 @@ export const Player = (() => {
   // silent UI brownout — and keeps the listener chain intact for the next
   // track even if a buggy listener throws on this one.
   function emit(evt, data) {
+    _startSaw(evt, data);          // (queue-core: "▶ Resume" waits for its start's outcome)
     const list = _handlers[evt] || [];
     for (let i = 0; i < list.length; i++) {
       try {
@@ -2086,10 +2098,11 @@ export const Player = (() => {
 
   // ── ReplayGain helper ─────────────────────────────────────────────────────
   // Apply ReplayGain (track_gain / album_gain) from the track metadata to
-  // the post-EQ GainNode — or, for a track without those tags, the loudness
+  // the post-EQ GainNode — else an iTunes Sound Check tag, else the loudness
   // the server measured (``loudness``: SID, modules, chip rips, untagged
   // files — core/loudness.py) — through ``utils.js levelingGain``.  With
-  // neither, unity gain.  Per album prefers the album gain (the relative
+  // "Use loudness tags" off, only the measured loudness.  With none, unity
+  // gain.  Per album prefers the album gain (the relative
   // levels within an album are kept), falling back to the track gain; Auto
   // takes the album gain only while the queue plays an album in order.
   //
@@ -2102,6 +2115,23 @@ export const Player = (() => {
   function _getRgMode() {
     const v = localStorage.getItem(RG_KEY);
     return v || 'album';                  // default: album-gain
+  }
+  // Settings › "Use loudness tags" (default on): level by ReplayGain / R128,
+  // else an iTunes Sound Check tag, else the measured loudness.  Off: by the
+  // measured loudness alone — the look-ahead asks the server to measure a
+  // tagged file too (prewarm ``level=measured``).
+  const TAGS_KEY = 'sb_level_tags';     // '0' = off
+  function _levelTags() { return localStorage.getItem(TAGS_KEY) !== '0'; }
+  function _hasRg(t) {
+    return !!t && (_parseRgDb(t.replaygain_track_gain) !== null
+                   || _parseRgDb(t.replaygain_album_gain) !== null);
+  }
+  // Files a Sound Check tag can be in (MP3 / MP4) an older scan didn't look
+  // at: render-status reads it (a share's file from the copy a play cached).
+  const _scAsked = new Set();
+  function _scFile(t) {
+    const p = t && t.path ? String(t.path) : '';
+    return !!p && !t.soundcheck_read && !p.includes('::') && /\.(mp3|m4a|m4b|mp4)$/i.test(p);
   }
   function _parseRgDb(val) {
     if (val === null || val === undefined) return null;
@@ -2173,6 +2203,7 @@ export const Player = (() => {
       render: _renderGainFor(track),
       measured: _loudFor(track),
       albumRun: mode === 'auto' && _albumRun(track),
+      useTags: _levelTags(),
     });
     if (ramp && ctx && typeof replayGain.gain.setTargetAtTime === 'function') {
       try {
@@ -2194,8 +2225,27 @@ export const Player = (() => {
   const LOUD_LATE_SEC = 1.0;
   function _fetchLoudness(t, seq) {
     if (!t || !t.id || _getRgMode() === 'off') return;
-    if (_parseRgDb(t.replaygain_track_gain) !== null || _parseRgDb(t.replaygain_album_gain) !== null) return;
-    if (measuredLoudness(t) || _loudSeen.has(_loudKey(t))) return;
+    const tags = _levelTags();
+    if (tags && (_hasRg(t) || soundCheck(t))) return;      // levelled by its tags
+    const needLoud = !measuredLoudness(t) && !_loudSeen.has(_loudKey(t));
+    const needSc = tags && _scFile(t) && !_scAsked.has(t.id);
+    if (!needLoud && !needSc) return;
+    if (needLoud && !tags && _hasRg(t) && !measuredLoudness(t)) {
+      // Tags off, a tagged file nothing measured yet: measured now (the server
+      // measures a local file only — it levels this track's NEXT play).
+      // (no conversion asked for: the play already streams this track)
+      const q = new URLSearchParams({ priority: 'next', level: 'measured', pw: PREWARM_PAGE_ID });
+      if (Number.isInteger(t.subsong)) q.set('subsong', String(t.subsong));
+      if (t.path) q.set('path', t.path);
+      try {
+        fetch(`/api/stream/${t.id}/prewarm?${q}`, { method: 'POST', cache: 'no-store', priority: 'low' })
+          .catch(() => {});
+      } catch (_) { /* ignore */ }
+    }
+    if (needSc) {
+      _scAsked.add(t.id);
+      if (_scAsked.size > 5000) _scAsked.delete(_scAsked.values().next().value);
+    }
     fetch(`/api/stream/${encodeURIComponent(t.id)}/render-status${_subQs(t)}`,
           { cache: 'no-store', credentials: 'same-origin' })
       .then((r) => (r.ok ? r.json() : null))
@@ -2205,10 +2255,25 @@ export const Player = (() => {
   // A render-status answer ``j`` about ``t``: keep its measurement and level the
   // current play by it while that play is still at its start.
   function _takeLoudness(t, j, seq) {
-    if (!j || !Array.isArray(j.loudness)) return;
+    if (!j) return;
     const now = _track === t && trackId === t.id && (seq === undefined || seq === _playSeq)
         && !_stationMode && (audio.currentTime || 0) < LOUD_LATE_SEC;
-    if (!_noteLoudness(t, j.loudness, now)) return;
+    let changed = false;
+    // An older scan's Sound Check tag, read as the track plays: kept on the
+    // track object (the next play of it levels by it from the start).
+    if (Array.isArray(j.soundcheck) && Number.isFinite(j.soundcheck[0]) && !soundCheck(t)) {
+      if (now) {
+        t.soundcheck_gain = j.soundcheck[0];
+        t.soundcheck_peak = Number.isFinite(j.soundcheck[1]) ? j.soundcheck[1] : null;
+        changed = _levelTags();
+      } else {
+        _scAsked.delete(t.id);          // (late: the next play asks again, levelled from its start)
+      }
+    } else if (j.soundcheck_pending) {
+      _scAsked.delete(t.id);            // (the server reads the file now: the next play asks again)
+    }
+    if (Array.isArray(j.loudness) && _noteLoudness(t, j.loudness, now)) changed = true;
+    if (!changed) return;
     if (now) {
       try { _applyReplayGain(_track, { ramp: !audio.paused }); } catch (_) {}
     }
@@ -2365,6 +2430,10 @@ export const Player = (() => {
     // multiroom follower): the listener / master chose THIS track — if it cannot
     // play it is reported, never auto-skipped to an unrelated queue row.
     if (!opts.auto) _explicitPick = true;
+    // (a multiroom follower's track — opts.follower — is the master's, not
+    // this listener's start: neither re-arms autoplay nor counts as theirs)
+    _byQueue       = !!((opts.auto && opts.byQueue) || opts.follower);
+    if (!opts.auto && !opts.follower) _autoplayHeld = false;   // (a track the listener started: autoplay again)
     _stationMode   = false;      // any real track ends station mode
     _station       = null;
     _track         = track;
@@ -2595,6 +2664,7 @@ export const Player = (() => {
       // refetch in app.js.
       _hideConvertBadge();
       if (_startingSeq === attempt) _startingSeq = -1;   // (it plays: the 'playing' event may not have come yet)
+      _settleStart(attempt, true);
       emit('statechange', { playing: true });
       _syncStarting();
 
@@ -2627,6 +2697,7 @@ export const Player = (() => {
             && _codecRetryState(attempt) !== 'running' && !_restartWaitFor(attempt)) {
           if (_startingSeq === attempt) _startingSeq = -1;
           _syncStarting();
+          _settleStart(attempt, false);      // ("▶ Resume": nothing plays)
         }
         return;
       }
@@ -2650,6 +2721,7 @@ export const Player = (() => {
       if (err.name === 'NotAllowedError') {
         Toast.error('Browser blocked autoplay — click play again.');
         if (_startingSeq === attempt) _startingSeq = -1;
+        _settleStart(attempt, false);
         emit('statechange', { playing: false });
         _syncStarting();
         emit('error', { track, error: err });
@@ -3069,6 +3141,8 @@ export const Player = (() => {
     if (t.path) params.set('path', t.path);
     for (const [k, v] of Object.entries(_qualityParams(t) || {})) params.set(k, v);
     params.set('pw', PREWARM_PAGE_ID);
+    // "Use loudness tags" off: the next track is measured even when tagged.
+    if (next && _hasRg(t) && !_levelTags() && _getRgMode() !== 'off') params.set('level', 'measured');
     return `/api/stream/${t.id}/prewarm?${params}`;
   }
 
@@ -3543,6 +3617,8 @@ export const Player = (() => {
 
   async function playPause() {
     if (_extAudio) return;   // radio owns output — ignore stray transport calls
+    // (the listener pressed Play — not Pause: autoplay is back after the radio's STOP)
+    if (!audio.src || audio.paused) _autoplayHeld = false;
     // A track still starting (its bar key shows "Starting…"): Play / Space
     // leave it to start — the element can look paused meanwhile, and pausing
     // there would silently drop the start.  (The badge's × still cancels it.)
@@ -3820,13 +3896,15 @@ export const Player = (() => {
     return page;
   }
 
-  function _startTrack(t) {
+  // ``byQueue``: the queue moved on by itself (a track ended, a crossfade,
+  // autoplay going on) — not a start the listener asked for (startedByUser).
+  function _startTrack(t, byQueue = false) {
     if (t && typeof t === 'object') _played.add(t);
-    playTrack(t, { auto: true }); // queue-driven start: _explicitPick is the caller's call (bumps _playSeq)
+    playTrack(t, { auto: true, byQueue }); // queue-driven start: _explicitPick is the caller's call (bumps _playSeq)
   }
 
-  function _playCurrent() {
-    _startTrack(queue[queueIdx]);
+  function _playCurrent(byQueue = false) {
+    _startTrack(queue[queueIdx], byQueue);
     emit('queuechange', { queue, queueIdx });
     _saveQueueSoon();
     _ensureLookahead();
@@ -3834,7 +3912,7 @@ export const Player = (() => {
 
   // Start the active order over (end of list under repeat-all, or a manual Next
   // on the very last track): ordered → from the top, shuffled → a fresh seed.
-  async function _restartSource() {
+  async function _restartSource(byQueue = false) {
     const gen = ++_srcGen;
     const last = queue[queueIdx];
     const mode = _srcMode;
@@ -3872,12 +3950,12 @@ export const Player = (() => {
     _srcEnded = _pageWasLast(page.tracks, _srcTotal, page.offset, Q_PAGE, _srcMode, page.ended);
     queue = page.tracks;
     queueIdx = Math.max(0, _nextPlayable(0));
-    _playCurrent();
+    _playCurrent(byQueue);
   }
 
   // Advance to the next track in play order.  NOT a user action — natural
   // track end and crossfade come through here, so they never count as a skip.
-  function _advance() {
+  function _advance(byQueue = false) {
     if (!queue.length) return;
     _explicitPick = false;
     // The next track the queue may move on to: tracks that can't play right now
@@ -3887,7 +3965,7 @@ export const Player = (() => {
     if (nextIdx >= 0) {
       const passed = queue.slice(queueIdx + 1, nextIdx);
       queueIdx = nextIdx;
-      _playCurrent();
+      _playCurrent(byQueue);
       // (health.js teaches the rule the first time something is passed by.)
       if (passed.length) emit('dealtskip', { tracks: passed.map(t => ({ track: t, reason: _skipReason(t) })) });
       return;
@@ -3902,8 +3980,8 @@ export const Player = (() => {
         pending.then((ok) => {
           if (gen !== _srcGen) return;
           const at = _nextPlayable(queueIdx + 1);
-          if (at >= 0) { queueIdx = at; _playCurrent(); }
-          else if (ok) _advance();     // page added nothing new → keep going / wrap
+          if (at >= 0) { queueIdx = at; _playCurrent(byQueue); }
+          else if (ok) _advance(byQueue);     // page added nothing new → keep going / wrap
           else {
             // The next page could not be fetched and nothing is left to play.  Stay
             // put (the next Next / Play retries) — but SAY so: music that just stops
@@ -3917,11 +3995,11 @@ export const Player = (() => {
       // No fetch was needed after all (the order just ended) → fall through.
       if (_srcHasMore()) return;
     }
-    _wrapToStart();
+    _wrapToStart(byQueue);
   }
 
-  function _wrapToStart() {
-    if (_srcPageable() && !_radioActive) { _restartSource(); return; }
+  function _wrapToStart(byQueue = false) {
+    if (_srcPageable() && !_radioActive) { _restartSource(byQueue); return; }
     if (_nextPlayable(0) < 0) {
       // Nothing in this queue plays through (every track is offline, reported
       // broken or a short tune): stop rather than go round failing.
@@ -3931,7 +4009,7 @@ export const Player = (() => {
     }
     _newPass();
     queueIdx = _nextPlayable(0);
-    _playCurrent();
+    _playCurrent(byQueue);
   }
   // A plain queue starts over (Repeat-All): everything may play again, and a
   // shuffled one is dealt a new order rather than replaying the identical one.
@@ -3950,7 +4028,7 @@ export const Player = (() => {
   function _autoAdvance() {
     _recordAdvance(false);
     _invalidatePContinue();
-    _advance();
+    _advance(true);
   }
 
   function next() {
@@ -4208,6 +4286,16 @@ export const Player = (() => {
           shuffle = true;
           emit('shufflechange', { shuffle });
         }
+        // The place the current entry was left at (``sb_queue_pos``): Play
+        // starts it there, and the cue says so (cuedSec — Home's resume card).
+        const pos = _readQueuePos();
+        const cur = queue[queueIdx];
+        // (by the entry's id and tune: a long pageable queue is saved as a
+        // slice, so its index there is not the one the place was kept at)
+        if (pos && cur && typeof cur === 'object' && pos.id === cur.id
+            && pos.ss === (Number.isInteger(cur.subsong) ? cur.subsong : null)) {
+          _resumeAt = _placeAt(cur, pos.sec);
+        }
         // A view-backed queue saved while radio had shuffle suspended can carry
         // a flag that disagrees with its order — settle it before anything plays.
         // (Plain arrays are left exactly as saved: their order IS the state.)
@@ -4309,7 +4397,63 @@ export const Player = (() => {
   let _qsyncSent = '';            // key of the last window sent
   let _qsyncSupported = null;     // null: not known yet · false: no endpoint
   let _resumeAt = null;           // { entry, sec }: where a resumed queue's first play starts
+  // A kept place worth resuming at: past the first second and short of the
+  // last two (a place saved at a tune's end would start it only to end it, so
+  // Play starts that one from the top).  ``null``: no place.
+  function _placeAt(entry, sec) {
+    const s = Number(sec) || 0;
+    if (!entry || s <= 1) return null;
+    const d = (typeof entry === 'object') ? Number(entry.duration) : 0;
+    if (d > 0 && s >= d - 2) return null;
+    return { entry, sec: s };
+  }
   let _resumeSeek = null;         // { seq, sec }: that start, until its metadata arrives
+  // Where this browser's current entry was left (``sb_queue_pos``: {id, ss,
+  // idx, sec, at}) — written on a pause and when the page goes away (the
+  // ``sb_queue`` save is written on queue changes only, without a place),
+  // dropped by every start (_noteStart).  A reload cues the entry there
+  // (_restoreQueueIfAny → _resumeAt): Play resumes it, cuedSec / the cue
+  // event show it, and the server save keeps it (_qsyncBody).
+  const QPOS_KEY = 'sb_queue_pos';
+  function _readQueuePos() {
+    try {
+      const p = JSON.parse(localStorage.getItem(QPOS_KEY) || 'null');
+      if (!p || typeof p !== 'object' || typeof p.id !== 'string' || !p.id) return null;
+      const sec = Number(p.sec), idx = Number(p.idx);
+      if (!(sec > 1) || !Number.isInteger(idx) || idx < 0) return null;
+      return { id: p.id, ss: Number.isInteger(p.ss) ? p.ss : null, idx, sec, at: Number(p.at) || 0 };
+    } catch (_) { return null; }
+  }
+  function _saveQueuePos() {
+    if (!queue.length) return;
+    const entry = queue[Math.max(0, queueIdx)];
+    if (!entry || typeof entry !== 'object' || typeof entry.id !== 'string') return;
+    let sec;
+    if (trackId === entry.id) {
+      // loaded: where it is (a resumed start still seeking: the place it seeks to)
+      if (_stationMode || _extAudio) return;
+      const pending = (_resumeSeek && _resumeSeek.seq === _playSeq) ? (Number(_resumeSeek.sec) || 0) : 0;
+      sec = Math.max(Number(_currentTime()) || 0, pending);
+    } else if (_resumeAt && _resumeAt.entry === entry) {
+      sec = Number(_resumeAt.sec) || 0;      // cued at a place (restored, parked by a station, resumed from another device)
+    } else sec = 0;                          // cued at its start: no place
+    const d = Number(audio.duration);
+    const len = Number.isFinite(d) && d > 0 ? d + (_seekOffset || 0) : (Number(entry.duration) || 0);
+    try {
+      if (sec <= 1 || (len > 0 && sec >= len - 1)) { localStorage.removeItem(QPOS_KEY); return; }
+      localStorage.setItem(QPOS_KEY, JSON.stringify({
+        id: entry.id, ss: Number.isInteger(entry.subsong) ? entry.subsong : null, idx: Math.max(0, queueIdx),
+        sec: Math.round(sec * 1000) / 1000, at: Date.now(),
+      }));
+    } catch (_) { /* storage off / full: no place kept */ }
+  }
+  audio.addEventListener('pause', () => _saveQueuePos());
+  if (typeof window !== 'undefined' && window.addEventListener) {
+    window.addEventListener('pagehide', () => _saveQueuePos());
+  }
+  if (typeof document !== 'undefined' && document.addEventListener) {
+    document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') _saveQueuePos(); });
+  }
   function queueSyncEnabled() {
     try { return localStorage.getItem(QSYNC_KEY) !== '0'; } catch (_) { return true; }
   }
@@ -4431,17 +4575,172 @@ export const Player = (() => {
   // Called by every start (playTrack, playStation, radio taking the output).
   function _noteStart() {
     _qsyncStarted = true;
+    try { localStorage.removeItem(QPOS_KEY); } catch (_) {}   // (the place left is for the entry cued at load)
+    _cueStamp = null;                   // (cuedSavedAt: a start here makes it this browser's queue)
     _clearQueueOffer();
   }
   const _qsyncMovedOn = () => _qsyncStarted || _playSeq - _playSeqVoid !== _qsyncLoadSeq;
-  // What the offer waits for before it shows (setOfferGate: the desktop page's
+  // What the toast waits for before it shows (setOfferGate: the desktop page's
   // startup logo and first-run guide), or null: at once.
   let _offerGate = null;
   function setOfferGate(fn) { _offerGate = typeof fn === 'function' ? fn : null; }
-  function resumeQueueOffer() {
-    if (!_qsyncOffer || _qsyncMovedOn()) return false;
-    _applyServerQueue(_qsyncOffer.q);
+  // The page's own place for the offer (setOfferSurface: Home's resume card).
+  // ``fn(info)`` (info as ``queueOfferInfo``) is asked when an offer is due —
+  // before the gate, and again after it — and answers ``true`` to take it
+  // (inside the call the offer is not open yet: read ``info``, not the getters):
+  // then no toast is raised for that offer, ever; ``Player.queueOffer`` /
+  // ``queueOfferInfo`` and the Queue panel's row hold it until a start or a
+  // resume, as for a toast's offer.  ``false``, a throw or no surface: the toast.
+  let _offerSurface = null;
+  // The page's first server check (begun by the surface or the 2.5 s timer)
+  // and the promise whenQueueOffer() waits on until it is done.
+  let _offerCheck = null;
+  let _offerCheckDone = null;
+  const _offerCheckP = new Promise((res) => { _offerCheckDone = res; });
+  let _offerWaitTimer = null;           // waiting for the sign-in (a surface came first)
+  // The queue this browser stored, as found at page load (before a restore
+  // saves it again): its current entry's id and when it was saved — the
+  // "Paused here · n min ago" of a restored queue.
+  let _loadCued = null;                 // { id, at }
+  try {
+    const d = JSON.parse(localStorage.getItem('sb_queue') || 'null');
+    const ix = d && Array.isArray(d.tracks) ? Math.max(0, Math.min(d.tracks.length - 1, Number(d.idx) || 0)) : -1;
+    const e = ix >= 0 ? d.tracks[ix] : null;
+    const id = typeof e === 'string' ? e : (e && typeof e === 'object') ? (typeof e.r === 'string' ? e.r : e.id) : null;
+    // ("Paused here · n min ago": when it was left — the place's stamp when it
+    // is the one the restore uses — else when the queue was saved)
+    const pos = _readQueuePos();
+    const ss = e && typeof e === 'object' && Number.isInteger(e.subsong) ? e.subsong : null;
+    const at = (pos && pos.id === id && pos.ss === ss && pos.at > 0)
+      ? pos.at : (Number(d && d.savedAt) || 0);
+    if (id && at > 0) _loadCued = { id, at };
+  } catch (_) {}
+  let _cueStamp = null;                 // { entry, at }: a resumed queue's cued entry, saved elsewhere at ``at`` (ms)
+  function _beginOfferCheck() {
+    if (_offerCheck) return;
+    clearTimeout(_offerWaitTimer); _offerWaitTimer = null;
+    _offerCheck = _offerServerQueue().catch(() => {}).then(() => _offerCheckDone());
+  }
+  function setOfferSurface(fn) {
+    _offerSurface = typeof fn === 'function' ? fn : null;
+    if (!_offerSurface || _offerCheck || _offerWaitTimer) return;
+    // Asked right away rather than 2.5 s after load, so the card is there at
+    // first paint; a page still signing in asks once it is signed in.
+    let tries = 0;
+    const go = () => {
+      _offerWaitTimer = null;
+      if (_offerCheck) return;
+      if (_qsyncSignedIn()) { _beginOfferCheck(); return; }
+      if (++tries < 2400) _offerWaitTimer = setTimeout(go, 250);   // (10 min; then the 2.5 s path's rule: none)
+      else _beginOfferCheck();
+    };
+    go();
+  }
+  // → a promise of the open offer (``queueOfferInfo``) or null once the page's
+  // first check is done (at once while an offer is open).
+  function whenQueueOffer() {
+    if (_qsyncOffer) return Promise.resolve(_offerInfo());
+    return _offerCheckP.then(() => _offerInfo());
+  }
+  // { who, changed, count, index, position, currentId, subsong } of an offer —
+  // ``changed`` in ms since the epoch (the other device's save), ``position``
+  // in seconds into the current entry, ``currentId`` its library id (the tune
+  // number of a pinned tune in ``subsong``, else 0) — or null.
+  function _offerInfo(o = _qsyncOffer) {
+    if (!o || !o.q || !Array.isArray(o.q.ids) || !o.q.ids.length) return null;
+    const q = o.q;
+    const count = q.ids.length;
+    const index = Math.max(0, Math.min(count - 1, Math.floor(Number(q.current_index)) || 0));
+    const sid = typeof q.ids[index] === 'string' ? q.ids[index] : '';
+    const m = /^(.*)~(\d+)$/.exec(sid);
+    return { who: o.who, changed: Math.round((Number(q.changed) || 0) * 1000), count, index,
+             position: Math.max(0, Number(q.position) || 0) / 1000,
+             currentId: (m ? m[1] : sid) || null, subsong: m ? Number(m[2]) : 0 };
+  }
+  // The surface takes the offer (→ true: no toast), or not.
+  function _surfaceTakes(offer) {
+    if (!_offerSurface || _qsyncOffer) return false;
+    let took = false;
+    try { took = _offerSurface(_offerInfo({ q: offer.q, who: offer.who })) === true; } catch (_) { took = false; }
+    if (!took) return false;
+    if (_qsyncOffer) return true;         // (opened meanwhile, by the surface's own call)
+    _qsyncOffer = { q: offer.q, who: offer.who, el: null };      // (no toast: el stays null)
+    emit('queueoffer', { who: offer.who });
     return true;
+  }
+  // ``resumeQueueOffer()``: the queue is loaded and cued ("…Press Play."); true
+  // when there was an offer to resume.  ``resumeQueueOffer({play: true})`` (a
+  // click on Home's "▶ Resume"): a promise — 'playing' once the saved entry's
+  // start has played (the element's play() resolved — _watchStart), 'cued'
+  // when the browser refused it or it failed (the track stays loaded and
+  // paused: Play plays it), or the click's activation was spent by the time
+  // the tracks were in (Play starts it), 'none' when nothing was resumed or
+  // another start took over.
+  function resumeQueueOffer(opts) {
+    const play = !!(opts && opts.play);
+    if (!_qsyncOffer || _qsyncMovedOn()) return play ? Promise.resolve('none') : false;
+    if (!play) { _applyServerQueue(_qsyncOffer.q); return true; }
+    // Still inside the click: build / wake the audio graph while the gesture
+    // counts (Safari / iOS), as a start from a row does.
+    try {
+      if (typeof _initAudioContext === 'function') _initAudioContext();
+      if (typeof _xfPrime === 'function') _xfPrime();
+      if (typeof ctx !== 'undefined' && ctx && ctx.state === 'suspended') ctx.resume().catch(() => {});
+    } catch (_) {}
+    return _applyServerQueue(_qsyncOffer.q, { play: true });
+  }
+  // The start "▶ Resume" made (start ``seq``): → a promise of 'playing' once
+  // its play() resolved, 'cued' once the browser refused it or it failed
+  // (_settleStart, from playTrack / the render recovery; a 'startfailed'),
+  // 'none' once another start replaced it.  With no word after START_WATCH_MS
+  // (and nothing still starting) it answers what the element shows: 'cued'
+  // when paused, else 'playing'.
+  const START_WATCH_MS = 30000;
+  function _watchStart(seq) {
+    if (_startWatch) _startWatch.fin('none');
+    return new Promise((resolve) => {
+      const w = { seq, timer: null };
+      w.fin = (r) => {
+        if (_startWatch !== w) return;
+        _startWatch = null;
+        clearTimeout(w.timer);
+        resolve(r);
+      };
+      // (still starting — a long render, the render recovery: wait on)
+      const due = () => {
+        if (_playSeq === seq && audio.paused && _startStillRunning()) { w.timer = setTimeout(due, 5000); return; }
+        w.fin(_playSeq !== seq ? 'none' : (audio.paused ? 'cued' : 'playing'));
+      };
+      w.timer = setTimeout(due, START_WATCH_MS);
+      _startWatch = w;
+    });
+  }
+  // Start ``seq``'s play() resolved (``ok``) or was refused / failed.  Once a
+  // newer start than the watched one came, the watch ends with 'none'.
+  function _settleStart(seq, ok) {
+    const w = _startWatch;
+    if (!w) return;
+    if (_playSeq !== w.seq || seq > w.seq) w.fin('none');
+    else if (seq === w.seq) w.fin(ok ? 'playing' : 'cued');
+  }
+  // (playTrack's own "starting" state, outside this region)
+  function _startStillRunning() {
+    try { return _isStarting(); } catch (_) { return false; }
+  }
+  // (emit's own look: a start that ended without reaching playTrack's play()
+  // — the render recovery's or a restart's — says so on the bus)
+  function _startSaw(evt, data) {
+    if (!_startWatch) return;
+    if (evt === 'statechange' && data && data.playing && trackId && _playSeq === _startWatch.seq) _startWatch.fin('playing');
+    else if (evt === 'startfailed' && _playSeq === _startWatch.seq) _startWatch.fin('cued');
+  }
+  // May a start from here still play?  The click's transient activation (about
+  // 5 s in the engines that have it); no such API: assumed so.
+  function _gestureLive() {
+    try {
+      const ua = typeof navigator !== 'undefined' ? navigator.userActivation : null;
+      return !ua || ua.isActive !== false;
+    } catch (_) { return true; }
   }
   // The server's saved queue when it is worth offering here — { q, who } — or
   // null (none, this browser's own, older than this browser's, or the song
@@ -4476,6 +4775,8 @@ export const Player = (() => {
     if (_qsyncSupported === false || !queueSyncEnabled() || !_qsyncSignedIn()) return;
     let offer = await _readServerQueueOffer();
     if (!offer) return;
+    // Home on screen: its card takes it — at once, not after the logo / guide.
+    if (_surfaceTakes(offer) || _qsyncOffer) return;
     if (_offerGate) {
       try { await _offerGate(); } catch (_) { /* offered all the same */ }
       // (meanwhile: something started, the sync was turned off, or an offer is up)
@@ -4484,6 +4785,7 @@ export const Player = (() => {
       // the queue as it is now.
       offer = await _readServerQueueOffer();
       if (!offer || _qsyncOffer) return;
+      if (_surfaceTakes(offer)) return;      // (Home came on screen meanwhile)
     }
     const { q, who } = offer;
     _qsyncOffer = { q, who, el: null };
@@ -4494,7 +4796,10 @@ export const Player = (() => {
   // Replace the queue with the server's: a plain list (no view behind it), the
   // current entry selected and started only by Play — at the saved position.
   // A start while the tracks load (a row double-click) wins: nothing changes.
-  async function _applyServerQueue(q) {
+  // ``play`` (resumeQueueOffer({play: true})): the entry is started there once
+  // the tracks are in, while the click's activation lasts; else it stays cued.
+  // → 'playing' | 'cued' | 'none'.
+  async function _applyServerQueue(q, { play = false } = {}) {
     _clearQueueOffer();
     const seq0 = _playSeq;
     const want = q.ids.filter(x => typeof x === 'string').slice(0, 5000);
@@ -4518,8 +4823,8 @@ export const Player = (() => {
       const n = m ? Number(m[2]) : 0;
       tracks.push(n > 0 ? { ...t, subsong: n, subsongTotal: t.subsongs } : { ...t });
     });
-    if (_playSeq !== seq0 || _qsyncStarted) return;       // the listener started something meanwhile
-    if (!tracks.length) { Toast.error('That queue\u2019s tracks are no longer in the library.'); return; }
+    if (_playSeq !== seq0 || _qsyncStarted) return 'none';    // the listener started something meanwhile
+    if (!tracks.length) { Toast.error('That queue\u2019s tracks are no longer in the library.'); return 'none'; }
     const at = idx >= 0 ? idx : 0;
     _clearSource();
     _setShuffleFlag(false);      // the saved list is already in play order
@@ -4527,14 +4832,25 @@ export const Player = (() => {
     queueIdx = at;
     _played.add(queue[at]);
     const sec = idx >= 0 ? (Number(q.position) || 0) / 1000 : 0;
-    _resumeAt = sec > 1 ? { entry: queue[at], sec } : null;
+    _resumeAt = _placeAt(queue[at], sec);
+    const stamp = Math.round((Number(q.changed) || 0) * 1000);
+    _cueStamp = stamp > 0 ? { entry: queue[at], at: stamp } : null;
     _qsyncSent = '';
+    // "▶ Resume": started as Play would start the cued entry (playPause), at
+    // its place (``_resumeAt``).
+    if (play && _gestureLive() && trackId !== queue[at].id && !_extAudio && !_stationMode) {
+      _explicitPick = true;
+      _playCurrent();              // start + queuechange + save + lookahead
+      return _watchStart(_playSeq);
+    }
     emit('queuechange', { queue, queueIdx });
     _emitCue();
     _saveQueueSoon();
+    _saveQueuePos();             // (the other device's place, not one kept here before)
     // The shell names its own Play control (the phone's is in the mini player).
     const hint = (typeof window !== 'undefined' && window.__sbPlayHint) || 'Press Play.';
     Toast.ok(`Queue resumed \u2014 ${tracks.length} track${tracks.length === 1 ? '' : 's'}. ${hint}`);
+    return 'cued';
   }
   // The queue's current entry while nothing is loaded yet (a queue restored
   // after a reload, or resumed from another device): what Play starts \u2014
@@ -4547,6 +4863,19 @@ export const Player = (() => {
     if (!cur || typeof cur !== 'object' || trackId === cur.id) return null;
     return cur;
   }
+  // When the cued queue was saved (ms since the epoch), or null with nothing
+  // cued: a resumed queue's — on the device that saved it (until a start
+  // here); else, while the restored entry is cued and nothing has started on
+  // this page, this browser's save as found at load; else its latest save.
+  function _cuedSavedAt() {
+    const c = _cuedTrack();
+    if (!c) return null;
+    if (_cueStamp && _cueStamp.entry === c) return _cueStamp.at;
+    if (_loadCued && !_qsyncMovedOn() && c.id === _loadCued.id) return _loadCued.at;
+    let at = 0;
+    try { at = Number((JSON.parse(localStorage.getItem('sb_queue') || 'null') || {}).savedAt) || 0; } catch (_) {}
+    return at || null;
+  }
   // \u2026and where Play starts it (a resumed queue's saved position), in seconds.
   function _cuedSec() {
     const c = _cuedTrack();
@@ -4557,8 +4886,9 @@ export const Player = (() => {
     const track = _cuedTrack();
     if (track) emit('cue', { track, sec: _cuedSec() });
   }
-  // After first paint, off the critical path.
-  setTimeout(() => { _offerServerQueue(); }, 2500);
+  // After first paint, off the critical path — unless a surface (Home) asked
+  // first (setOfferSurface; it waits for the sign-in itself).
+  setTimeout(() => { if (!_offerCheck && !_offerWaitTimer) _beginOfferCheck(); }, 2500);
 
   function _clearSource() {
     _srcGen++;
@@ -4751,6 +5081,17 @@ export const Player = (() => {
   //                ("Shuffle all").  Otherwise the track at ``startIdx`` plays
   //                first and, if shuffle is already on, everything after it is
   //                shuffled.
+  // The element let go of its source with the queue emptied (setQueue([]), the
+  // last entry removed): nothing is loaded any more — trackId / _track and the
+  // cued place go, as a park does (_parkForExternalAudio, _cueAfterStop).  The
+  // stale trackId made playPause's "no source" branch take the same track,
+  // added again, for the one already loaded: Play did nothing.
+  function _forgetLoaded() {
+    trackId = null;
+    _track = null;
+    _resumeSeek = null;
+    _cueStamp = null;
+  }
   function setQueue(tracks, startIdx = 0, opts = {}) {
     // Guard: empty queue must not call playTrack(undefined) — that would
     // dereference `.id` / `.duration` on `undefined` and crash playback for
@@ -4775,6 +5116,7 @@ export const Player = (() => {
       try { audio.pause(); } catch (_) {}
       audio.removeAttribute('src');
       _abandonStart();               // (a start still awaiting never plays the cleared track)
+      _forgetLoaded();               // (nothing loaded: the same track added again + Play plays it)
       emit('queuechange', { queue, queueIdx });
       // Stopped: the element's own 'pause' says nothing to the UI, so the Play
       // key, the OS media controls and every other 'statechange' listener are
@@ -4794,6 +5136,7 @@ export const Player = (() => {
     if (tracks === queue && !opts.source && !opts.shuffle) {
       queueIdx = Math.max(0, Math.min(queue.length - 1, startIdx | 0));
       _explicitPick = opts.explicit !== false;   // (a row the listener clicked: a failure is reported, not skipped)
+      _autoplayHeld = false;
       _playCurrent();
       return true;
     }
@@ -4834,6 +5177,8 @@ export const Player = (() => {
 
     queue    = Array.isArray(tracks) ? tracks.slice() : Array.from(tracks);
     queueIdx = Math.max(0, Math.min(queue.length - 1, startIdx | 0));
+    _oneOff = !!opts.oneOff;              // (a single tune on its own: no autoplay after it)
+    _autoplayHeld = false;                // (a play the listener started)
     if (opts.shuffle) {
       // A random first track — one that can play right now (see _offlineSkip).
       const ok = [];
@@ -4886,6 +5231,8 @@ export const Player = (() => {
     // the new first page has actually landed (a failed fetch must not strand it).
     const gen = ++_srcGen;
     _extendP = null;
+    _oneOff = false;                      // (a list play)
+    _autoplayHeld = false;
     const pinned = opts.offset != null;
     _explicitPick = pinned && opts.explicit !== false;
     const startOff = pinned ? Math.max(0, Number(opts.offset) || 0) : 0;
@@ -4990,6 +5337,7 @@ export const Player = (() => {
   //             listener: it goes right AFTER the current track, behind earlier
   //             auto tracks, and a later re-deal may replace it.
   function addToQueue(track, opts = {}) {
+    if (!opts.auto) _oneOff = false;      // (the listener made it a queue)
     if (track && typeof track === 'object') {
       if (opts.auto) _auto.add(track); else _manual.add(track);
       if (track.id) _shufExtras.add(track.id);
@@ -5016,6 +5364,7 @@ export const Player = (() => {
   function addAllToQueue(tracks, opts = {}) {
     const list = Array.from(tracks || []);
     if (!list.length) return;
+    if (!opts.auto) _oneOff = false;      // (the listener made it a queue)
     const q = opts.auto ? queue.slice() : null;
     for (const track of list) {
       if (track && typeof track === 'object') {
@@ -5065,6 +5414,7 @@ export const Player = (() => {
   // Insert right after the currently-playing track (front when nothing plays)
   // so the "Play next" action jumps the queue without disturbing what's on.
   function playNext(track) {
+    _oneOff = false;                      // (the listener made it a queue)
     const at = queueIdx >= 0 ? queueIdx + 1 : 0;
     if (track && typeof track === 'object') {
       _manual.add(track);
@@ -5125,6 +5475,7 @@ export const Player = (() => {
         queueIdx = -1;
         audio.removeAttribute('src');
         _abandonStart();             // (a start still awaiting never plays the removed track)
+        _forgetLoaded();             // (the same track added again + Play plays it)
         emit('statechange', { playing: false });
         emit('queuechange', { queue, queueIdx });
         _saveQueueSoon();
@@ -5203,6 +5554,7 @@ export const Player = (() => {
   function setRadioActive(v) {
     const was = _radioActive;
     _radioActive = !!v;
+    if (_radioActive) { _oneOff = false; _autoplayHeld = false; }   // (a radio runs: its own refills)
     // Radio over → the toggle takes effect again, whichever way it was left.
     if (was && !_radioActive) _reconcileShuffle();
   }
@@ -5253,6 +5605,7 @@ export const Player = (() => {
     _resumeAt = (same && sec > 1 && !(len > 0 && sec >= len - 1)) ? { entry, sec } : null;
     trackId = null;
     _track = null;
+    _saveQueuePos();               // (a reload after the station resumes it there too)
   }
 
   // ── Stop after this track (the sleep timer's "End of this track") ────────
@@ -5270,6 +5623,56 @@ export const Player = (() => {
     if (repeatMode === 'one') return 'repeat';
     if (repeatMode === 'all' || _hasNextTrack()) return 'advance';
     return 'end';
+  }
+  // The queue ran out ('end' above): what plays on.  ``setQueueEndProvider(fn)``
+  // registers ``fn(lastTrack, {signal}) → Promise<{tracks, label} | null>``
+  // (app.js: autoplay — radio_session.js ``autoplayProvider``).  Its tracks go
+  // in as the app's own picks (``auto`` rows, after the last track) and play
+  // on — as do rows queued meanwhile (a refill that landed, an Add to queue);
+  // nothing playable after the last track, null, a throw, or no answer within
+  // QUEUE_END_WAIT_MS (the signal aborts) → it stops as it always did.  The
+  // Play key says "stopped" while the provider is asked.  Never for a station
+  // (its stream has no queue end), and a start meanwhile (a click, a station,
+  // Play on the ended track) wins: nothing is added.  Emits 'queueend'
+  // {track, continued, label}.
+  const QUEUE_END_WAIT_MS = 4000;
+  let _queueEndProvider = null;
+  function setQueueEndProvider(fn) { _queueEndProvider = typeof fn === 'function' ? fn : null; }
+  // The radio's STOP (app.js, the phone's Now Playing): no autoplay at the
+  // queue's end until the listener plays again (playPause, a list, a pick).
+  function holdAutoplay() { _autoplayHeld = true; }
+  async function _queueEndStep(lastTrack) {
+    const stop = () => {
+      emit('queueend', { track: lastTrack || null, continued: false, label: '' });
+      return false;
+    };
+    emit('statechange', { playing: false });
+    if (!_queueEndProvider || _stationMode || _extAudio) return stop();
+    // (a tune played on its own, or the radio's STOP pressed since the last play:
+    // the queue just ends — unless a radio still runs: it goes on with its own)
+    if ((_oneOff || _autoplayHeld) && !_radioActive) return stop();
+    const seq = _playSeq;
+    const ac = typeof AbortController === 'function' ? new AbortController() : null;
+    let timer = null, res = null;
+    try {
+      res = await Promise.race([
+        Promise.resolve().then(() => _queueEndProvider(lastTrack || null, { signal: ac ? ac.signal : undefined })),
+        new Promise((resolve) => { timer = setTimeout(() => { try { ac && ac.abort(); } catch (_) {} resolve(null); }, QUEUE_END_WAIT_MS); }),
+      ]);
+    } catch (_) {
+      res = null;
+    } finally {
+      clearTimeout(timer);
+    }
+    // Something else started while the provider was asked: leave it be.
+    if (seq !== _playSeq || _stationMode || _extAudio || !audio.paused) return false;
+    const tracks = (res && Array.isArray(res.tracks)) ? res.tracks.filter((t) => t && typeof t === 'object' && t.id) : [];
+    if (tracks.length) addAllToQueue(tracks, { auto: true });
+    // (none of them can play now: no wrap to the start of the old queue)
+    if (_nextPlayable(queueIdx + 1) < 0) return stop();
+    _advance(true);                     // (autoplay brought it in: not the listener's start)
+    emit('queueend', { track: lastTrack || null, continued: true, label: String((res && res.label) || '') });
+    return true;
   }
   // Stopped after this track: the flag clears and the NEXT queue entry is
   // cued — nothing loaded (the element lets go of its source, trackId /
@@ -5344,21 +5747,59 @@ export const Player = (() => {
   // Stop after this track: arm / disarm (the queue-core side is _endAction /
   // _cueAfterStop).  Arming drops a crossfade that hasn't handed over yet (the
   // track plays out here and ends) and the gapless preload; a tune playing
-  // endlessly goes back to its own length — or, already past it, stops now.
+  // endlessly goes back to its own length — or, already past it, stops at the
+  // end of the pass it is in; its length unknown, where its render ends
+  // (_endlessStopPlan).
   // ``keepLooping`` (the sleep timer's fade): a tune playing endlessly keeps
   // looping — the fade's end stops it.
+  // [stop-at-end:begin] — tests/js/sleep_timer.test.mjs runs this region as is
+  // Where "End of this track" stops a tune playing endlessly, ``at`` seconds
+  // in, its own length ``len`` (0: not known): before its length → back on
+  // its usual stream, which ends there ('own'); past it → at the end of the
+  // pass it is in, len·⌈at/len⌉ ('pass', ``stopAt``); length unknown →
+  // endless off, so it ends where the render ends ('render').  Never at once.
+  function _endlessStopPlan(at, len) {
+    at = Math.max(0, Number(at) || 0);
+    len = Number(len) || 0;
+    if (!(len > 0)) return { mode: 'render' };
+    if (at < len - 1) return { mode: 'own' };
+    return { mode: 'pass', stopAt: len * Math.max(1, Math.ceil(at / len)) };
+  }
+  // [stop-at-end:end]
+  // Stop ``seq``'s endless pass at ``sec`` (_endlessStopPlan 'pass', its
+  // length ``len``): checked on every timeupdate (_onTimeUpdate); a new start
+  // or a disarm drops it.  A seek into another pass (back before this one, or
+  // on past its end) stops at the end of that pass instead.
+  let _passStop = null;           // { seq, sec, len }
+  function _checkPassStop(current) {
+    const p = _passStop;
+    if (!p) return;
+    if (p.seq !== _playSeq || !_stopAtEnd || !_endlessOn) { _passStop = null; return; }
+    if (current < p.sec - p.len - 0.5 || current > p.sec + 2) {
+      const plan = _endlessStopPlan(current, p.len);   // ('own': the first pass)
+      p.sec = plan.mode === 'pass' ? plan.stopAt : p.len;
+      return;
+    }
+    if (current >= p.sec - 0.05) {
+      _passStop = null;
+      _endlessOn = false;
+      _cueAfterStop();
+    }
+  }
   function setStopAtEnd(on, { keepLooping = false } = {}) {
     on = !!on;
     if (on === _stopAtEnd) return;
     _armStopAtEnd(on);
+    _passStop = null;
     if (on) {
       if (_xf && _xf.mode !== 'crossfade') _cancelCrossfade();
       _dropNextPreload();
       if (_endlessOn && !keepLooping && !_stationMode && !_extAudio) {
         const at = _currentTime();
         const len = Number(_track && _track.duration) || 0;
-        if (len > 0 && at < len - 1) _setEndless(false, at);
-        else { _endlessOn = false; _cueAfterStop(); return; }
+        const plan = _endlessStopPlan(at, len);
+        if (plan.mode === 'pass') _passStop = { seq: _playSeq, sec: plan.stopAt, len };
+        else _setEndless(false, at);          // ('own', 'render': its usual stream ends it)
       }
     }
     emit('stopatendchange', { on });
@@ -5403,6 +5844,7 @@ export const Player = (() => {
       pct: dur ? Math.min(100, (current / dur) * 100) : 0,
       endless: _endlessOn,
     });
+    if (_passStop) _checkPassStop(current);
     _maybeCrossfade(dur, current);
     _maybeGaplessPreload(dur, current);
     _checkPlayRecording();
@@ -5730,8 +6172,8 @@ export const Player = (() => {
         // A file without ReplayGain tags or a measured loudness: the server's
         // look-ahead measures it now (its prewarm of a native file does only
         // that), so it plays levelled (core/loudness.py).
-        if (_getRgMode() !== 'off' && !measuredLoudness(t)
-            && _parseRgDb(t.replaygain_track_gain) === null && _parseRgDb(t.replaygain_album_gain) === null) {
+        // With "Use loudness tags" off, a tagged file is measured too.
+        if (_getRgMode() !== 'off' && !measuredLoudness(t) && (!_hasRg(t) || !_levelTags())) {
           try {
             fetch(_prewarmUrl(t, true), { method: 'POST', cache: 'no-store', priority: 'low' })
               .catch(() => {});
@@ -5836,6 +6278,17 @@ export const Player = (() => {
     // 'ended' must not repeat-one/SID-handoff/next the paused library track
     // under the live stream.
     if (_stationMode || _extAudio) return;
+    // A damaged FLAC (missing stretches, core/flac_damage.py): Firefox takes
+    // the first hole for the end of the file — no error, just 'ended' long
+    // before the track's length.  Retry from here once with the transcode,
+    // which keeps every sound in place and the gaps as silence.
+    const endedAt = _flacEndedEarly();
+    if (endedAt != null) {
+      const id = _idFromSrc(audio.src);
+      console.warn(`"${(_track && _track.title) || id}" ended at ${endedAt.toFixed(1)} s of ${Number(_track.duration).toFixed(1)} s — retrying with force_transcode=1`);
+      _onMediaError({ code: 3, message: 'the file ended early' }, id, false, endedAt);
+      return;
+    }
     // Natural ended → user listened the whole way through → CONTINUE
     // signal for the P(skip) model.  Guarded by !_sidPartial because
     // SID partials also fire 'ended' at the cached boundary, and that's
@@ -5924,9 +6377,10 @@ export const Player = (() => {
       // _advance(), not next(): this handler already logged the CONTINUE above;
       // next() would log a SKIP on top of it and drag P(continue) down on every
       // track that simply played out.
-      _advance();
+      _advance(true);
     } else {
-      emit('statechange', { playing: false });
+      // The queue ran out: autoplay may go on (_queueEndStep, queue-core).
+      _queueEndStep(queue[queueIdx] || _track);
     }
   });
 
@@ -6106,9 +6560,47 @@ export const Player = (() => {
     return navigator.onLine !== false;
   }
 
+  // Where the playhead really was when it ran out: Firefox, at a FLAC's hole,
+  // moves ``currentTime`` straight to the end in one 'timeupdate' — no
+  // 'seeking' — and then fires 'ended' at once.  The last such unasked jump:
+  // from where, to where, when (a stalled tab's late tick lands mid-track,
+  // not on the end, and is no early end).
+  let _tickAt = 0, _jump = null;
+  const _tickReset = () => { _tickAt = audio.currentTime || 0; _jump = null; };
+  audio.addEventListener('seeking', _tickReset);
+  audio.addEventListener('loadstart', _tickReset);
+  audio.addEventListener('timeupdate', () => {
+    const now = audio.currentTime || 0;
+    if (now - _tickAt > 3) _jump = { from: _tickAt, to: now, at: performance.now() };
+    _tickAt = now;
+  });
+  // The position a jump onto the end of the file (within 1 s of it, 'ended'
+  // within 1.5 s) left from, or null.
+  function _jumpedToEndFrom() {
+    const j = _jump, d = audio.duration;
+    if (!j || !(d > 0) || d - j.to > 1 || performance.now() - j.at > 1500) return null;
+    return j.from;
+  }
+
+  // 'ended' more than 3 s before a library FLAC's length (exact for FLAC: the
+  // stream header counts its samples) on the file itself, with the transcode
+  // still untried for it: the file has holes (see the 'ended' handler).  The
+  // position it really ended at, or null.
+  function _flacEndedEarly() {
+    const t = _track, id = _idFromSrc(audio.src);
+    if (!t || !id || t.id !== id || _isRenderedTrack(t)) return null;
+    const fmt = String(t.format || '').toLowerCase();
+    if (fmt !== 'flac' && !/\.flac$/i.test(String(t.path || ''))) return null;
+    const want = Number(t.duration) || 0;
+    const jumped = _jumpedToEndFrom();
+    const at = jumped != null ? jumped : (audio.currentTime || 0);
+    if (!(want > 0) || !(want - at > 3)) return null;
+    return _codecFallbackEligible({ code: 3 }, id) ? at : null;
+  }
+
   // The <audio> error after the restart check: codec fallback, render
   // recovery, or the failure report.
-  function _onMediaError(err, id, refused = false) {
+  function _onMediaError(err, id, refused = false, resumeAt = null) {
     const codes = { 2: 'NETWORK', 3: 'DECODE', 4: 'SRC_NOT_SUPPORTED' };
     const tag = codes[err.code] || err.code;
     const title = (_track && (_track.title || _track.name)) || 'track';
@@ -6152,7 +6644,7 @@ export const Player = (() => {
       // (a transcode that neither plays nor fails within 30 s: the waiting
       // failure report is said after all)
       setTimeout(() => _codecRetryEnd(seq, false), 30000);
-      const wasAt = audio.currentTime || 0;
+      const wasAt = resumeAt != null ? resumeAt : (audio.currentTime || 0);
       audio.src = _streamUrl(id, { force_transcode: '1', ...(_curCap || {}) });
       audio.load();
       const _onReady = () => {
@@ -6236,7 +6728,7 @@ export const Player = (() => {
     _skipTimer = setTimeout(() => {
       _skipTimer = null;
       // Only if NOTHING was started meanwhile — a retry of the same track counts.
-      if (trackId === failedId && _playSeq === startedAt) _advance();
+      if (trackId === failedId && _playSeq === startedAt) _advance(_byQueue);   // (whoever started the dead one)
     }, 1200);
   }
   // [queue-core:end]
@@ -6378,6 +6870,9 @@ export const Player = (() => {
     // Radio Mode: how many of ITS tracks are still queued right after the current one.
     get radioActive() { return _radioActive; },
     clearAutoUpcoming,
+    // What plays on when the queue runs out (autoplay): see _queueEndStep.
+    setQueueEndProvider,
+    holdAutoplay,
     get autoUpcoming() { return _autoUpcoming(); },
     get autoAhead() { return _autoUpcoming().length; },
     get queueSource() {
@@ -6396,13 +6891,24 @@ export const Player = (() => {
     get queueSyncSupported() { return _qsyncSupported; },
     // Who saved the queue on offer ("Resume the queue from …?"), or null.
     get queueOffer()         { return _qsyncOffer ? _qsyncOffer.who : null; },
+    // …and the rest of it: { who, changed (ms), count, index, position (s),
+    // currentId, subsong }, or null.
+    get queueOfferInfo()     { return _offerInfo(); },
+    // () → true / false; ({play: true}) → a promise of 'playing' / 'cued' / 'none'.
     resumeQueueOffer,
-    // ``fn()`` → a promise the offer waits for before it shows (app.js: the
+    // ``fn()`` → a promise the toast waits for before it shows (app.js: the
     // startup logo and the first-run guide are over).
     setOfferGate,
+    // ``fn(info)`` → true while the page shows the offer itself (Home's resume
+    // card): no toast.  Registering one asks the server at once (once signed in).
+    setOfferSurface,
+    // → a promise of ``queueOfferInfo`` (or null) once the first check is done.
+    whenQueueOffer,
     // What Play starts while nothing is loaded (a restored / resumed queue), and where.
     get cuedTrack()          { return _cuedTrack(); },
     get cuedSec()            { return _cuedSec(); },
+    // When that cued queue was saved (ms since the epoch), or null.
+    get cuedSavedAt()        { return _cuedSavedAt(); },
     toggleShuffle, toggleRepeat: _toggleRepeatButton, setRadioActive,
     // (a track still starting is replaced by the phone's radio: no longer starting)
     suspendForExternalAudio: (v) => { if (v) _startingSeq = -1; suspendForExternalAudio(v); _syncStarting(); },
@@ -6435,6 +6941,11 @@ export const Player = (() => {
     get skipShortSecs()      { return _shortSecs; },
     // The current track was picked by the listener (a click), not dealt.
     get explicitPick()       { return _explicitPick; },
+    // The current track's start was the listener's (a click, Play, Next / Prev,
+    // a list or radio they started) — false when the queue moved on by itself
+    // (a track ended, a crossfade, autoplay or a radio refill going on).
+    get startedByUser()      { return !_byQueue; },
+    get autoplayHeld()       { return _oneOff || _autoplayHeld; },
     // ``fn(track, message)`` → ``{ label, run(track) }`` | null: an action the
     // "couldn't play" toast offers for that track (health.js: Mark broken).
     setFailAction(fn)        { _failAction = typeof fn === 'function' ? fn : null; },
@@ -6477,6 +6988,14 @@ export const Player = (() => {
       return { pct: _widthPct, on: _widthOn, same: g[0], cross: g[1] };
     },
     get replayGainMode()     { return _getRgMode(); },
+    get levelTags()          { return _levelTags(); },
+    setLevelTags(on)         {
+      localStorage.setItem(TAGS_KEY, on ? '1' : '0');
+      try { _applyReplayGain(_track); } catch (_) {}
+      // Off: the current track levels by a measurement it has (render-status);
+      // a tagged file without one is measured now, for its next play.
+      if (!on && _track) { try { _fetchLoudness(_track, _playSeq); } catch (_) {} }
+    },
     setReplayGainMode(m)     {
       const next = (m === 'off' || m === 'track' || m === 'album' || m === 'auto') ? m : 'album';
       localStorage.setItem(RG_KEY, next);

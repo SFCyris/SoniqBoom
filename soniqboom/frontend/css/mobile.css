@@ -687,6 +687,7 @@ input, select, textarea { touch-action: manipulation; }
 }
 .track-health-icon { line-height: 1; }
 .track-health-glitched,
+.track-health-damaged,
 .track-health-partial {
   color: var(--warm, #ff895c);
   background: color-mix(in srgb, var(--warm, #ff895c) 16%, transparent);
@@ -1106,7 +1107,8 @@ input, select, textarea { touch-action: manipulation; }
   --np-vfd-dim: #46c9bd;
   --np-vfd-ghost: rgba(111,247,233,0.16);   /* an unlit annunciator */
   --np-vfd-glass: radial-gradient(120% 160% at 50% 0%, #0b2628 0%, #061517 60%, #030c0d 100%);
-  --np-live: #ff6b5e;
+  --np-live: #48f07a;                  /* LIVE: a signal lamp (green, the lamp legend) */
+  --np-stop: #ff6b5e;
   --np-amber: #ffb12b;
   --np-lamp-off: #3b1712;
   --np-groove: linear-gradient(180deg, #050506, #1b1c1f);
@@ -1262,7 +1264,7 @@ input, select, textarea { touch-action: manipulation; }
 #m-np-dur:empty { visibility: hidden; }     /* a station: no length */
 .m-np[data-src="radio"] #m-np-cur {
   color: var(--np-live);
-  text-shadow: 0 0 5px rgba(255,107,94,0.5);
+  text-shadow: 0 0 5px rgba(72,240,122,0.45);
 }
 /* The slot is 36 px of the layout (30–32 on a phone held sideways); the input
    reaches 4–7 px past it above and below (into the gaps), so a finger finds
@@ -1411,6 +1413,117 @@ input, select, textarea { touch-action: manipulation; }
     #m-np-cast { display: flex; }
   }
 }
+
+/* Under the medium (nowplaying.js): VOICES — the playing tune's Mute / Solo
+   sheet (js/mobile/voices_sheet.js), its lamp amber while a voice is muted or
+   soloed — and the radio session's line, "Radio: <label>" with STOP.  The
+   strip shows only with one of them; the cassette gives way for its row
+   (--npv-rest, css/mobile-visuals.css: the same layouts, 44 px and a gap more). */
+.m-np-strip {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.m-np-strip[hidden], .m-np-strip [hidden] { display: none; }
+.m-np-strip .m-np-btn {
+  flex: 0 0 auto;
+  height: 44px;
+  padding: 8px 14px 0;
+  font: 700 12px/1 var(--np-face);
+  letter-spacing: 0.14em;
+}
+/* (a lamp: amber while engaged — as the other keys' aria-pressed lamps) */
+.m-np-voices::before {
+  content: "";
+  position: absolute;
+  top: 6px; left: 50%;
+  width: 6px; height: 6px;
+  margin-left: -3px;
+  border-radius: 50%;
+  background: var(--np-lamp-off);
+  box-shadow: inset 0 1px 1px rgba(0,0,0,0.6);
+}
+.m-np-voices[data-engaged="on"]::before {
+  background: var(--np-amber);
+  box-shadow: 0 0 6px var(--np-amber), 0 0 2px #fff3d6;
+}
+@media (prefers-color-scheme: light) {
+  .m-np-voices[data-engaged="on"]::before { background: var(--hx-lamp-on); box-shadow: var(--hx-lamp-glow); }
+}
+.m-np-radio {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding-left: 10px;
+  border-radius: 6px;
+  border: 1px solid #000;
+  background: var(--np-vfd-glass);
+  box-shadow: inset 0 2px 8px rgba(0,0,0,0.85), 0 1px 0 rgba(255,255,255,0.10);
+}
+.m-np-radio-label {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font: 700 13px/1.2 var(--np-face);
+  letter-spacing: 0.04em;
+  color: var(--np-vfd);
+  text-shadow: 0 0 5px rgba(111,247,233,0.45);
+}
+.m-np-strip .m-np-radio-stop { padding-top: 0; border-radius: 0 5px 5px 0; }
+.m-np-radio-stop::before { content: "\25A0  "; content: "\25A0  " / ""; color: var(--np-stop); }
+#m-view-nowplaying .m-np[data-strip="on"] { --npv-rest: 456px; }
+@media (orientation: portrait) and (max-height: 780px) {
+  #m-view-nowplaying .m-np[data-strip="on"] { --npv-rest: 392px; }
+}
+@media (min-width: 700px) and (min-height: 900px) and (orientation: portrait) {
+  #m-view-nowplaying .m-np[data-strip="on"] { --npv-rest: 545px; }
+}
+/* (the same slim keys in every layout: the big-deck rules size .m-np-btn up) */
+#m-view-nowplaying .m-np-strip .m-np-btn { height: 44px; font-size: 12px; }
+/* A sideways phone: the strip under the medium, in its column (the medium
+   is narrower than the column is tall) */
+@media (orientation: landscape) and (max-height: 540px) {
+  #m-view-nowplaying .m-np-strip { grid-area: cas; align-self: end; }
+  #m-view-nowplaying .m-np[data-strip="on"] .m-np-cassette { align-self: start; }
+}
+/* An iPad sideways: a row of its own under the medium */
+@media (min-width: 1000px) and (min-height: 700px) and (orientation: landscape) {
+  #m-view-nowplaying .m-np[data-strip="on"] .m-np-deck {
+    grid-template-areas: "cas npm" "strip npm" "meta npm" "seek npm" "keys npm" "modes npm";
+    grid-template-rows: auto auto auto auto auto 1fr;
+  }
+  #m-view-nowplaying .m-np-strip { grid-area: strip; }
+}
+
+/* ♥ on the VFD: the playing track's Loved — a lit heart when it is, an
+   unlit one when not: dimmer than the lit segment, yet ≥ 3:1 on the glass
+   (a control, WCAG 1.4.11 — not the faint ghost of the SHUF / RPT
+   annunciators).  The glass is dark in both schemes. */
+.m-np-vfd { position: relative; }
+.m-np-vfd:has(.m-np-like:not([hidden])) .m-np-meta { padding-right: 46px; }
+.m-np-like {
+  position: absolute;
+  right: 2px; bottom: 2px;
+  width: 44px; height: 44px;
+  display: flex; align-items: center; justify-content: center;
+  padding: 0;
+  border: 0;
+  background: none;
+  font: 400 24px/1 var(--np-face);
+  color: #2f8f88;                      /* unlit: ≥ 3:1 on the glass's lightest #0b2628 */
+  -webkit-tap-highlight-color: transparent;
+}
+.m-np-like[hidden] { display: none; }
+.m-np-like[aria-pressed="true"] {
+  color: var(--np-vfd);
+  text-shadow: 0 0 6px rgba(111,247,233,0.65);
+}
+.m-np-like:focus-visible { outline: 2px solid var(--np-vfd); outline-offset: -4px; border-radius: 6px; }
 
 /* Tunes of a multi-tune file (SID, Amiga module, console rip): tap to play —
    a list on the plate. */
@@ -2344,7 +2457,8 @@ label.m-settings-row .label small {
 }
 .m-tuner-ann > span:last-child { margin-left: auto; }
 .m-tuner-state { color: var(--hx-vfd); text-shadow: var(--hx-vfd-glow); }
-.m-tuner-now[data-state="live"] .m-tuner-state { color: var(--hx-live); text-shadow: 0 0 5px rgba(255,107,94,0.55); }
+/* (LIVE: green, a signal lamp — the lamp legend) */
+.m-tuner-now[data-state="live"] .m-tuner-state { color: var(--hx-led-ok); text-shadow: 0 0 5px rgba(59,225,108,0.5); }
 .m-tuner-now[data-state="live"] .m-tuner-state + .m-tuner-flag { color: var(--hx-vfd); text-shadow: var(--hx-vfd-glow); }
 .m-tuner-name {
   margin-top: 5px;
@@ -2810,3 +2924,199 @@ a.m-set-link { color: inherit; text-decoration: none; }
 a.m-set-link .label { flex-shrink: 1; min-width: 0; }
 a.m-set-link .label small { display: block; margin-top: 4px; font-size: 13px; line-height: 1.4; color: var(--hx-print-2); }
 a.m-set-link .value { font-size: 22px; color: var(--hx-print-2); }
+
+/* ── The View key and the genres' keys (views/library.js) ──────────────────
+   "View: All / My music / Online" beside All's Play / Shuffle and a group
+   list's filter; under the Genres filter "Hide N one-track genres" and
+   "Games, groups, parties" (its lamp amber while on). */
+.m-view-key { flex: none; min-height: 44px; max-width: 46%; overflow: hidden; text-overflow: ellipsis; }
+.m-view-key.hidden { display: none; }
+.m-fhead-keys .m-view-key { margin-left: auto; }
+.m-gfilter { flex-wrap: wrap; row-gap: 8px; }
+/* (its first line: the box, the count, the View key — the box takes what is
+   left, never a line of its own: WebKit sizes a search box from its own width) */
+.m-gfilter .m-search-input { flex: 1 1 0; min-width: 96px; }
+.m-gkeys {
+  flex: 1 0 100%;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.m-gkeys.hidden, .m-gkeys [hidden] { display: none; }
+.m-gkeys .m-key {
+  position: relative;
+  min-height: 44px;
+  flex: 1 1 0;
+  min-width: 0;
+  padding: 4px 8px;
+  white-space: normal;
+  font-size: 12px;
+  line-height: 1.15;
+  letter-spacing: 0.05em;
+  text-align: center;
+}
+.m-gkeys .m-key-lit { padding-top: 10px; }
+.m-gkeys .m-key-lit[aria-pressed="true"]::before { background: var(--hx-lamp-on); box-shadow: var(--hx-lamp-glow); }
+.m-gkeys .m-key[aria-busy="true"] { background: var(--hx-key-pressed); box-shadow: var(--hx-key-shadow-in); }
+
+/* Search: how the matches split between my music and online (search.js) —
+   under the count, in its band. */
+.m-search-split {
+  padding: 0 16px 8px 14px;
+  margin-top: -1px;
+  border-left: 3px solid var(--hx-margin);
+  border-bottom: 1px solid var(--hx-rule);
+  background: var(--hx-card-2);
+  font: 700 12px/1.2 var(--hx-face);
+  letter-spacing: 0.08em;
+  color: var(--hx-ink-2);
+  font-variant-numeric: tabular-nums;
+}
+.m-search-split[hidden] { display: none; }
+
+/* ── The VOICES sheet (js/mobile/voices_sheet.js): one row per voice — its
+   number, its name, Mute and Solo (amber lamps while down) — and "All
+   voices".  Inside the action sheet's plate (app.js showSheet ``body``). ── */
+.m-sheet-body[hidden] { display: none; }
+.m-sheet-body { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }
+.m-voices { display: flex; flex-direction: column; min-height: 0; gap: 8px; margin-top: 10px; }
+.m-voices-status {
+  margin: 0 4px;
+  font: 700 12px/1.3 var(--hx-face);
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--hx-print-2);
+}
+.m-voices-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-height: 0;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior: contain;
+}
+.m-voice {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 52px;
+  padding: 4px 4px 4px 10px;
+  border-radius: 6px;
+  border: 1px solid var(--hx-edge);
+  background: var(--hx-well);
+}
+.m-voice-n {
+  flex: none;
+  min-width: 22px;
+  font: 700 13px/1 var(--hx-face);
+  color: var(--hx-print-2);
+  font-variant-numeric: tabular-nums;
+}
+.m-voice-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font: 600 15px/1.2 var(--hx-face);
+  color: var(--hx-print);
+}
+.m-voice.m-voice-off .m-voice-name { color: var(--hx-print-2); text-decoration: line-through; }
+.m-voice-key {
+  position: relative;
+  flex: none;
+  min-width: 64px;
+  min-height: 44px;
+  padding: 6px 10px 0;
+}
+.m-voice-key::before {
+  content: "";
+  position: absolute;
+  top: 5px; left: 50%;
+  width: 6px; height: 6px;
+  margin-left: -3px;
+  border-radius: 50%;
+  background: var(--hx-lamp-off);
+  box-shadow: inset 0 1px 1px rgba(0,0,0,0.6), 0 1px 0 rgba(255,255,255,0.12);
+}
+.m-voice-key[aria-pressed="true"] { background: var(--hx-key-pressed); box-shadow: var(--hx-key-shadow-in); }
+.m-voice-key[aria-pressed="true"]::before { background: var(--hx-lamp-on); box-shadow: var(--hx-lamp-glow); }
+.m-voices-all { flex: none; min-height: 44px; }
+.m-voices-all[hidden] { display: none; }
+
+/* ── Settings › Apps on this phone: the shared card (js/phone_card.js,
+   css/phone-card.css) in the phone's colours — its desktop variables are
+   not defined here — and the app password's form and its one showing. ── */
+.m-set-apps .m-set-phone-card { padding: 14px; }
+.m-set-apps .phone-card {
+  --text0: var(--hx-print);
+  --text1: var(--hx-print);
+  --text2: var(--hx-print-2);
+  --bg3: rgba(0,0,0,0.28);
+  --border: var(--hx-edge);
+  color: var(--hx-print);
+  font-family: var(--hx-face);
+}
+.m-set-apps .phone-card-qr { flex: 1 1 100%; }
+.m-set-apps .phone-card-url code {
+  display: inline-block;
+  font-size: 14px;
+  color: var(--hx-vfd);
+  background: var(--hx-vfd-glass);
+  border: 1px solid #000;
+  text-shadow: var(--hx-vfd-glow);
+}
+.m-set-apps .phone-card-lead,
+.m-set-apps .phone-card-note { font-size: 13px; line-height: 1.4; color: var(--hx-print-2); }
+.m-set-apps .phone-card-platform-label { font-size: 12px; color: var(--hx-print-2); }
+.m-set-apps .phone-card-pw {
+  justify-self: start;
+  min-height: 44px;
+  padding: 0 14px;
+  border-radius: 6px;
+  border: 1px solid var(--hx-edge);
+  background: var(--hx-key-bg);
+  box-shadow: var(--hx-key-shadow);
+  color: var(--hx-key-text);
+  font: 700 13px/1 var(--hx-face);
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+}
+.m-set-pw, .m-set-pw-done {
+  display: grid;
+  gap: 10px;
+  padding: 12px 14px 14px;
+  border-top: 1px solid var(--hx-groove);
+  box-shadow: inset 0 1px 0 var(--hx-sheen);
+}
+.m-set-pw[hidden], .m-set-pw-done[hidden], .m-set-pw-msg[hidden] { display: none; }
+.m-set-pw-field { display: grid; gap: 6px; }
+.m-set-pw-field .label { font-size: 15px; color: var(--hx-print); }
+.m-set-pw small { font-size: 13px; line-height: 1.4; color: var(--hx-print-2); }
+.m-set-pw-keys { display: flex; flex-wrap: wrap; gap: 8px; }
+.m-set-pw-keys .m-key { min-height: 44px; }
+.m-set-pw-msg { margin: 0; font-size: 14px; color: var(--hx-led-bad); }
+.m-set-pw-lead { margin: 0; font-size: 14px; line-height: 1.4; color: var(--hx-print); }
+.m-set-pw-row { display: flex; align-items: center; gap: 10px; }
+.m-set-pw-row .label { flex: 0 0 76px; font: 700 12px/1 var(--hx-face); letter-spacing: 0.12em; text-transform: uppercase; color: var(--hx-print-2); }
+.m-set-pw-row code {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-family: ui-monospace, "SF Mono", Menlo, monospace;
+  font-size: 14px;
+  padding: 4px 8px;
+  border-radius: 4px;
+  border: 1px solid #000;
+  /* (the VFD's own glass under its text, in either scheme: the value read
+     and copied stays legible on the light plate too) */
+  background: var(--hx-vfd-glass);
+  color: var(--hx-vfd);
+  text-shadow: var(--hx-vfd-glow);
+  user-select: all; -webkit-user-select: all;
+}
+@media (prefers-color-scheme: light) {
+  .m-set-pw-msg { color: #a3241a; }
+  .m-set-apps .phone-card { --bg3: rgba(0,0,0,0.06); }
+}

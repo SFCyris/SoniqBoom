@@ -69,14 +69,14 @@ def _procs(tmp_path: Path) -> "list[tuple[int, int, str]]":
     """``(pid, pgid, command)`` of every process of this test's renders: one
     whose command line names this test's folder, and every process in the
     group of one (the pipeline's tail filter names neither)."""
-    out = subprocess.run(["ps", "-ax", "-o", "pid=,pgid=,command="],
+    out = subprocess.run(["ps", "-axww", "-o", "pid=,pgid=,command="],
                          capture_output=True, text=True).stdout
     rows = []
     for line in out.splitlines():
         parts = line.strip().split(None, 2)
         if len(parts) == 3 and parts[0].isdigit() and parts[1].isdigit():
             rows.append((int(parts[0]), int(parts[1]), parts[2]))
-    mine = {r for r in rows if str(tmp_path) in r[2] and "ps -ax" not in r[2]}
+    mine = {r for r in rows if str(tmp_path) in r[2] and "ps -axww" not in r[2]}
     groups = {pg for _, pg, _ in mine if pg != _own_pgid()}
     return sorted(mine | {r for r in rows if r[1] in groups})
 

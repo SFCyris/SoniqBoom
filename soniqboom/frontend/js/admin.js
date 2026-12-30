@@ -7,6 +7,8 @@
 
 import { runRestartFlow, restartFlowBusy } from './restart.js';
 import { Auth }           from './auth.js';
+import { clientsLine, clientsWithStatus } from './subsonic_clients.js';
+import { phoneTarget, renderPhoneCard } from './phone_card.js';
 import { STRONG_RULE, passwordHint, passwordProblem,
          strongPasswordsRequired, setStrongPasswordsKnown } from './password-rule.js';
 import { Player }         from './player.js';
@@ -15,6 +17,7 @@ import { esc, esc as _esc, esc as _escAttr } from './utils.js';
 import { multiroomOn, MULTIROOM_URL } from './multiroom_entry.js';
 import { setSharingOn } from './share_link.js';
 import { getUiStyle, setUiStyle, onUiStyleChange } from './ui_style.js';
+import { readOpenOn, writeOpenOn } from './open_on.js';
 import { confirmKeyAction, confirmInitialFocus } from './confirm_keys.js';
 import { rootLabel } from './mobile/folders.js';
 import { createScanRate, feedScan, scanLine } from './scan_eta.js';
@@ -34,6 +37,7 @@ import { PAGES, YOU_PAGES, pageOf, paneOf, anchorId, urlWithSettings, urlWithout
 import { MANIFEST, PAGE_TITLES, searchSettings, matchRanges, countText,
          slashFocusesSearch } from './settings_search.js';
 import { fillWithSettingsLinks } from './settings_open.js';
+import { radioSession } from './radio_session.js';
 
 // Settings' grouped forms (their own Save button) and their unsaved changes:
 // registered, filled and drawn in "Unsaved changes in grouped forms" below.
@@ -447,7 +451,7 @@ const _PAGE_LOAD = {
   'music-folders': () => {
     loadStats(); loadDirs(); loadSettings();
     loadLengthBackfill().catch(() => {});
-    _syncRepairStatus?.(); _syncGameTagStatus?.();
+    _syncRepairStatus?.(); _syncGameTagStatus?.(); _syncFlacCheck?.();
   },
   'library-options': () => loadSettings(),
   'online-collections': () => { loadModlandStatus(); loadOnlineCollections(); },
@@ -458,7 +462,7 @@ const _PAGE_LOAD = {
     _syncGameTagStatus?.();
   },
   renderers: () => { loadRendererStatus(); loadSoundfonts(); loadSettings(); },
-  services: () => { loadServices(); _mountSystemChannels(); loadSettings(); _loadPublicAddress(); },
+  services: () => { loadServices(); _mountSystemChannels(); loadSettings(); _loadExternalAccess(); },
   users: () => loadUsers(),
   storage: () => {
     loadDiskUsage(); loadConvCacheStats(); _startCacheStream(); loadSettings(); loadBackupStatus();
@@ -1087,6 +1091,12 @@ async function loadStats() {
 
 // ── Dirs ──────────────────────────────────────────────────────────────────────
 
+// The server runs under WSL (GET /admin/dirs → ``windows_paths``): a folder
+// typed the Windows way (C:\Music, "C:\Music", \\server\share) is the
+// server's to read too.
+let _dirWinPaths = false;
+const _WIN_TYPED = /^["']?(?:[A-Za-z]:(?:[\\/]|["']?$)|\\\\)/;
+
 async function loadDirs() {
   const list = document.getElementById('admin-dir-list');
   list.innerHTML = '<span style="color:var(--text2);font-size:12px">Loading...</span>';
@@ -1096,11 +1106,13 @@ async function loadDirs() {
       api('/admin/dirs'),
       api('/admin/scan/status'),
     ]);
-    const { dirs, removing = [], suggest = null } = await dirsRes.json();
+    const { dirs, removing = [], suggest = null, suggest_kind = null,
+      windows_paths: winPaths = false } = await dirsRes.json();
+    _dirWinPaths = !!winPaths;
     const scanStatus = await statusRes.json().catch(() => ({}));
     const scanActive = !!(scanStatus.running || scanStatus.embedding);
     list.innerHTML = '';
-    _renderDirSuggestion(suggest);
+    _renderDirSuggestion(suggest, suggest_kind);
     if (!dirs.length && !removing.length) {
       list.innerHTML = '<span style="color:var(--text2);font-size:12px">No folders added yet.</span>';
       // Still try to refresh the FTP pool section in case a recent
@@ -1125,12 +1137,18 @@ async function loadDirs() {
 
 // In a container with nothing of one's own added yet, the server offers the
 // folder the music is mounted at (GET /admin/dirs → ``suggest``: "/music"):
-// one click adds it.
-function _renderDirSuggestion(suggest) {
+// one click adds it.  On a server the Windows installer manages
+// (``suggest_kind`` "windows") the offer is the Windows user's Music folder.
+function _renderDirSuggestion(suggest, kind) {
   const box = document.getElementById('admin-dir-suggest');
   if (!box) return;
   box.hidden = !suggest;
   if (!suggest) return;
+  const span = box.querySelector('span');
+  if (span && kind === 'windows' && !span.dataset.windows) {
+    span.dataset.windows = '1';
+    span.replaceChildren('Your Windows Music folder: ', document.createElement('code'));
+  }
   box.querySelector('code').textContent = suggest;
   const btn = box.querySelector('button');
   btn.textContent = `Add ${suggest}`;
@@ -1673,7 +1691,16 @@ function renderDirRow(list, d, scanActive = false) {
               : 'Watching is retried automatically.')}</span>`;
             return `<span class="admin-dir-note" title="${esc(tip)}">${esc(txt)}</span>`;
           })()
-        : '';
+        : (!isNetwork && d.watch && d.watch.state === 'polled')
+          ? (() => {
+              // WSL: a folder on a Windows drive is checked on a timer (Windows
+              // reports no changes to it), never watched — nothing is retried.
+              const every = Math.max(1, Math.round((d.watch.poll_interval_s || 0) / 60));
+              const txt = `Windows drive \u2014 checked every ${every} min`;
+              const tip = `On a Windows drive: changes are found by a check every ${every} min.`;
+              return `<span class="admin-dir-note" title="${esc(tip)}">${esc(txt)}</span>`;
+            })()
+          : '';
 
   row.innerHTML = `
     ${statusDot}
@@ -2719,7 +2746,8 @@ document.getElementById('btn-admin-browse-dir')?.addEventListener('click', () =>
   const box = document.getElementById('admin-dir-browse');
   if (box && !box.hidden) { _closeDirBrowser(); return; }
   const typed = document.getElementById('admin-add-path').value.trim();
-  _browseDir(typed.startsWith('/') || typed.startsWith('~') ? typed : '', true);
+  _browseDir(typed.startsWith('/') || typed.startsWith('~')
+    || (_dirWinPaths && _WIN_TYPED.test(typed)) ? typed : '', true);
 });
 document.querySelector('#admin-dir-browse .admin-browse-close')
   ?.addEventListener('click', () => {
@@ -2897,6 +2925,97 @@ function _formatRebuildCompleteMsg(status) {
 // We also fall back to a 3 s poll in case the WS is down.
 
 let _syncRepairStatus = null;   // set by setupRepairControls; open() calls it for admins
+let _syncFlacCheck = null;      // set by setupFlacCheck; open() calls it for admins
+
+// ── Find damaged FLAC files (POST /admin/flac-check/start) ──────────────────
+// Reads every FLAC once on the server; progress by polling the status while
+// it runs (and once when Settings opens), the damaged files found listed.
+(function setupFlacCheck() {
+  const btnStart  = document.getElementById('btn-flaccheck-start');
+  const btnCancel = document.getElementById('btn-flaccheck-cancel');
+  const statusEl  = document.getElementById('admin-flaccheck-status');
+  const progWrap  = document.getElementById('admin-flaccheck-progress');
+  const progFill  = document.getElementById('flaccheck-progress-fill');
+  const progText  = document.getElementById('flaccheck-progress-text');
+  const progFile  = document.getElementById('flaccheck-progress-file');
+  const listEl    = document.getElementById('admin-flaccheck-found');
+  if (!btnStart || !btnCancel) return;
+  let poll = null;
+  let stopping = false;               // (Stop pressed: its message stays until the end)
+
+  function say(text, type) {
+    statusEl.textContent = text;
+    statusEl.className = `admin-msg ${type}`;
+    statusEl.style.display = text ? '' : 'none';
+  }
+
+  function render(p) {
+    if (!p) return;
+    const running = !!p.running;
+    btnStart.disabled = running;
+    if (!running) stopping = false;
+    btnCancel.style.display = running ? '' : 'none';
+    btnCancel.disabled = stopping;
+    progWrap.style.display = running ? '' : 'none';
+    if (running) {
+      progFill.style.width = `${p.pct || 0}%`;
+      progText.textContent = `${(p.checked || 0).toLocaleString()} of ${(p.total || 0).toLocaleString()} checked`
+        + (p.damaged ? ` · ${p.damaged} damaged` : '');
+      progFile.textContent = p.current || '';
+    }
+    if (!running && p.finished_at) {
+      const parts = [`${(p.checked || 0).toLocaleString()} of ${(p.total || 0).toLocaleString()} FLAC files checked`];
+      parts.push(p.damaged ? `${p.damaged} damaged` : 'none damaged');
+      if (p.cleared) parts.push(`${p.cleared} no longer damaged`);
+      if (p.unreachable) parts.push(`${p.unreachable} couldn’t be read`);
+      say(`${p.cancelled ? 'Stopped' : 'Done'}: ${parts.join(', ')}.`, p.damaged ? 'warn' : 'ok');
+    } else if (running && !stopping) {
+      say('', 'info');
+    }
+    const found = Array.isArray(p.found) ? p.found : [];
+    listEl.style.display = found.length ? '' : 'none';
+    listEl.innerHTML = found.map((f) => `<li><b>${esc(f.title || '')}</b>`
+      + `${f.artist ? ` — ${esc(f.artist)}` : ''}${f.album ? ` · ${esc(f.album)}` : ''}`
+      + `<br><span>${esc(f.detail || '')}</span></li>`).join('');
+    if (running && !poll) poll = setInterval(sync, 2000);
+    if (!running && poll) { clearInterval(poll); poll = null; }
+  }
+
+  async function sync() {
+    try { render(await (await api('/admin/flac-check/status')).json()); } catch (_) { /* next tick */ }
+  }
+
+  btnStart.addEventListener('click', async () => {
+    if (!(await styledConfirm(
+      'Read every FLAC file in the library and mark the damaged ones?\n\n'
+      + 'Files on a network share are read in full, so this can take hours for a large library. '
+      + 'Reading from a share gives way to playback, and you can stop the check at any time.',
+      { title: 'Find damaged FLAC files', okLabel: 'Check', dangerColor: false, cancelFirst: true },
+    ))) return;
+    btnStart.disabled = true;
+    try {
+      render(await (await api('/admin/flac-check/start', { method: 'POST' })).json());
+    } catch (e) {
+      say(`Could not start the check: ${e.message || e}`, 'err');
+      btnStart.disabled = false;
+      sync();                         // (already running — another page started it: follow it)
+    }
+  });
+
+  btnCancel.addEventListener('click', async () => {
+    btnCancel.disabled = true;
+    try {
+      await api('/admin/flac-check/cancel', { method: 'POST' });
+      stopping = true;
+      say('Stopping after the files being read…', 'warn');
+    } catch (e) {
+      say(`Could not stop the check: ${e.message || e}`, 'err');
+      btnCancel.disabled = false;
+    }
+  });
+
+  _syncFlacCheck = sync;
+})();
 
 (function setupRepairControls() {
   const btnScan   = document.getElementById('btn-repair-scan');
@@ -4733,7 +4852,7 @@ let _syncGameTagStatus = null;
 // task) so the user can predict what breaks.  UX-2 P1: feature-marketing
 // copy ("required for X") was less informative than consequence-framed copy.
 const _SERVICE_HINTS = {
-  subsonic:    'Lets Subsonic-compatible clients (Amperfy, DSub, Symfonium, play:Sub) connect over /rest/*. Turning off blocks every such client.',
+  subsonic:    `Lets Subsonic-compatible clients (${clientsLine()}) connect over /rest/*. Turning off blocks every such client.`,
   multiroom:   'Plays the same music in step on several browsers and devices connected to this server. Turning off leaves only single-device playback.',
   cast:        'Beta — outgoing Cast / DLNA / AirPlay sender; picks a TV, speaker, or receiver from the player toolbar. Turning off hides the toolbar cast button.',
   // UX-2 P0: dlna_server was missing from the hint dict.  Also flag the
@@ -5090,6 +5209,8 @@ function _fillLocalPrefs() {
   const preloadEl = document.getElementById('setting-preload-buffer');
   const delayEl   = document.getElementById('setting-convert-delay');
   const themeEl   = document.getElementById('setting-theme');
+  const openOnEl  = document.getElementById('setting-open-on');
+  if (openOnEl)  openOnEl.value  = readOpenOn();
   if (xfadeEl)   xfadeEl.value   = _prefValue('sb_crossfade');
   const qualityEl = document.getElementById('setting-stream-quality');
   if (qualityEl) qualityEl.value = Player.streamQuality;
@@ -5102,6 +5223,9 @@ function _fillLocalPrefs() {
   if (logicTracksEl) logicTracksEl.value = logicTracks();
   const endlessEl = document.getElementById('setting-endless');
   if (endlessEl) endlessEl.checked = Player.endlessPref;
+  const levelTagsEl = document.getElementById('setting-level-tags');
+  if (levelTagsEl) levelTagsEl.checked = Player.levelTags;
+  _fillAutoplay();
   const qsyncEl = document.getElementById('setting-queue-sync');
   if (qsyncEl) qsyncEl.checked = Player.queueSync;
   const qsyncRow = document.getElementById('setting-queue-sync-row');
@@ -5321,6 +5445,7 @@ const _SYSTEM_ROWS = {
   // (the keys and menu rows of every view follow: the options read again)
   'setting-daw-exports':     { body: el => ({ daw_exports: el.checked }), after: exportOptionsChanged },
   'setting-endless':         { local: el => Player.setEndlessPref(el.checked), note: 'From the next track.' },
+  'setting-level-tags':      { local: el => Player.setLevelTags(el.checked) },
   'setting-stream-quality':  { local: el => Player.setStreamQuality(el.value), note: 'From the next track.' },
   'setting-preload-buffer':  { local: _localNum('sb_preload_buffer', 0, 30), note: 'From the next track.' },
   'setting-convert-delay':   { local: _localNum('sb_convert_delay', 0, 30000, true) },
@@ -5333,6 +5458,8 @@ const _SYSTEM_ROWS = {
     if (theme === 'light') document.documentElement.setAttribute('data-theme', 'light');
     else                   document.documentElement.removeAttribute('data-theme');
   } },
+  // (open_on.js: read at the next page load — app.js boot)
+  'setting-open-on':         { local: (el) => writeOpenOn(el.value), note: 'From the next time SoniqBoom opens.' },
   'setting-ui-style':        { local: (el) => {
     // (only a change: the equalizer or another tab may have switched it since)
     if (el.value !== el.dataset.loaded) { setUiStyle(el.value); el.dataset.loaded = el.value; }
@@ -5434,6 +5561,33 @@ async function _saveSystemRow(el) {
 for (const id of Object.keys(_SYSTEM_ROWS)) {
   document.getElementById(id)?.addEventListener('change', (e) => _saveSystemRow(e.currentTarget));
 }
+// Autoplay (per account: the ``autoplay`` pref through radio_session.js, so
+// the phone and every browser of the account agree).  Shown as known, then
+// as the server has it.
+function _fillAutoplay() {
+  const el = document.getElementById('setting-autoplay');
+  const rs = radioSession();
+  if (!el || !rs) return;
+  el.checked = rs.autoplay;
+  rs.loadPrefs().then((on) => { if (!el.matches(':focus')) el.checked = on; });
+}
+document.getElementById('setting-autoplay')?.addEventListener('change', async (e) => {
+  const el = e.currentTarget;
+  const rs = radioSession();
+  if (!rs) return;
+  const want = el.checked;
+  _sysStatus(el, 'Saving…', 'info');
+  const ok = await rs.setAutoplay(want);
+  if (ok) _sysStatus(el, want ? 'Saved for your account. From the next time a queue runs out.'
+                              : 'Saved for your account.', 'ok');
+  else _sysStatus(el, 'Not saved: no connection. Autoplay follows it on this page only.', 'err');
+});
+// The autoplay notice's Turn off (app.js): the box follows.
+document.addEventListener('sb:autoplay-changed', (e) => {
+  const el = document.getElementById('setting-autoplay');
+  if (el) el.checked = !!(e && e.detail && e.detail.on);
+});
+
 // Another account signed in: a field still being edited goes back to the value
 // the server has (never saved for the new account).
 function _dropSystemRowEdits() {
@@ -5904,19 +6058,59 @@ window.__sbPasswordDialog = styledPasswordDialog;
 
 // ── Subsonic connection card (Account) ──────────────────────────────
 
+// Settings › Account › Subsonic apps: the Server URL apps (and a phone) use —
+// the Public address first (ui-config ``public_url``), else this page's own
+// address; its QR code beside the card (phone_card.js, compact) unless that
+// address is a loopback one; and the clients from subsonic_clients.js.
+let _subsonicUrl = `${location.protocol}//${location.host}`;
+function _paintSubsonicCard(cfg) {
+  const urlEl = document.getElementById('subsonic-server-url');
+  if (!urlEl) return;
+  const target = phoneTarget({ publicUrl: cfg?.public_url, origin: location.origin,
+                               isAdmin: Auth.isAdmin });
+  // (loopback without a Public address: the page's own address in text, no QR)
+  _subsonicUrl = target.url || `${location.protocol}//${location.host}`;
+  urlEl.textContent = _subsonicUrl;
+  const qr = document.getElementById('subsonic-phone-qr');
+  if (qr) renderPhoneCard(qr, { target, compact: true });
+}
+function _paintSubsonicClients() {
+  const fill = (id, status) => {
+    const box = document.getElementById(id);
+    if (!box) return;
+    box.textContent = '';
+    for (const c of clientsWithStatus(status)) {
+      const chip = document.createElement('span');
+      chip.className = 'subsonic-client-chip' + (status === 'tested' ? ' is-tested' : '');
+      chip.textContent = c.name;
+      if (status === 'tested') {
+        const tag = document.createElement('span');
+        tag.className = 'subsonic-client-tag';
+        tag.textContent = c.tested_on ? `tested ${c.tested_on}` : 'tested';
+        chip.appendChild(tag);
+      }
+      box.appendChild(chip);
+    }
+  };
+  fill('subsonic-clients-tested', 'tested');
+  fill('subsonic-clients-reported', 'reported');
+}
+function _refreshSubsonicCard() {
+  Promise.resolve(window.__sbConfigP).then((c) => _paintSubsonicCard(c || null))
+    .catch(() => _paintSubsonicCard(null));
+}
 (function _wireSubsonicCard() {
   const urlEl = document.getElementById('subsonic-server-url');
   const usrEl = document.getElementById('subsonic-username');
   const cpy   = document.getElementById('btn-copy-subsonic-url');
   if (!urlEl) return;
-  // Server URL is whatever the user typed into their browser — that's
-  // the URL clients should target too (modulo VPN / reverse-proxy).
-  const baseUrl = `${location.protocol}//${location.host}`;
-  urlEl.textContent = baseUrl;
+  urlEl.textContent = _subsonicUrl;
+  _paintSubsonicClients();
+  _refreshSubsonicCard();
   if (Auth.user) usrEl.textContent = Auth.user.username;
   cpy?.addEventListener('click', async () => {
     try {
-      await navigator.clipboard.writeText(baseUrl);
+      await navigator.clipboard.writeText(_subsonicUrl);
       const orig = cpy.textContent;
       cpy.textContent = 'Copied!';
       setTimeout(() => { cpy.textContent = orig; }, 1300);
@@ -7417,21 +7611,156 @@ function _paintAccount() {
   Promise.resolve(window.__sbConfigP)
     .then((c) => { if (off) off.hidden = !(c && c.subsonic === false); })
     .catch(() => {});
+  _refreshSubsonicCard();                // (the Server URL and its QR: the account may differ)
 }
 
-// Settings › Services › Public address: what Users › Sign-in holds (read-only
-// here; "Edit" goes there).
-async function _loadPublicAddress() {
-  const el = document.getElementById('services-public-address-value');
-  if (!el) return;
+// ── External access (Settings › Services) ────────────────────────────────────
+// GET/PUT /api/admin/external-access: the switch and the external address (conf
+// ``external_access`` / ``share_base_url``) the phone card's QR code, share
+// links and channel URLs use while it is on.  Off keeps the saved address.
+// Turned on with none saved, nothing is stored until an address is.
+let _extAccess = null;                  // the server's answer: { enabled, address, oidc, phone_card }
+const _extEl = (id) => document.getElementById(id);
+
+function _paintExternalAccess() {
+  const d = _extAccess;
+  const cb = _extEl('ext-access-toggle');
+  if (!d || !cb) return;
+  cb.disabled = false;
+  cb.checked = d.enabled;
+  cb.setAttribute('aria-checked', d.enabled ? 'true' : 'false');
+  _extEl('ext-access-fields').hidden = !d.enabled;
+  _extEl('services-public-address-value').textContent = d.enabled ? d.address : 'the address SoniqBoom is opened at';
+  const oidc = _extEl('ext-access-oidc');
+  oidc.hidden = !(d.oidc && d.address);
+  oidc.textContent = d.enabled
+    ? `OpenID Connect sign-in returns to this address: before you change it, register the new one at the provider (…/api/auth/oidc/callback).`
+    : `OpenID Connect sign-in goes on returning to ${d.address}.`;
+}
+
+function _paintPhoneCardSwitch() {
+  const cb = _extEl('phone-card-toggle');
+  if (!_extAccess || !cb) return;
+  cb.disabled = false;
+  cb.checked = _extAccess.phone_card !== false;
+  cb.setAttribute('aria-checked', cb.checked ? 'true' : 'false');
+}
+
+async function _loadExternalAccess() {
+  const cb = _extEl('ext-access-toggle');
+  if (!cb || _forms.isDirty('external')) return;      // (an address being typed stays)
   try {
-    const d = await (await api('/auth/sso/settings')).json();
-    el.textContent = d.public_base_url || 'Not set: links start with the address SoniqBoom was opened at.';
-    el.classList.toggle('is-unset', !d.public_base_url);
+    _extAccess = await (await api('/admin/external-access')).json();
+    _forms.fill('external', () => { _extEl('setting-external-address').value = _extAccess.address; });
+    _paintExternalAccess();
+    _paintPhoneCardSwitch();
+    showMsg('ext-access-msg', '');
+    showMsg('phone-card-msg', '');
   } catch (err) {
-    el.textContent = `Couldn't read it: ${err.message}`;
+    showMsg('ext-access-msg', `Couldn\u2019t read it: ${err.message}`, 'err');
   }
 }
+
+// What this page draws from the address: the phone cards (ui-config
+// ``public_url``), the share links and the channel URLs.
+async function _applyExternalAccess() {
+  const url = _extAccess.enabled ? _extAccess.address : '';
+  const boot = await Promise.resolve(window.__sbConfigP).catch(() => null);
+  const now = { public_url: url, phone_card: _extAccess.phone_card !== false };
+  if (boot) Object.assign(boot, now);                 // (Home and Account hold this object)
+  if (window.__sbConfig) window.__sbConfig = { ...window.__sbConfig, ...now };
+  _refreshSubsonicCard();
+  for (const ev of ['sb:external-changed', 'sb:shares-changed', 'sb:channels-changed']) {
+    document.dispatchEvent(new CustomEvent(ev));
+  }
+}
+
+async function _putExternalAccess(body) {
+  _extAccess = await (await api('/admin/external-access', { method: 'PUT', body: JSON.stringify(body) })).json();
+  _extEl('setting-external-address').value = _extAccess.address;
+  _paintExternalAccess();
+  await _applyExternalAccess();
+}
+
+async function _saveExternalAddress() {
+  const input = _extEl('setting-external-address');
+  const btn = _extEl('btn-save-external-address');
+  const had = document.activeElement === btn;
+  btn.disabled = true;
+  try {
+    await _putExternalAccess({ enabled: true, address: input.value });
+    showMsg('ext-access-msg', 'Saved. The phone QR code, share links and channels use it from now on.', 'ok');
+    return true;
+  } catch (err) {
+    showMsg('ext-access-msg', `Not saved: ${err.message}`, 'err');
+    return false;
+  } finally {
+    btn.disabled = false;
+    if (had) btn.focus({ preventScroll: true });      // (a disabled button drops the focus)
+  }
+}
+
+_extEl('ext-access-toggle')?.addEventListener('change', async (e) => {
+  const cb = e.currentTarget;
+  const on = cb.checked;
+  const input = _extEl('setting-external-address');
+  cb.setAttribute('aria-checked', on ? 'true' : 'false');
+  if (on && !_extAccess?.address) {
+    _extEl('ext-access-fields').hidden = false;
+    showMsg('ext-access-msg', 'Enter the address people open SoniqBoom at from outside, then Save.', 'info');
+    input.focus();
+    return;
+  }
+  if (!on) {                                          // (an unsaved address goes with it)
+    input.value = _extAccess?.address || '';
+    _forms.check('external');
+  }
+  if (!on && !_extAccess?.enabled) {                  // (it was never saved as on)
+    _paintExternalAccess();
+    showMsg('ext-access-msg', '');
+    return;
+  }
+  cb.disabled = true;
+  try {
+    await _putExternalAccess({ enabled: on });
+    showMsg('ext-access-msg', on ? 'On. The phone QR code, share links and channels use the external address.'
+      : 'Off. The phone QR code, share links and channels use the address SoniqBoom is opened at.', 'ok');
+  } catch (err) {
+    _paintExternalAccess();
+    if (on) _extEl('ext-access-fields').hidden = false;   // (a saved address it refuses: to be put right here)
+    showMsg('ext-access-msg', `Not saved: ${err.message}`, 'err');
+  } finally {
+    cb.disabled = false;
+    cb.focus({ preventScroll: true });
+  }
+});
+// "Show “SoniqBoom on your phone” on Home", for every account.  Turned on, the
+// administrator's own Hide goes too (they asked for the card).
+_extEl('phone-card-toggle')?.addEventListener('change', async (e) => {
+  const cb = e.currentTarget;
+  const on = cb.checked;
+  cb.disabled = true;
+  try {
+    _extAccess = await (await api('/admin/external-access', { method: 'PUT', body: JSON.stringify({ phone_card: on }) })).json();
+    if (on) {
+      await fetch('/api/me/prefs', { method: 'PUT', headers: { 'Content-Type': 'application/json' },
+        credentials: 'same-origin', body: JSON.stringify({ phone_card_hidden: false }) }).catch(() => {});
+      document.dispatchEvent(new CustomEvent('sb:phone-card-on'));
+    }
+    await _applyExternalAccess();
+    showMsg('phone-card-msg', on ? 'On. Home shows it, except to an account that pressed Hide on it.'
+      : 'Off. Home shows it to nobody.', 'ok');
+  } catch (err) {
+    showMsg('phone-card-msg', `Not saved: ${err.message}`, 'err');
+  } finally {
+    _paintPhoneCardSwitch();
+    cb.focus({ preventScroll: true });
+  }
+});
+_extEl('btn-save-external-address')?.addEventListener('click', () => _saveForm('external'));
+_extEl('setting-external-address')?.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter') { e.preventDefault(); _saveForm('external'); }
+});
 
 // ── Subsonic app password (Settings › Account) ───────────────────────────────
 // Subsonic apps that sign in with a token (``t = md5(password + salt)``) cannot
@@ -7915,6 +8244,11 @@ async function loadUsers() {
         api, showMsg, onRender: () => {
           mountRowHelp(document.getElementById('sso-settings'));
           _forms.markClean('sso');
+        },
+        // (the address saved there: the phone cards and links follow)
+        onAddress: async () => {
+          _extAccess = await (await api('/admin/external-access')).json();
+          await _applyExternalAccess();
         } }))
       .catch(() => {});
   }
@@ -8508,6 +8842,11 @@ const _FORM_SPECS = {
     fields: _byIds('setting-watchtower-url', 'setting-watchtower-token'),
     save: async () => (await import('./update_notice.js')).saveWatchtower(),
     barAfter: _barAfter('btn-watchtower-save') },
+  external: { label: 'External address', tab: 'tab-services',
+    fields: _byIds('setting-external-address'),
+    save: () => _saveExternalAddress(), barAfter: _barAfter('btn-save-external-address'),
+    // (Discard before a first address was saved: the switch goes back too)
+    afterRestore: () => { _paintExternalAccess(); showMsg('ext-access-msg', ''); } },
   sso: { label: 'Sign-in', tab: 'tab-users',
     // (the per-account email fields save as they change: not part of it)
     fields: () => [...(document.getElementById('sso-settings')?.querySelectorAll(

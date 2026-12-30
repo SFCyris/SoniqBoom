@@ -28,6 +28,9 @@
  * motion).
  */
 import { vizGroupEnabled } from '../viz/engine.js';
+// The peak read + auto-scale envelope are shared with the player bar's
+// station waveform (player/live_wave.js), which reads the same analyser.
+import { peakOf, createPeakEnvelope } from '../player/live_wave.js';
 
 const PUSH_MS = 33;            // the level strip advances ~30 columns a second
 const SIGNAL_MS = 400;
@@ -60,7 +63,7 @@ export function createLive({ player, view, health }) {
   const hist = new Float32Array(HIST);   // ring of levels 0…1
   let histHead = 0, histLen = 0, lastPush = 0;
   let level = 0;
-  let scopePeak = 0, scopePeakT = 0;     // Retro auto-scale envelope (0…1) and when it was fed
+  const scopeEnv = createPeakEnvelope({ releaseS: SCOPE_RELEASE_S });   // Retro auto-scale envelope (0…1)
   let colors = null;
   const stats = { frames: 0, drawMs: 0, maxMs: 0 };
   let _sizeObs = null;
@@ -123,22 +126,11 @@ export function createLive({ player, view, health }) {
     an.getByteTimeDomainData(td);
     an.getByteFrequencyData(fd);
     haveTd = true;
-    let peak = 0;
-    for (let i = 0; i < td.length; i++) { const d = Math.abs(td[i] - 128); if (d > peak) peak = d; }
-    peak /= 128;
-    _envelope(peak);
+    const peak = peakOf(td);
+    scopeEnv.feed(peak);               // the Retro trace's auto-scale: peak hold, exponential release
     return peak;
   }
-
-  /** Feed the Retro trace's auto-scale: peak hold with an exponential release. */
-  function _envelope(v) {
-    const now = performance.now();
-    const dt = scopePeakT ? Math.max(0, now - scopePeakT) / 1000 : 0;
-    scopePeakT = now;
-    const held = scopePeak * Math.exp(-dt / SCOPE_RELEASE_S);
-    scopePeak = v > held ? v : held;
-  }
-  function _resetEnvelope() { scopePeak = 0; scopePeakT = 0; }
+  function _resetEnvelope() { scopeEnv.reset(); }
 
   function _push(v, now) {
     if (now - lastPush < PUSH_MS && histLen) return;
@@ -185,7 +177,7 @@ export function createLive({ player, view, health }) {
     g.beginPath();
     if (live && td) {
       const n = td.length;
-      const gain = Math.min(SCOPE_MAX_GAIN, SCOPE_FILL / Math.max(scopePeak, 1e-3));
+      const gain = Math.min(SCOPE_MAX_GAIN, SCOPE_FILL / Math.max(scopeEnv.value, 1e-3));
       for (let i = 0; i < n; i++) {
         const x = (i / (n - 1)) * W;
         const s = Math.max(-1, Math.min(1, ((td[i] - 128) / 128) * gain));

@@ -510,7 +510,7 @@ class SyncEngine extends EventTarget {
         });
 
     // 3) Load + buffer locally via the Player
-    await Player.playTrack(track);
+    await Player.playTrack(track, { follower: true });   // (the master's track: not this listener's start)
     Player.audio.pause();
     if (seek > 0) {
       try { Player.audio.currentTime = seek; } catch { /* ignore */ }
@@ -677,7 +677,7 @@ class SyncEngine extends EventTarget {
     const track = msg.track;
     if (!track) return;
     // Load the same track locally; pause once ready.
-    await Player.playTrack(track);
+    await Player.playTrack(track, { follower: true });   // (the master's track: not this listener's start)
     Player.audio.pause();
     if (msg.seek > 0) {
       try { Player.audio.currentTime = msg.seek; } catch { /* ignore */ }
@@ -745,7 +745,7 @@ class SyncEngine extends EventTarget {
     this._graceUntil = Date.now() + 60000;
 
     try {
-      await Player.playTrack(state.track);
+      await Player.playTrack(state.track, { follower: true });
       Player.audio.pause();
 
       // Master is paused — park at the reported position; no sync needed.

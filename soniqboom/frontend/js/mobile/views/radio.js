@@ -76,6 +76,66 @@ const TUNER_STATE = {
   buffering: ['buffering', 'BUFFER'], reconnecting: ['reconnecting', 'RECONNECT'],
 };
 
+// ── Tuning in (here and from Home: views/home.js) ──────────────────────────
+// The meters setting the playing station was tuned for: a change made here
+// (a tap — the audio graph may need its gesture) re-tunes a playing
+// station; a paused one, or a change made in another tab, is tuned in again
+// when it resumes.  Module-wide: a station Home started follows it too.
+let _meteredWanted = null;
+let _toast = () => {};
+const _stale = () => MobileRadio.active && _meteredWanted !== null
+  && metersOn() !== _meteredWanted;
+window.addEventListener('sb:viz-settings', () => {
+  if (_stale() && MobileRadio.playing) startStation(MobileRadio.station);
+});
+MobileRadio.onResume = () => {
+  if (!_stale()) return false;
+  startStation(MobileRadio.station);
+  return true;
+};
+
+/** Tune in ``st`` (a station row: {sid, name, streams, …}); ``toast(msg,
+ *  kind)`` says what happens.  → true playing, false not started.  The Radio
+ *  view's keys follow MobileRadio's 'change'. */
+export async function startStation(st, toast = _toast) {
+  if (typeof toast === 'function') _toast = toast;
+  else toast = _toast;
+  const c = _pickStream(st);
+  if (!c) { toast('This browser can’t play any of this station’s streams', 'error'); return false; }
+  // Prefer DIRECT playback (station → phone) so the server never relays it;
+  // fall back to the relay when direct isn't viable (mixed content / HLS /
+  // playlist wrapper) or if the direct attempt fails at runtime (a SHOUTcast
+  // root that serves HTML to browsers, a dead mount, an odd redirect).
+  const directUrl = c.s.url;
+  const relayUrl  = `/api/stations/relay/${encodeURIComponent(st.sid)}?v=${c.v}`;
+  // Direct only when the browser can play this codec (support > 0) AND the URL
+  // is viable; a support-0 pick or a non-direct URL goes through the relay.
+  const canDirect = c.support > 0 && _canPlayDirect(directUrl, c.s);
+  toast(`Tuning in — ${st.name || 'station'}`);
+  _meteredWanted = metersOn();
+  // WebKit's audio graph hears the relay only as a file, which it is for
+  // MP3 / AAC stations; any other one plays directly (no meters).
+  const webkit = /Apple/.test(navigator.vendor || '');
+  if (_meteredWanted && (!webkit || /mp3|aac/i.test(c.s.codec || ''))) {
+    const url = relayUrl + (/Apple/.test(navigator.vendor || '') ? '&file=1' : '');
+    try {
+      await MobileRadio.play(st, url, { metered: true });
+      return true;
+    } catch (_) {
+      if (MobileRadio.station !== st) return false;  // superseded meanwhile
+    }                                             // → as with the meters off
+  }
+  try {
+    await MobileRadio.play(st, canDirect ? directUrl : relayUrl);
+  } catch (err) {
+    if (canDirect) {
+      try { await MobileRadio.play(st, relayUrl); }
+      catch { MobileRadio.stop(); toast('Could not start the station', 'error'); return false; }
+    } else { MobileRadio.stop(); toast('Could not start the station', 'error'); return false; }
+  }
+  return true;
+}
+
 export function mountRadio(root, ctx) {
   let tab = 'favorites';                 // 'favorites' | 'scene' | 'browse'
   let loadGen = 0;                       // the latest load / search; older answers are dropped
@@ -371,57 +431,8 @@ export function mountRadio(root, ctx) {
     } catch (_) { /* the keys keep what they show */ }
   }
 
-  // The meters setting the playing station was tuned for: a change made here
-  // (a tap — the audio graph may need its gesture) re-tunes a playing
-  // station; a paused one, or a change made in another tab, is tuned in again
-  // when it resumes.
-  let meteredWanted = null;
-  const _stale = () => MobileRadio.active && meteredWanted !== null
-    && metersOn() !== meteredWanted;
-  window.addEventListener('sb:viz-settings', () => {
-    if (_stale() && MobileRadio.playing) playStation(MobileRadio.station);
-  });
-  MobileRadio.onResume = () => {
-    if (!_stale()) return false;
-    playStation(MobileRadio.station);
-    return true;
-  };
-
   async function playStation(st) {
-    const c = _pickStream(st);
-    if (!c) { ctx.toast('This browser can’t play any of this station’s streams', 'error'); return; }
-    // Prefer DIRECT playback (station → phone) so the server never relays it;
-    // fall back to the relay when direct isn't viable (mixed content / HLS /
-    // playlist wrapper) or if the direct attempt fails at runtime (a SHOUTcast
-    // root that serves HTML to browsers, a dead mount, an odd redirect).
-    const directUrl = c.s.url;
-    const relayUrl  = `/api/stations/relay/${encodeURIComponent(st.sid)}?v=${c.v}`;
-    // Direct only when the browser can play this codec (support > 0) AND the URL
-    // is viable; a support-0 pick or a non-direct URL goes through the relay.
-    const canDirect = c.support > 0 && _canPlayDirect(directUrl, c.s);
-    ctx.toast(`Tuning in — ${st.name || 'station'}`);
-    meteredWanted = metersOn();
-    // WebKit's audio graph hears the relay only as a file, which it is for
-    // MP3 / AAC stations; any other one plays directly (no meters).
-    const webkit = /Apple/.test(navigator.vendor || '');
-    if (meteredWanted && (!webkit || /mp3|aac/i.test(c.s.codec || ''))) {
-      const url = relayUrl + (/Apple/.test(navigator.vendor || '') ? '&file=1' : '');
-      try {
-        await MobileRadio.play(st, url, { metered: true });
-        highlightPlaying();
-        return;
-      } catch (_) {
-        if (MobileRadio.station !== st) return;      // superseded meanwhile
-      }                                              // → as with the meters off
-    }
-    try {
-      await MobileRadio.play(st, canDirect ? directUrl : relayUrl);
-    } catch (err) {
-      if (canDirect) {
-        try { await MobileRadio.play(st, relayUrl); }
-        catch { MobileRadio.stop(); ctx.toast('Could not start the station', 'error'); return; }
-      } else { MobileRadio.stop(); ctx.toast('Could not start the station', 'error'); return; }
-    }
+    await startStation(st, ctx.toast);
     highlightPlaying();
   }
 

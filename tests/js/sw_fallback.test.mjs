@@ -174,7 +174,7 @@ test('no /api answer is intercepted or kept', async () => {
   assert.equal(await sw.nav('/api/tracks'), null);
   assert.equal(await sw.nav('/api/auth/me'), null);
   for (const m of sw.store.values()) assert.ok(![...m.keys()].some((k) => k.includes('/api/')));
-  assert.equal(/const SHELL_VERSION = '(v\d+)'/.exec(SRC)[1], 'v340');
+  assert.equal(/const SHELL_VERSION = '(v\d+)'/.exec(SRC)[1], 'v344');
 });
 
 test('offline, a file that isn\'t kept is a failed load (never a null answer); a kept one is served', async () => {

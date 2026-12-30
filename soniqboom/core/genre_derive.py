@@ -144,6 +144,15 @@ _VOCAB = frozenset(w.casefold() for w in (*CATEGORIES, *_FORMAT_PLATFORM.values(
                                          *_FAMILY_PLATFORM.values(), "PC"))
 _NOT_REAL = _EXTRACTOR_GENRES | _VOCAB
 
+
+def vocabulary() -> frozenset:
+    """The derived genres that are no name — the categories (``CATEGORIES``)
+    and every platform genre (``platform_genre``'s values) — case-folded.
+    Read-only: the web Genres' real-genres view keeps these besides the
+    genres the files name, and leaves out the game, group and party names
+    only derivation gave (``api/library.py`` ``/genres?names=0``)."""
+    return _VOCAB
+
 # Folder (or archive) names below the scan root that say what a tune is,
 # compared cleaned (``_seg_key``).  HVSC's GAMES / DEMOS are among them;
 # MUSICIANS says nothing (it holds game and scene tunes alike).

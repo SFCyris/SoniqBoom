@@ -161,7 +161,7 @@ test('the HVSC status poll and the Users tab do not redraw a changed form', () =
   assert.match(lu, /onRender: \(\) => \{[^}]*_forms\.markClean\('sso'\);/);
   assert.match(SSO, /try \{ _onRender\?\.\(\); \}/);
   // (Sign-in sends the public address only while its field is there)
-  assert.match(SSO, /if \(_host\.querySelector\('#sso-base'\)\) body\.public_base_url = _val\('sso-base'\);/);
+  assert.match(SSO, /if \(_host\.querySelector\('#sso-base'\) && _val\('sso-base'\) !== \(_doc\.public_base_url \|\| ''\)\) \{\s*body\.public_base_url = _val\('sso-base'\);/);
   assert.doesNotMatch(SSO, /public_base_url: _val\('sso-base'\)/);
   // FTP pools keep a changed card
   const fp = AD.slice(AD.indexOf('async function loadFtpPools() {'), AD.indexOf('// ── Remote Freshness section'));

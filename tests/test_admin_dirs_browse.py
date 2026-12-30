@@ -351,3 +351,173 @@ def test_a_resolved_path_that_is_not_utf8_is_a_clean_400_any_filesystem(app_stor
                         lambda p: os.fsdecode(b"/srv/Caf\xe9"))
     r = c.get("/api/admin/dirs/browse", params={"path": str(tree)})
     assert r.status_code == 400 and "can't be shown" in r.json()["detail"]
+
+
+# ── WSL (Windows): Windows paths, the start folder, the Music-folder offer ──
+
+from pathlib import Path
+
+from soniqboom.api import library as library_api
+from soniqboom.core import hostenv
+
+
+@pytest.fixture()
+def wsl(tmp_path, monkeypatch):
+    """WSL with the drive letters under ``tmp/mnt/`` (``[automount] root``):
+    ``C:\\Music`` is ``tmp/mnt/c/Music``.  Not managed by the installer
+    unless the test sets ``SONIQBOOM_WINDOWS_INSTALL``."""
+    mnt = tmp_path / "mnt"
+    (mnt / "c" / "Music" / "Chip").mkdir(parents=True)
+    (mnt / "d").mkdir()
+    conf = tmp_path / "wsl.conf"
+    conf.write_text(f"[automount]\nroot = {mnt}/\n")
+    monkeypatch.setattr(hostenv, "is_wsl", lambda: True)
+    monkeypatch.setattr(hostenv, "_WSL_CONF", str(conf))
+    monkeypatch.delenv("SONIQBOOM_WINDOWS_INSTALL", raising=False)
+    monkeypatch.delenv("SONIQBOOM_WINDOWS_MUSIC", raising=False)
+    monkeypatch.delenv("WSL_DISTRO_NAME", raising=False)
+    return mnt
+
+
+@pytest.fixture()
+def not_wsl(monkeypatch):
+    monkeypatch.setattr(hostenv, "is_wsl", lambda: False)
+    monkeypatch.setenv("SONIQBOOM_WINDOWS_INSTALL", "1")        # (ignored off WSL)
+
+
+@pytest.fixture()
+def adds(monkeypatch):
+    """The add / scan endpoints with the store, the scan and the folder list
+    replaced: what they would add or scan is recorded."""
+    got = {"upsert": [], "scan": [], "split": []}
+
+    async def upsert(p):
+        got["upsert"].append(p)
+
+    async def scan(dirs, **kw):
+        got["scan"].append(list(dirs))
+
+    async def listed():
+        return []
+
+    async def split(dirs, cb=None):
+        got["split"].append(list(dirs))
+        return {"started": list(dirs), "skipped": []}
+    for mod in (admin_api, library_api):
+        monkeypatch.setattr(mod, "upsert_scan_dir", upsert)
+        monkeypatch.setattr(mod, "start_scan", scan)
+        monkeypatch.setattr(mod, "list_scan_dirs", listed)
+    monkeypatch.setattr(admin_api, "_scan_dirs_split", split)
+    return got
+
+
+def _http(exc_info):
+    return exc_info.value.status_code, exc_info.value.detail
+
+
+@pytest.mark.parametrize("typed, rel", [
+    (r"C:\Music", "c/Music"), ("C:/Music/Chip", "c/Music/Chip"), (r'"C:\Music\Chip"', "c/Music/Chip"),
+    (r"c:\MUSIC\..\Music", "c/Music"), ("D:", "d"),
+])
+def test_windows_paths_are_added_and_scanned_as_their_linux_folder(wsl, adds, typed, rel):
+    from fastapi import HTTPException
+    want = str((wsl / rel).resolve())
+    asyncio.run(admin_api.admin_add_dir({"path": typed}, _tok="t"))
+    asyncio.run(library_api.add_library_dir({"path": typed}, _admin=None))
+    assert adds["upsert"] == [want, want]
+    assert adds["scan"] == [[want], [want]]
+    asyncio.run(admin_api.admin_scan({"dirs": [typed, "smb://nas/music"]}, _tok="t"))
+    assert adds["split"] == [[want, "smb://nas/music"]]
+    # Browse… lists it too.
+    doc = admin_api._browse_listing(typed)
+    assert doc["path"] == want
+    with pytest.raises(HTTPException):                # (a folder that isn't there)
+        asyncio.run(admin_api.admin_add_dir({"path": r"C:\Nope"}, _tok="t"))
+
+
+@pytest.mark.parametrize("unc", [r"\\nas\music", r"\\?\UNC\nas\music\Chip", r"\\wsl$\Ubuntu\home"])
+def test_a_unc_path_is_refused_with_the_share_hint(wsl, adds, unc):
+    from fastapi import HTTPException
+    hint = (400, "That is a network path. Add it as a network share instead.")
+    for call in (lambda: asyncio.run(admin_api.admin_add_dir({"path": unc}, _tok="t")),
+                 lambda: asyncio.run(library_api.add_library_dir({"path": unc}, _admin=None)),
+                 lambda: asyncio.run(admin_api.admin_scan({"dirs": [unc]}, _tok="t")),
+                 lambda: admin_api._browse_listing(unc)):
+        with pytest.raises(HTTPException) as e:
+            call()
+        assert _http(e) == hint
+    assert adds["upsert"] == [] and adds["scan"] == [] and adds["split"] == []
+
+
+def test_a_relative_path_under_wsl_names_the_drive_letter(wsl):
+    from fastapi import HTTPException
+    with pytest.raises(HTTPException) as e:
+        admin_api._browse_listing("Music")
+    assert _http(e) == (400, "Give a full path (starting with / or a drive letter, such as C:\\).")
+
+
+def test_browse_starts_at_the_drive_letters_on_a_managed_install(wsl, monkeypatch, tmp_path):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    assert admin_api._browse_listing("")["path"] == str(tmp_path.resolve())    # own WSL: ~
+    monkeypatch.setenv("SONIQBOOM_WINDOWS_INSTALL", "1")
+    doc = admin_api._browse_listing("")
+    assert doc["path"] == str(wsl.resolve())
+    assert [d["name"] for d in doc["dirs"]] == ["c", "d"]
+
+
+def test_the_windows_music_folder_is_offered_on_a_managed_install(wsl, monkeypatch, app_store):
+    music = wsl / "c" / "Music"
+    monkeypatch.setenv("SONIQBOOM_WINDOWS_MUSIC", str(music))
+    monkeypatch.setattr(update_check, "install_type", lambda root=None: "zip")
+    win = lambda dirs: asyncio.run(admin_api._windows_music_suggestion(dirs))
+    assert win([]) is None                                     # someone's own WSL install
+    monkeypatch.setenv("SONIQBOOM_WINDOWS_INSTALL", "1")
+    assert win([]) == str(music)
+    assert win([{"path": "modland://", "catalogue": True}]) == str(music)
+    assert win([{"path": "/home/soniqboom/Music"}]) is None   # a folder of one's own
+    # The answer of GET /admin/dirs names the kind.
+    app, store = app_store
+    monkeypatch.setattr(store_mod, "_store", store_mod.TrackStore())
+    c = _as(app, store, "admin")
+    doc = c.get("/api/admin/dirs").json()
+    assert doc["suggest"] == str(music) and doc["suggest_kind"] == "windows"
+    assert doc["windows_paths"] is True                       # (Browse… sends C:\… on)
+    # An empty folder, or none named: no offer.
+    for p in music.iterdir():
+        p.rmdir()
+    assert win([]) is None
+    monkeypatch.setenv("SONIQBOOM_WINDOWS_MUSIC", str(wsl / "c" / "Gone"))
+    assert win([]) is None
+    assert "suggest" not in c.get("/api/admin/dirs").json()
+
+
+def test_off_wsl_nothing_changes(not_wsl, adds, tree, music, monkeypatch, app_store):
+    """macOS / plain Linux: a Windows spelling is a relative name as before,
+    a UNC path too; Browse… starts at ~; the container offer has no
+    ``suggest_kind``; the Windows offer is never made."""
+    from fastapi import HTTPException
+    with pytest.raises(HTTPException) as e:
+        asyncio.run(admin_api.admin_add_dir({"path": r"C:\Music"}, _tok="t"))
+    assert e.value.status_code == 400
+    assert e.value.detail == "Directory not found: " + str(Path(r"C:\Music").resolve())
+    with pytest.raises(HTTPException) as e:
+        asyncio.run(admin_api.admin_add_dir({"path": r"\\nas\music"}, _tok="t"))
+    assert e.value.detail == "Directory not found: " + str(Path(r"\\nas\music").resolve())
+    with pytest.raises(HTTPException) as e:
+        admin_api._browse_listing(r"C:\Music")
+    assert _http(e) == (400, "Give a full path (starting with /).")
+    home = tree.parent
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setattr(admin_api, "_in_container_now", lambda: False)
+    assert admin_api._browse_listing("")["path"] == str(home.resolve())
+    asyncio.run(admin_api.admin_scan({"dirs": [str(tree)]}, _tok="t"))
+    assert adds["split"] == [[str(tree.resolve())]]
+    monkeypatch.setenv("SONIQBOOM_WINDOWS_MUSIC", str(tree))
+    assert asyncio.run(admin_api._windows_music_suggestion([])) is None
+    (music / "a.mod").write_bytes(b"x")
+    monkeypatch.setattr(update_check, "install_type", lambda root=None: "docker-prebuilt")
+    app, store = app_store
+    monkeypatch.setattr(store_mod, "_store", store_mod.TrackStore())
+    doc = _as(app, store, "admin").get("/api/admin/dirs").json()
+    assert doc["suggest"] == str(music) and "suggest_kind" not in doc
+    assert sorted(doc) == ["dirs", "removing", "suggest"]

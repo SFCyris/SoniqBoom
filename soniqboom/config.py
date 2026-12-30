@@ -197,6 +197,15 @@ _CONF_DEFAULTS: dict[str, Any] = {
     # X-Forwarded-Host).  For a server reached under several names, or one
     # whose Subsonic apps connect by another address than the public one.
     "share_base_url": "",
+    # Settings › Services › External access: whether share links, channel URLs
+    # and the phone card use ``share_base_url`` (when one is set).  False = the
+    # server is used on its own network only: they start with the address the
+    # page is open at, and the saved address stays for the next time it is
+    # turned on (OpenID Connect goes on returning to it).
+    "external_access": True,
+    # Settings › Services: "SoniqBoom on your phone" (the QR code and the apps)
+    # on desktop Home and in the first start, for every account.
+    "phone_card": True,
 }
 
 

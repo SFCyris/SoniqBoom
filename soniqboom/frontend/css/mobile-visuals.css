@@ -284,7 +284,7 @@
   min-width: 0;
 }
 #m-view-nowplaying .m-np-ann-src:empty { display: none; }
-#m-view-nowplaying .m-np[data-src="radio"] .m-np-ann-src { color: var(--np-live, #ff6b5e); text-shadow: 0 0 5px rgba(255,107,94,0.5); }
+#m-view-nowplaying .m-np[data-src="radio"] .m-np-ann-src { color: var(--np-live, #48f07a); text-shadow: 0 0 5px rgba(72,240,122,0.45); }
 
 /* The waveform in the seek slot: unplayed dim, played amber (the second canvas,
    clipped at the tape position --np-pos); the ribbed fader cap rides over it */

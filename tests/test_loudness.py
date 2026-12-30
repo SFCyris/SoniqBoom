@@ -348,7 +348,10 @@ async def test_render_status_reports_the_tunes_loudness(monkeypatch):
     c = await stream.render_status("r", subsong=1, request=_Req({"subsong": "1"}))
     d = await stream.render_status("t", subsong=None, request=_Req({}))
     assert a["loudness"] == [-14.0, 0.9] and b["loudness"] == [-21.5, 0.4]
-    assert "loudness" not in c and "loudness" not in d          # (unmeasured; tagged)
+    assert "loudness" not in c                                  # (unmeasured)
+    # a tagged file's measurement (one a player ignoring the tags asked for)
+    # is reported too: the player decides (utils.js levelingGain useTags)
+    assert d["loudness"] == [-14.0, 0.9]
 
 
 def test_subsonic_replay_gain_from_the_measured_loudness(monkeypatch):
@@ -466,3 +469,44 @@ def test_files_on_an_os_mounted_network_share_are_never_candidates(monkeypatch):
     assert not L.native_candidate(_track("n", "/mnt/my share/b.flac", "FLAC"))
     assert L.native_candidate(_track("n", "/Volumes/Musical/b.flac", "FLAC"))
     assert L.native_candidate(_track("n", "/Users/me/Music/b.flac", "FLAC"))
+
+
+# A WSL 2 mount table: the Windows drives are 9P (and virtiofs) mounts of
+# local disks; WSL's own 9P mount, an NFS share and a CIFS share are not drives.
+_WSL_MOUNTS = "\n".join([
+    "/dev/sdc / ext4 rw,relatime,discard,errors=remount-ro,data=ordered 0 0",
+    "drivers /usr/lib/wsl/drivers 9p ro,nosuid,nodev,noatime,aname=drivers;fmask=222 0 0",
+    r"C:\134 /mnt/c 9p rw,noatime,dirsync,aname=drvfs;path=C:\;uid=1000;gid=1000 0 0",
+    r"E: /media/usb\040stick 9p rw,noatime,aname=drvfs;path=E:;uid=1000 0 0",
+    "//nas/music /mnt/nas cifs rw,relatime,vers=3.1.1 0 0",
+    "nas:/export /mnt/my\\040share nfs4 rw,relatime 0 0",
+]) + "\n"
+
+
+def _mount_table(monkeypatch, tmp_path, text: str, *, wsl: bool):
+    from soniqboom.core import hostenv
+    f = tmp_path / "mounts"
+    f.write_text(text)
+    monkeypatch.setattr(L, "_PROC_MOUNTS", str(f))
+    monkeypatch.setattr(hostenv, "is_wsl", lambda: wsl)
+    monkeypatch.setattr(hostenv, "_WSL_CONF", str(tmp_path / "no-wsl.conf"))
+    monkeypatch.setattr(L, "_NET_MOUNTS", None)        # (restored after the test)
+
+
+def test_under_wsl_windows_drives_are_local_and_shares_stay_network(monkeypatch, tmp_path):
+    _mount_table(monkeypatch, tmp_path, _WSL_MOUNTS, wsl=True)
+    mounts = L.net_mounts(refresh=True)
+    assert set(mounts) == {"/mnt/nas", "/mnt/my share", "/usr/lib/wsl/drivers"}, mounts
+    assert L.native_candidate(_track("n", "/mnt/c/Users/Ana/Music/b.flac", "FLAC"))
+    assert L.native_candidate(_track("n", "/media/usb stick/b.flac", "FLAC"))
+    assert not L.native_candidate(_track("n", "/mnt/nas/b.flac", "FLAC"))
+    assert not L.native_candidate(_track("n", "/mnt/my share/b.flac", "FLAC"))
+
+
+def test_off_wsl_the_same_table_keeps_every_9p_mount_network(monkeypatch, tmp_path):
+    """Plain Linux: unchanged — 9P is a network filesystem there."""
+    _mount_table(monkeypatch, tmp_path, _WSL_MOUNTS, wsl=False)
+    mounts = L.net_mounts(refresh=True)
+    assert set(mounts) == {"/mnt/c", "/media/usb stick", "/mnt/nas", "/mnt/my share",
+                           "/usr/lib/wsl/drivers"}, mounts
+    assert not L.native_candidate(_track("n", "/mnt/c/Users/Ana/Music/b.flac", "FLAC"))

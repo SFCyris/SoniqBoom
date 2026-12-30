@@ -4,10 +4,10 @@
 This is the copy-paste guide. If you've never used Docker before, follow it top to
 bottom — every step is a command you paste into a terminal. The **same commands work
 on both Intel/AMD (x86_64) and 64-bit ARM (Apple Silicon, Raspberry Pi with a 64-bit OS,
-ARM servers)** — Docker automatically builds the version that matches your machine.
+ARM servers)** — Docker automatically pulls the version that matches your machine.
 
-> **Which guide is this?** This is the **Docker** path — the only supported way to run
-> SoniqBoom on **Windows**, and the easiest on a Raspberry Pi or home server. On **Mac or
+> **Which guide is this?** This is the **Docker** path — the easiest on a Raspberry Pi or
+> home server, and the only supported way to run SoniqBoom on **Windows**. On **Mac or
 > Linux** and prefer a non-Docker install? See the [README](README.md) instead.
 
 One container plays every format SoniqBoom supports — chiptune, tracker, SID, MIDI,
@@ -41,13 +41,12 @@ docker --version
 
 ## Step 1 — Get SoniqBoom and start it (4 steps)
 
-> **Skip the build?** A prebuilt multi-arch image (Intel/AMD + 64-bit ARM) is published at
-> `ghcr.io/sfcyris/soniqboom:latest`; each release is also tagged with its version
-> (for example `:2.0.0`, and `:2.0` for the newest 2.0.x). In `docker-compose.yml`,
-> comment out `build: .` and uncomment the `image:` line (there's a comment marking the
-> spot), then use `docker compose pull` and then `docker compose up -d` at step 3 — it starts in
-> seconds instead of compiling the players. Building from source (below) is only needed
-> to modify SoniqBoom.
+> **Prebuilt image.** `docker-compose.yml` pulls the multi-arch image (Intel/AMD + 64-bit
+> ARM) `ghcr.io/sfcyris/soniqboom:latest`; each release is also tagged with its version
+> (for example `:2.0.0`, and `:2.0` for the newest 2.0.x). To build from this source tree
+> instead (only needed to modify SoniqBoom), comment out the `image:` line, uncomment
+> `build: .` below it, and start with `docker compose up -d --build`: the first build takes
+> a few minutes, as it compiles the retro-format players.
 
 ```bash
 # 1. Download the code
@@ -59,16 +58,17 @@ mkdir -p music
 #    …or, on Mac/Linux, instead of that folder, a link to the folder your music is in:
 #    ln -s /path/to/your/music music
 
-# 3. Build and start (first run takes a few minutes — it compiles the
-#    retro-format players; after that, starts in seconds).  To leave out the
-#    online collections, the scene information, the SoundFonts or the game-title
-#    lists, first uncomment SONIQBOOM_COLLECTIONS / SONIQBOOM_SCENE_INFO /
+# 3. Start it (Docker pulls the prebuilt image).  To leave out the online
+#    collections, the scene information, the SoundFonts or the game-title lists,
+#    first uncomment SONIQBOOM_COLLECTIONS / SONIQBOOM_SCENE_INFO /
 #    SONIQBOOM_SOUNDFONTS / SONIQBOOM_GAME_TITLES in docker-compose.yml (see Step 2).
 docker compose up -d
 
-# 4. Create your administrator login — it asks for a username and a password
-docker compose exec soniqboom soniqboom-setadm --setup-admin
-#    You'll see:  ✓ Admin '…' created  ·  Notified the running server (port 8080) — the change is live now
+# 4. Create your administrator login: open the setup link from the log …
+docker compose logs soniqboom 2>&1 | grep "First-run setup code" | tail -n 1
+#    … or create it here (it asks for a username and a password):
+#    docker compose exec soniqboom soniqboom-setadm --setup-admin
+#      It prints: ✓ Admin '…' created  ·  Notified the running server (port 8080) — the change is live now
 ```
 
 That's it — the server is running. Go to **Step 2** to open it.
@@ -78,17 +78,53 @@ That's it — the server is running. Go to **Step 2** to open it.
 > anyone who can reach SoniqBoom can create a Read-only account on the sign-in page; to
 > turn that off, untick gear → **Users → Sign-up & passwords → Allow self-registration**.
 >
-> **Or create it in the browser.** Until an administrator exists, the first page is
+> **The setup link.** Until an administrator exists, the first page is
 > **Set up SoniqBoom**: it asks for a one-time **setup code** and the new administrator's
 > name and password. The server writes the code to its log at every start while no
-> administrator exists; show it with
-> `docker compose logs soniqboom 2>&1 | grep "First-run setup code" | tail -n 1`.
+> administrator exists, on a line with a link that fills it in:
+>
+> ```
+> First-run setup code: ABCD-EFGH-IJKL — to create the first administrator, open http://localhost:8080/#setup=ABCD-EFGH-IJKL (it fills the code in; where another host port maps to it, as with Docker, use that port) or enter the code in SoniqBoom in a browser. …
+> ```
+>
+> Show it with `docker compose logs soniqboom 2>&1 | grep "First-run setup code" | tail -n 1`.
+> On another machine, put the server's name or address in place of `localhost`. The link
+> names the port inside the container (`8080`): where the host maps another port to it
+> (`ports: "8090:8080"`), put that port in its place (`http://localhost:8090/#setup=…`). With
+> **External access** on (gear → **Services**), the same line also has the Public address's link,
+> "from another device". The page takes the code out of the address bar once it has read it;
+> a link opened after the administrator exists shows the sign-in page.
 > Don't share the code: whoever has it can create that administrator. It works for 24 hours
 > (restart SoniqBoom for a new one) and only until an administrator exists. Each wrong code
 > takes half a second, and after 50 wrong codes from one address that address waits up to
 > 15 minutes. Behind a reverse proxy, set `FORWARDED_ALLOW_IPS` to the proxy's address
 > (see [Configuration](#configuration)), or every visitor counts as that one
 > address.
+>
+> **Or set it in `docker-compose.yml`.** `SONIQBOOM_ADMIN_USER` names the first
+> administrator, and its password comes from a file (`SONIQBOOM_ADMIN_PASSWORD_FILE`, a
+> Docker secret) or from `SONIQBOOM_ADMIN_PASSWORD`. The account is made at a start while
+> no administrator exists; no setup code is written then. Once an administrator exists the
+> variables change nothing (the log says so in one line), and they never reset a password.
+> Uncomment the lines in `docker-compose.yml` before the first start:
+>
+> ```yaml
+> services:
+>   soniqboom:
+>     environment:
+>       - SONIQBOOM_ADMIN_USER=admin
+>       - SONIQBOOM_ADMIN_PASSWORD_FILE=/run/secrets/soniqboom_admin_password
+>     secrets:
+>       - soniqboom_admin_password
+>
+> secrets:
+>   soniqboom_admin_password:
+>     file: ./admin_password.txt     # the password; a trailing line break is dropped
+> ```
+>
+> The file wins when both are set. A plain `SONIQBOOM_ADMIN_PASSWORD` stays readable in
+> `docker inspect`. A name or password the rules refuse is logged with the reason (never the
+> password), and the setup code is written as without the variables.
 
 > **Is it running?** `docker compose ps` should list `soniqboom` as **Up**, and as
 > **healthy** once it has finished starting. To watch it start, run
@@ -107,10 +143,13 @@ That's it — the server is running. Go to **Step 2** to open it.
 ## Step 2 — Open it and add your music
 
 1. On **the same computer**, open a browser to **<http://localhost:8080>**.
-2. Sign in with the username and password you made in Step 1 — or, if you skipped step 4,
-   enter the setup code on the **Set up SoniqBoom** page to create your administrator.
-3. Click the **gear icon** (top-right) → **Music folders** → **Folders** → **Add /music**
-   (shown while no folder of your own is added; or type **`/music`** → **+ Add**).
+2. Sign in with the username and password you made in Step 1 — or open the setup link
+   from the log to create your administrator.
+3. Home shows **First start** while the server has no music folder of its own: **Add /music**
+   (your music is mounted there), then pick what you listen to, then press play on a first
+   tune. Each step has **Skip**. Or, any time: the **gear icon** (top-right) → **Music
+   folders** → **Folders** → **Add /music** (shown while no folder of your own is added; or
+   type **`/music`** → **+ Add**).
 4. Wait for the scan (about 2 minutes per 50,000 tracks). Done — press play.
 
 The **📖** button in the header opens the user guide (also at
@@ -158,6 +197,12 @@ Subsonic apps (Amperfy, Symfonium, DSub, …) connect to the same address,
 `http://192.168.1.50:8080`, with your SoniqBoom username and password. The multi-room
 controller is at `http://192.168.1.50:8080/multiroom`.
 
+Desktop Home (*SoniqBoom on your phone*, until **Hide**) and gear → **Account** →
+**Subsonic apps** show a QR code to scan with the phone's camera: the server's **Public
+address** (gear → **Services**), else the address the page is open at — none while that is
+`localhost`. The same card names the Subsonic apps —
+Amperfy tested with SoniqBoom, the others reported compatible — and creates an app password.
+
 > **Can't connect from another device?** The server machine's firewall is probably
 > blocking port 8080. Allow it, or temporarily turn the firewall off to test. For access
 > over the **internet** (not just your home network), see *Automatic HTTPS* below — never
@@ -167,8 +212,8 @@ controller is at `http://192.168.1.50:8080/multiroom`.
 
 ## Does my CPU (ARM vs AMD/Intel) matter?
 
-**No — the commands above are identical on both.** `docker compose up -d` builds the
-image for whatever machine you run it on. To confirm which you have:
+**No — the commands above are identical on both.** `docker compose up -d` pulls the
+image for whatever machine you run it on (and `--build` builds it for that machine). To confirm which you have:
 
 ```bash
 uname -m
@@ -188,7 +233,7 @@ Library) and `zxtune123` exist for these two only. `--build-arg ALLOW_MISSING_RE
 tracker modules, MED 2-4 modules and VGM files using chips other than the Sega PSG /
 YM2612 then don't play.
 
-**Build on the machine you'll run it on** and you never have to think about architecture.
+**Building from source? Build on the machine you'll run it on** and you never have to think about architecture.
 Several players are compiled from source during the build — libopenmpt
 (`openmpt123`), the C64 SID chain (`sidplayfp` with reSIDfp), `libgme`, `psgplay`, `kssrender` (MSX KSS and MGSDRV, libkss), `dsfrender`
 (Dreamcast DSF, Highly Theoretical), `milkyrender` (early DSIK `.dsm` modules, MilkyPlay),
@@ -227,8 +272,10 @@ docker run -d --name soniqboom \
 docker exec -it soniqboom soniqboom-setadm --setup-admin
 ```
 
-The last command asks for the administrator's username and password. (Or open SoniqBoom and
-enter the setup code from `docker logs soniqboom 2>&1 | grep "First-run setup code"`.)
+The last command asks for the administrator's username and password. (Or open the setup link
+from `docker logs soniqboom 2>&1 | grep "First-run setup code"`, or add
+`-e SONIQBOOM_ADMIN_USER=admin -e SONIQBOOM_ADMIN_PASSWORD_FILE=/run/secrets/…` with a
+mounted password file before the first start.)
 
 The `soniqboom-data` volume keeps everything — see [What goes where](#what-goes-where).
 
@@ -417,7 +464,10 @@ off under gear → **About** → *Check for updates daily*). When a newer one is
 admins see it there and in a notice, with the update commands for the image they run.
 (Without Docker — a release ZIP or a `git clone`, see the README — the same place has a
 one-click **Upgrade**, with a health check that puts the previous version back, and the library
-database from before should the new version have converted it. A server that systemd or
+database from before should the new version have converted it. After the restart it builds the
+players that are missing or older than the new version uses, in the background; gear → **About** →
+*Players* shows them, and names what needs `bash install.sh`. The Docker images contain
+their players. A server that systemd or
 launchd — a LaunchAgent or LaunchDaemon — runs as a service shows the update steps instead; for
 launchd they unload the job (`launchctl bootout`), stop a server its `run.sh` left running
 (`bash shutdown.sh` in the old folder), install the release, and load the job again
@@ -431,41 +481,46 @@ Use the block for the way you run SoniqBoom — run only that one. Updating from
 before 1.14.0? First copy out the SoundFonts you added in it
 (`docker cp soniqboom:/app/soundfonts ./old-soundfonts`; see [What goes where](#what-goes-where)).
 
-**Built from source** (the default `docker-compose.yml`), in the SoniqBoom folder:
+**Prebuilt image** (the default `docker-compose.yml`, with its `image:` line):
+
+```bash
+docker compose pull
+docker compose up -d              # restart on the new image; /data (and your library index) is kept
+```
+
+**Built from source** (`build: .` uncommented, `image:` commented out), in the SoniqBoom folder:
 
 ```bash
 git pull
 docker compose up -d --build      # rebuild + restart; /data (and your library index) is kept
 ```
 
+Did your `docker-compose.yml` build from source without changes of yours (an older
+SoniqBoom's file had `build: .` on)? The current file pulls the prebuilt image instead, so
+after `git pull` `docker compose up -d --build` builds nothing and runs the image. To go on
+building from source, uncomment `build: .` and comment out `image:` in it after `git pull`
+(`build: ..` in `deploy/docker-compose.https.yml`), then run `docker compose up -d --build`.
+
 Installed from the ZIP? Download the new ZIP, unzip it somewhere else, copy everything in
 its `SoniqBoom-main` folder into your SoniqBoom folder (replacing the files there), make
-your `docker-compose.yml` changes again, then run `docker compose up -d --build` in your
-SoniqBoom folder.
-
-**Prebuilt image** (the `image:` line in `docker-compose.yml`):
-
-```bash
-docker compose pull
-docker compose up -d
-```
+your `docker-compose.yml` changes again, then run `docker compose pull` and `docker compose up -d`
+in your SoniqBoom folder (`docker compose up -d --build` if you build from source).
 
 **HTTPS setup** ([Automatic HTTPS](#automatic-https-access-over-the-internet)), with the
-`-p` and `-f` you start it with:
-
-```bash
-git pull
-docker compose -p soniqboom -f deploy/docker-compose.https.yml up -d --build
-```
-
-**HTTPS setup, prebuilt image.** As shipped, `deploy/docker-compose.https.yml` builds
-SoniqBoom from source (`build: ..`, with the `image:` line commented out), so `pull` fetches
-no SoniqBoom image. To use the prebuilt image, comment out `build: ..` and uncomment the
-`image:` line below it in that file once; then:
+`-p` and `-f` you start it with. `deploy/docker-compose.https.yml` pulls the prebuilt image
+too:
 
 ```bash
 docker compose -p soniqboom -f deploy/docker-compose.https.yml pull
 docker compose -p soniqboom -f deploy/docker-compose.https.yml up -d
+```
+
+**HTTPS setup, built from source** (`build: ..` uncommented, `image:` commented out in that
+file):
+
+```bash
+git pull
+docker compose -p soniqboom -f deploy/docker-compose.https.yml up -d --build
 ```
 
 **Plain `docker run`:**
@@ -544,9 +599,12 @@ The repo ships a Caddy setup that gets a real Let's Encrypt certificate automati
    with every `docker compose` command for this setup. An HTTPS setup first started
    without `-p` uses its own volume, `deploy_soniqboom-data`: keep leaving `-p` out for
    that one.
-4. On a new install, create your login before the first start (or, after the launch, in
-   the browser with the setup code from
-   `docker compose -p soniqboom -f deploy/docker-compose.https.yml logs soniqboom 2>&1 | grep "First-run setup code"`):
+4. On a new install, create your login before the first start — set `SONIQBOOM_ADMIN_USER`
+   and its password file in `deploy/docker-compose.https.yml` (as in
+   [Step 1](#step-1--get-soniqboom-and-start-it-4-steps)), or after the launch open
+   `https://your-domain/#setup=<the code>` with the code from
+   `docker compose -p soniqboom -f deploy/docker-compose.https.yml logs soniqboom 2>&1 | grep "First-run setup code"` —
+   or run:
 
    ```bash
    docker compose -p soniqboom -f deploy/docker-compose.https.yml run --rm soniqboom \
@@ -677,8 +735,9 @@ stays connected for hours, receiving audio all the time, so the 300 s read timeo
 never reached. They are sent with `X-Accel-Buffering: no` as well; with buffering on in some
 other proxy, a player waits for the proxy's buffer to fill before it starts and the ICY
 track titles arrive late. Channel URLs, like share links, start with `share_base_url` from
-`SoniqBoom.conf` when it is set, else with the address the page was opened at — set
-`share_base_url` when the proxy changes the `Host` header. Each channel that is playing
+`SoniqBoom.conf` (gear → **Services → External access**) while that is on and an address is
+set, else with the address the page was opened at — set it when the proxy changes the `Host`
+header or answers at another name. Each channel that is playing
 runs one ffmpeg encoder on the server however many people listen (at most 4 channels at
 once, 2 of them from one account, 16 listeners per channel, 3 from one address — behind a
 proxy, set `FORWARDED_ALLOW_IPS` as above, or every listener counts as the proxy's address). Some
@@ -799,7 +858,7 @@ location = /authelia {
 1. Set **Public address** (gear → **Users → Sign-in**) to the address people open
    SoniqBoom at, e.g. `https://music.example.com`. The provider returns to
    `<public address>/api/auth/oidc/callback` — the page shows the exact address.
-   (Share links start with the same address.)
+   (Share links start with the same address while **Services → External access** is on.)
 2. At the provider, create an OAuth2 / OpenID Connect application: confidential client,
    Authorization Code flow, that return address as its redirect URI, scopes
    `openid profile email` (and the provider's groups scope for an admin group).
@@ -858,6 +917,9 @@ client secret is stored encrypted in `SoniqBoom.conf` and never shown again.
 | `SONIQBOOM_CONF` | not set | Full path of the settings file, e.g. `/data/SoniqBoom.conf` — wins over `XDG_DATA_HOME` for that one file. |
 | `TZ` | container default | Set e.g. `Europe/Berlin` for correct log/scan timestamps. |
 | `FORWARDED_ALLOW_IPS` | `127.0.0.1,::1` | The reverse proxy whose `X-Forwarded-For` / `-Proto` are trusted (uvicorn's setting): the visitor address the sign-in lockout, the setup code's limit and the share links' limits count. Exactly your proxy's address (the HTTPS compose file sets Caddy's); never `*` — the leftmost entry, which the client writes, would count. |
+| `SONIQBOOM_ADMIN_USER` | not set | The first administrator's name, made at a start while no administrator exists (no setup code then). Once one exists: ignored, with one info line; never a password reset. |
+| `SONIQBOOM_ADMIN_PASSWORD_FILE` | not set | A file holding that administrator's password (a Docker secret, e.g. `/run/secrets/soniqboom_admin_password`); a trailing line break is dropped. Wins over `SONIQBOOM_ADMIN_PASSWORD`. |
+| `SONIQBOOM_ADMIN_PASSWORD` | not set | The password in plain text instead (readable in `docker inspect`). The server's own programs don't inherit it. |
 | `SONIQBOOM_COLLECTIONS` | `yes` | Read at a new deployment's first start only: which online collections to switch on — `yes`, `no`, or a comma-separated list of `modland`, `hvsc`, `aminet`, `sceneorg`. Any other value adds none. |
 | `SONIQBOOM_SCENE_INFO` | `yes` | Read at a new deployment's first start only: which scene information to download — `yes`, `no`, or a comma-separated list of `hvsc`, `modland`, `songdb`, `demozoo`. Any other value adds none. |
 | `SONIQBOOM_SOUNDFONTS` | `yes` (the image) | Read at a new deployment's first start only: which SoundFonts to download — `yes`, `no`, or a comma-separated list of `generaluser`, `fluidr3`, `musescore`, `timgm6mb`. Any other value adds none. Outside the Docker image (not set): none. |

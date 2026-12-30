@@ -1,0 +1,186 @@
+/* SPDX-FileCopyrightText: 2026 S.F. Cyris
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ *
+ * The first start's three steps (js/first_run.js), inside Home
+ * (#home-view .home-first-run) — Modern (dark, light) first, then Retro hi-fi
+ * under :root[data-ui-style="retro"] (the keys and lamps of
+ * css/home-retro.css: amber = engaged — the step under way, a chip picked —
+ * green = now playing, unlit = plain dark).
+ * Hooks: .first-run[data-step] .first-run-lamps > .first-run-lamp(.is-on,
+ * .is-done) .first-run-step .first-run-title .first-run-sub .first-run-body
+ * .first-run-dirs (.first-run-suggest, .first-run-have) .first-run-row
+ * .first-run-path .first-run-key(.first-run-key-lead,
+ * .first-run-skip) .first-run-link .first-run-browse .first-run-suggest
+ * .first-run-chips > .first-run-chip[aria-pressed] .first-run-tune(.is-playing)
+ * .first-run-play .first-run-note .first-run-phone .first-run-msg[data-kind]
+ * .first-run-foot
+ */
+
+#home-view .home-first-run {
+  margin: 14px var(--sb-pad, 28px) 0;
+  padding: 20px 22px 18px;
+  max-width: 820px;
+  border-radius: 10px;
+  border: 1px solid var(--border-bright);
+  background: var(--bg2);
+  color: var(--text0);
+}
+#home-view .home-first-run[hidden] { display: none; }
+:root[data-theme="light"] #home-view .home-first-run { background: var(--bg1); box-shadow: 0 6px 18px rgba(0, 0, 0, .08); }
+
+.first-run-lamps { display: flex; gap: 6px; margin-bottom: 10px; }
+.first-run-lamp {
+  width: 26px; height: 4px; border-radius: 2px; background: var(--bg4);
+}
+.first-run-lamp.is-done { background: color-mix(in srgb, var(--accent) 45%, var(--bg4)); }
+.first-run-lamp.is-on { background: var(--accent); }
+
+.first-run-step {
+  margin: 0; font-size: 10.5px; font-weight: 700; letter-spacing: .12em; text-transform: uppercase;
+  color: var(--home-kicker, var(--accent));
+}
+.first-run-title { margin: 4px 0 0; font-size: 21px; font-weight: 650; letter-spacing: -.01em; line-height: 1.25; outline: none; }
+.first-run-sub { margin: 4px 0 0; font-size: 13px; color: var(--text1); max-width: 62ch; }
+.first-run-body { display: grid; gap: 12px; margin-top: 16px; }
+
+/* keys */
+.first-run-key {
+  display: inline-flex; align-items: center; justify-content: center; gap: 7px;
+  height: 32px; padding: 0 14px; border-radius: 6px;
+  border: 1px solid var(--border-bright); background: var(--bg3); color: var(--text0);
+  font: inherit; font-size: 12.5px; font-weight: 600; letter-spacing: .02em; white-space: nowrap; cursor: pointer;
+}
+.first-run-key:hover { border-color: var(--text1); }
+.first-run-key:disabled { opacity: .55; cursor: default; }
+.first-run-key-lead { background: var(--accent); border-color: var(--accent); color: var(--home-on-accent, #17100a); }
+.first-run-key-lead:hover { filter: brightness(1.08); border-color: var(--accent); }
+:root[data-theme="light"] .first-run-key:not(.first-run-key-lead):not(.first-run-skip) { background: var(--bg1); }
+.first-run-skip { background: none; border-color: transparent; color: var(--text1); }
+.first-run-skip:hover { color: var(--text0); border-color: var(--border-bright); }
+.first-run-link {
+  justify-self: start; font: inherit; font-size: 12.5px; background: none; border: 0; padding: 2px 0;
+  color: var(--home-kicker, var(--accent)); text-decoration: underline; text-underline-offset: 3px; cursor: pointer;
+}
+
+/* step 1 */
+.first-run-dirs { display: grid; gap: 8px; }
+.first-run-dirs:empty { display: none; }
+.first-run-suggest {
+  display: flex; align-items: center; gap: 12px; flex-wrap: wrap;
+  padding: 10px 12px; border-radius: 8px; background: var(--bg3); font-size: 12.5px;
+}
+.first-run-suggest[hidden] { display: none; }
+:root[data-theme="light"] .first-run-suggest { background: var(--bg2); }
+.first-run-row { display: flex; gap: 8px; flex-wrap: wrap; }
+.first-run-path {
+  flex: 1 1 260px; min-width: 0; height: 32px; padding: 0 10px; border-radius: 6px;
+  border: 1px solid var(--border-bright); background: var(--bg1); color: var(--text0);
+  font: 13px ui-monospace, "SF Mono", Menlo, monospace;
+}
+:root[data-theme="light"] .first-run-path { background: #fff; }
+.first-run-browse {
+  border: 1px solid var(--border-bright); border-radius: 8px; padding: 8px; background: var(--bg1);
+}
+.first-run-browse[hidden] { display: none; }
+.first-run-browse-head { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-bottom: 6px; }
+.first-run-browse-path { flex: 1 1 200px; min-width: 0; font-size: 12px; overflow-wrap: anywhere; color: var(--text1); }
+.first-run-browse-list { display: flex; flex-direction: column; max-height: 220px; overflow-y: auto; }
+.first-run-browse-item {
+  text-align: left; font: inherit; font-size: 12.5px; padding: 5px 8px; border: 0; border-radius: 5px;
+  background: none; color: var(--text0); cursor: pointer;
+}
+.first-run-browse-item:hover, .first-run-browse-item:focus-visible { background: var(--row-hover); }
+.first-run-browse-note { margin: 4px 2px; font-size: 12px; color: var(--text2); }
+
+/* step 2 */
+.first-run-chips { display: flex; flex-wrap: wrap; gap: 8px; }
+.first-run-chip {
+  height: 34px; padding: 0 16px; border-radius: 17px; cursor: pointer;
+  border: 1px solid var(--border-bright); background: var(--bg3); color: var(--text0);
+  font: inherit; font-size: 13px; font-weight: 600;
+}
+:root[data-theme="light"] .first-run-chip:not([aria-pressed="true"]) { background: var(--bg1); }
+.first-run-chip:hover { border-color: var(--text1); }
+.first-run-chip[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: var(--home-on-accent, #17100a); }
+
+/* step 3 */
+.first-run-tune { display: flex; }
+.first-run-play {
+  display: flex; align-items: center; gap: 14px; min-width: min(100%, 420px); max-width: 100%;
+  padding: 12px 16px 12px 12px; border-radius: 10px; cursor: pointer; text-align: left;
+  border: 1px solid var(--border-bright); background: var(--home-vis-bg, #101317); color: #f2f2f2; font: inherit;
+}
+.first-run-play:hover { border-color: var(--accent); }
+.first-run-play-glyph {
+  flex: none; display: grid; place-items: center; width: 44px; height: 44px; border-radius: 50%;
+  background: var(--accent); color: var(--home-on-accent, #17100a); font-size: 17px; padding-left: 3px;
+}
+.first-run-play-text { flex: 1 1 auto; min-width: 0; display: grid; gap: 2px; }
+.first-run-tune-title { font-size: 15px; font-weight: 650; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.first-run-tune-by { font-size: 12.5px; color: #b9bec6; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.first-run-tune-tab {
+  flex: none; font-size: 9.5px; font-weight: 700; letter-spacing: .14em; padding: 2px 6px; border-radius: 3px;
+  background: rgba(255, 255, 255, .12); color: #e7e9ec;
+}
+.first-run-tune.is-playing .first-run-play-glyph { background: #3be16c; color: #0b2412; }
+.first-run-none { margin: 0; font-size: 13px; color: var(--text1); }
+.first-run-note { margin: 0; font-size: 12px; color: var(--text2); }
+.first-run-none + .first-run-key { justify-self: start; }
+.first-run-phone { margin-top: 6px; padding-top: 14px; border-top: 1px solid var(--border-bright); }
+.first-run-phone-title { margin: 0 0 10px; font-size: 13.5px; font-weight: 650; }
+.first-run-phone-card .phone-card-qr-img { width: 132px; height: 132px; }
+.first-run-phone-card .phone-card-qr-caption { max-width: 132px; }
+
+.first-run-msg { margin: 12px 0 0; min-height: 1.35em; font-size: 12.5px; color: var(--text1); }
+.first-run-msg:empty { min-height: 0; margin: 0; }
+.first-run-msg[data-kind="err"] { color: var(--danger, #e55); }
+:root[data-theme="light"] .first-run-msg[data-kind="err"] { color: #b42318; }
+.first-run-msg[data-kind="ok"] { color: var(--text0); }
+.first-run-foot { display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px; }
+
+/* ── Retro hi-fi: hardware keys, lamps, an engraved heading ── */
+:root[data-ui-style="retro"] #home-view .home-first-run { border-radius: 4px; }
+:root[data-ui-style="retro"] #home-view .first-run-title {
+  font-family: var(--fr-face); font-size: 18px; font-weight: 700; text-transform: uppercase; letter-spacing: .12em;
+}
+:root[data-ui-style="retro"] #home-view .first-run-step { font-family: var(--fr-face); color: var(--text1); }
+:root[data-ui-style="retro"] #home-view .first-run-lamps { gap: 10px; }
+:root[data-ui-style="retro"] #home-view .first-run-lamp {
+  width: 8px; height: 8px; border-radius: 50%; background: var(--hr-lamp-off); box-shadow: var(--hr-lamp-off-sh);
+}
+:root[data-ui-style="retro"] #home-view .first-run-lamp.is-done { background: var(--hr-amber); opacity: .45; box-shadow: none; }
+:root[data-ui-style="retro"] #home-view .first-run-lamp.is-on { background: var(--hr-amber); color: var(--hr-amber); box-shadow: var(--hr-lit); }
+:root[data-ui-style="retro"] #home-view :is(.first-run-key, .first-run-chip, .first-run-play-glyph) {
+  background: var(--fr-key-bg); border: 1px solid var(--fr-key-edge); box-shadow: var(--fr-key-shadow);
+  color: var(--fr-key-text); font-family: var(--fr-face); font-weight: 700; text-transform: uppercase; letter-spacing: .1em;
+  filter: none;
+}
+:root[data-ui-style="retro"] #home-view :is(.first-run-key, .first-run-chip) { border-radius: 4px; font-size: 11.5px; }
+:root[data-ui-style="retro"] #home-view :is(.first-run-key, .first-run-chip):hover { background: var(--fr-key-bg-hover); border-color: var(--fr-key-edge); }
+:root[data-ui-style="retro"] #home-view :is(.first-run-key, .first-run-chip):active { background: var(--hr-key-down); box-shadow: var(--hr-key-in); }
+:root[data-ui-style="retro"] #home-view .first-run-skip,
+:root[data-ui-style="retro"] #home-view .first-run-skip:is(:hover, :active) { background: none; border-color: transparent; box-shadow: none; color: var(--text1); }
+:root[data-ui-style="retro"] #home-view .first-run-skip:hover { color: var(--text0); }
+/* a picked chip: pressed in, its lamp lit amber (engaged) */
+:root[data-ui-style="retro"] #home-view .first-run-chip { display: inline-flex; align-items: center; gap: 8px; }
+:root[data-ui-style="retro"] #home-view .first-run-chip::before {
+  content: ""; flex: none; width: 7px; height: 7px; border-radius: 50%;
+  background: var(--hr-lamp-off); box-shadow: var(--hr-lamp-off-sh);
+}
+:root[data-ui-style="retro"] #home-view .first-run-chip[aria-pressed="true"] {
+  background: var(--hr-key-down); box-shadow: var(--hr-key-in); color: var(--fr-key-text);
+}
+:root[data-ui-style="retro"] #home-view .first-run-chip[aria-pressed="true"]::before {
+  background: var(--hr-amber); color: var(--hr-amber); box-shadow: var(--hr-lit);
+}
+/* the lead keys: the amber glyph print of the bar's keys, not an accent fill */
+:root[data-ui-style="retro"] #home-view .first-run-key-lead { color: var(--hr-glyph); }
+/* step 3's ▶: a round key on the dark plate; playing = a green lamp ring */
+:root[data-ui-style="retro"] #home-view .first-run-play { border-radius: 4px; border-color: #000; }
+:root[data-ui-style="retro"] #home-view .first-run-play-glyph { border-radius: 50%; color: var(--hr-glyph); }
+:root[data-ui-style="retro"] #home-view .first-run-tune-title { font-family: var(--fr-face); text-transform: uppercase; letter-spacing: .08em; }
+:root[data-ui-style="retro"] #home-view .first-run-tune.is-playing .first-run-play-glyph {
+  color: var(--hr-green); box-shadow: var(--fr-key-shadow), 0 0 0 2px var(--hr-green);
+}
+:root[data-ui-style="retro"] #home-view .first-run-tune-tab { font-family: var(--fr-face); background: #d9d3c2; color: #1b1d21; }
+:root[data-ui-style="retro"] #home-view .first-run-link { font-family: var(--fr-face); text-transform: uppercase; letter-spacing: .08em; font-size: 11.5px; color: var(--text1); }

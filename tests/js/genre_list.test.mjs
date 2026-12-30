@@ -66,3 +66,39 @@ test('library.js Genres view filters the list it already has (no extra request p
   assert.match(g, /renderGroupList\(shown\.rows, 'genre'/);
   assert.match(g, /genreRows\(all, next\)/);
 });
+
+// ── The "Games, groups, parties" switch (UX8 P3) ───────────────────────────
+
+test('the names switch: pref, explicit names= param, words and visibility', () => {
+  assert.equal(G.GENRE_NAMES_PREF, 'genre_names_web');
+  assert.equal(G.readGenreNames({}), false);
+  assert.equal(G.readGenreNames(null), false);
+  assert.equal(G.readGenreNames({ genre_names_web: null }), false);
+  assert.equal(G.readGenreNames({ genre_names_web: 'yes' }), false);
+  assert.equal(G.readGenreNames({ genre_names_web: true }), true);
+  assert.equal(G.withNamesParam('/api/library/genres', false), '/api/library/genres?names=0');
+  assert.equal(G.withNamesParam('/api/library/genres', true), '/api/library/genres?names=1');
+  assert.equal(G.withNamesParam('/api/library/genres?scope=mine', false),
+    '/api/library/genres?scope=mine&names=0');
+  assert.equal(G.withNamesParam('/api/library/counts?names=1&scope=online', false),
+    '/api/library/counts?names=0&scope=online');
+  assert.equal(G.withNamesParam('/x?a=1#h', true), '/x?a=1&names=1#h');
+  assert.deepEqual(G.namesSwitchText(true).pressed, true);
+  assert.equal(G.namesSwitchText(false).text, 'Games, groups, parties');
+  assert.equal(G.namesSwitchText(false).pressed, false);
+  assert.notEqual(G.namesSwitchText(true).title, G.namesSwitchText(false).title);
+  assert.equal(G.namesSwitchShown({ names_available: true }), true);
+  assert.equal(G.namesSwitchShown({ names_available: false }), false);
+  assert.equal(G.namesSwitchShown([]), false);
+  assert.equal(G.namesSwitchShown(null), false);
+});
+
+test('genreReplyRows reads the object reply and the old bare list', () => {
+  const rows = [{ genre: 'Rock', count: 2 }];
+  assert.deepEqual(G.genreReplyRows({ genres: rows, names_available: true, names: false }), rows);
+  assert.deepEqual(G.genreReplyRows(rows), rows);
+  assert.deepEqual(G.genreReplyRows(null), []);
+  assert.deepEqual(G.genreReplyRows({}), []);
+  // (the one-track filter works on either)
+  assert.deepEqual(G.genreRows(G.genreReplyRows({ genres: list }), false).rows.length, 4);
+});

@@ -629,6 +629,11 @@ async def put_sso_settings(body: SettingsBody, request: Request, admin: User = D
         if o:
             cur["oidc"] = {**(cur.get("oidc") or {}), **o}
         if base is not None:
+            # (saving it here, for OpenID Connect, never turns Services ›
+            # External access on)
+            if not (conf.get("external_access") is not False
+                    and _BASE_RE.fullmatch(str(conf.get("share_base_url") or "").strip())):
+                conf["external_access"] = False
             conf["share_base_url"] = base
     await asyncio.to_thread(sso._write_conf, _apply)
     sso.invalidate()

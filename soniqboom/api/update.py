@@ -13,7 +13,11 @@ address there for the token an admin types later); the state-changing ones
   latest release found, whether one is available / skipped, the update steps
   for this install, the upgrade's progress and last result, the settings.
 * ``POST /update/check``      — look now (409 while offline).
-* ``PUT  /update/settings``   — ``{"check": bool}``, ``{"watchtower_url": "…"}``,
+* ``POST /update/players``    — look at the players now and update what isn't at
+  this version's (202; 409 while one runs or on an install that has none of
+  its own); its steps come as ``players_update`` frames.
+* ``PUT  /update/settings``   — ``{"check": bool}``, ``{"players": bool}``
+  (update players automatically), ``{"watchtower_url": "…"}``,
   ``{"watchtower_token": "…"}`` (empty removes it; saved encrypted).
 * ``POST /update/skip``       — ``{"version"}``: no toast or badge for it.
 * ``GET  /update/preflight``  — ``{"needs_install"}`` from the release's
@@ -34,7 +38,7 @@ from fastapi.responses import JSONResponse
 
 from soniqboom import __version__
 from soniqboom.api.admin import _require_token
-from soniqboom.core import netpolicy
+from soniqboom.core import hostenv, netpolicy, players
 from soniqboom.core import update_check as uc
 from soniqboom.core import updater
 
@@ -51,10 +55,13 @@ def _real_admin(tok: str = Depends(_require_token)) -> str:
 
 
 def _install_pending(result: "dict | None") -> bool:
-    """The last upgrade said "run bash install.sh" and install.sh hasn't run
-    since (its stamp still differs from this tree)."""
+    """The last upgrade changed what install.sh installs, install.sh hasn't
+    run since (its stamp still differs from this tree), and the server's own
+    look at the players (``core/players``) left something for it."""
     if not (result and result.get("status") == "ok" and result.get("needs_install")
             and result.get("to") == __version__):
+        return False
+    if not players.needs_admin():
         return False
     from soniqboom.core import install_inputs
     return install_inputs.read_stamp(uc.APP_ROOT / ".venv") != install_inputs.digest(uc.APP_ROOT)
@@ -75,7 +82,7 @@ def _status() -> dict:
     wt = updater.watchtower_settings()
     tok = wt["token"]
     result = updater.last_result()
-    return {
+    out = {
         "version": __version__,
         "install_type": kind,
         "one_click": None if sup else uc.one_click_kind(kind),
@@ -92,9 +99,15 @@ def _status() -> dict:
         "progress": updater.progress(),
         "result": result,
         "install_pending": _install_pending(result),
+        "players": players.status(),
         "watchtower": {"url": wt["url"], "token_set": bool(tok),
                        "ends_with": tok[-4:] if len(tok) >= 8 else ""},
     }
+    if hostenv.managed():
+        # (installed by the Windows installer: the notices name its Start-menu
+        #  entry instead of install.sh — update_notice.js; no key elsewhere)
+        out["windows"] = True
+    return out
 
 
 @router.get("/update")
@@ -118,6 +131,8 @@ async def update_settings(body: dict, _tok: str = Depends(_real_admin)):
     if "check" in body:
         if not isinstance(body["check"], bool):
             raise HTTPException(400, '"check" is true or false.')
+    if "players" in body and not isinstance(body["players"], bool):
+        raise HTTPException(400, '"players" is true or false.')
     url = body.get("watchtower_url")
     if url is not None:
         if not isinstance(url, str) or (url.strip() and not updater.valid_watchtower_url(url.strip())):
@@ -135,6 +150,8 @@ async def update_settings(body: dict, _tok: str = Depends(_real_admin)):
     def _apply(conf: dict) -> dict:
         if "check" in body:
             conf["update_check"] = body["check"]
+        if "players" in body:
+            conf["players_auto"] = body["players"]
         if url is not None:
             if url.strip():
                 conf["watchtower_url"] = url.strip()
@@ -150,7 +167,21 @@ async def update_settings(body: dict, _tok: str = Depends(_real_admin)):
         await asyncio.to_thread(update_local_conf, _apply)
     except ConfUnreadable as exc:
         raise HTTPException(409, f"SoniqBoom.conf couldn't be read, so nothing was saved: {exc}")
+    if body.get("players") is True and players.status().get("pending"):
+        players.start()                                 # (what it found while it was off)
     return await asyncio.to_thread(_status)
+
+
+@router.post("/update/players")
+async def update_players(tok: str = Depends(_real_admin)):
+    if not await asyncio.to_thread(players.applies):
+        raise HTTPException(409, "This install brings its players with it.")
+    if updater.is_running():
+        raise HTTPException(409, "An upgrade is running; the players are looked at after it.")
+    if players.busy() or players.start(force=True) is None:
+        raise HTTPException(409, "The players are being looked at already.")
+    log.info("players: a check requested by %s", tok)
+    return JSONResponse({"started": True}, status_code=202)
 
 
 @router.post("/update/skip")
@@ -191,6 +222,7 @@ async def update_upgrade(body: dict, tok: str = Depends(_real_admin)):
         updater.check_can_start(version, kind)
     except updater.UpdateError as exc:
         raise HTTPException(409, str(exc))
+    await players.stop()               # (a build's sources are about to be replaced)
     log.warning("upgrade to %s requested by %s", version, tok)
     loop = asyncio.get_running_loop()
 
@@ -205,6 +237,8 @@ async def update_upgrade(body: dict, tok: str = Depends(_real_admin)):
             log.warning("upgrade refused: %s", exc)
         except Exception:                               # noqa: BLE001
             log.exception("upgrade failed")
+        if updater.progress().get("error"):             # (no restart follows: look at them now)
+            players.start()
     t = asyncio.create_task(_go(), name="soniqboom_upgrade")
     _tasks.add(t)
     t.add_done_callback(_tasks.discard)

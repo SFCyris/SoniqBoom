@@ -1296,6 +1296,152 @@ body::before {
 :root[data-theme="light"]:not([data-ui-style="retro"]) .group-filter-toggle { background: rgba(0,0,0,0.035); border-color: rgba(0,0,0,0.22); }
 :root[data-theme="light"]:not([data-ui-style="retro"]) .group-filter-toggle:hover { background: rgba(0,0,0,0.08); }
 
+/* ── UX8 browse: the View switch, the sort menu, the genre-names key, the
+   Top result, the search counts line, the empty library's radio key ────── */
+/* The View switch beside the search box (scope_key.js): three keys, the
+   engaged one ringed in the accent (Modern) or pressed in with its amber lamp
+   lit (Retro hi-fi — the lamp legend: amber = engaged). */
+.view-scope[hidden] { display: none; }
+.view-scope {
+  flex: none; display: flex; align-items: center; gap: 2px;
+  padding: 2px; border-radius: 8px;
+  background: rgba(255,255,255,0.04); border: 1px solid var(--glass-border);
+}
+.view-scope-label {
+  font-size: 11px; letter-spacing: 0.06em; text-transform: uppercase;
+  color: var(--text2); padding: 0 6px 0 5px;
+}
+.view-scope-key {
+  font: inherit; font-size: 12px; line-height: 1; white-space: nowrap;
+  padding: 5px 10px; border-radius: 6px; border: 0;
+  background: none; color: var(--text1); cursor: pointer;
+}
+.view-scope-key:hover { color: var(--text0); background: rgba(255,255,255,0.06); }
+.view-scope-key:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.view-scope-key[aria-checked="true"] {
+  color: var(--text0); background: rgba(240,114,42,0.12);
+  box-shadow: inset 0 0 0 1.5px var(--accent);
+}
+:root[data-theme="light"]:not([data-ui-style="retro"]) .view-scope { background: rgba(0,0,0,0.03); border-color: rgba(0,0,0,0.16); }
+:root[data-theme="light"]:not([data-ui-style="retro"]) .view-scope-key:hover { background: rgba(0,0,0,0.05); }
+:root[data-theme="light"]:not([data-ui-style="retro"]) .view-scope-key[aria-checked="true"] { background: rgba(240,114,42,0.10); }
+:root[data-ui-style="retro"] .view-scope { background: none; border: 0; padding: 0; gap: 3px; border-radius: 0; }
+:root[data-ui-style="retro"] .view-scope-label { font-family: var(--fr-face); font-weight: 700; letter-spacing: 0.14em; padding-right: 3px; }
+:root[data-ui-style="retro"] .view-scope-key {
+  display: inline-flex; align-items: center; gap: 6px; height: 26px; padding: 0 9px;
+  font-family: var(--fr-face); font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; font-size: 10.5px;
+  color: var(--fr-key-text); background: var(--fr-key-bg);
+  border: 1px solid var(--fr-key-edge); border-radius: 4px; box-shadow: var(--fr-key-shadow);
+}
+:root[data-ui-style="retro"] .view-scope-key::before {
+  content: ""; flex: none; width: 6px; height: 6px; border-radius: 50%;
+  background: rgba(0,0,0,0.45); box-shadow: inset 0 0 0 1px rgba(255,255,255,0.06);
+}
+:root[data-ui-style="retro"] .view-scope-key:hover { background: var(--fr-key-bg-hover); color: var(--fr-key-text); }
+:root[data-ui-style="retro"] .view-scope-key[aria-checked="true"] {
+  color: var(--fr-key-text); background: var(--fr-key-bg);
+  box-shadow: inset 0 2px 3px rgba(0,0,0,0.5);
+}
+:root[data-ui-style="retro"] .view-scope-key[aria-checked="true"]::before { background: var(--fr-lamp); box-shadow: var(--fr-lamp-glow); }
+:root[data-theme="light"][data-ui-style="retro"] .view-scope-key::before { background: #9a9ea5; box-shadow: inset 0 0 0 1px rgba(0,0,0,0.25); }
+:root[data-theme="light"][data-ui-style="retro"] .view-scope-key[aria-checked="true"]::before { background: var(--fr-lamp); box-shadow: var(--fr-lamp-glow); }
+:root[data-theme="light"][data-ui-style="retro"] .view-scope-key[aria-checked="true"] { box-shadow: inset 0 2px 3px rgba(0,0,0,0.28); }
+@media (max-width: 1100px) { .view-scope-label { display: none; } }
+@media (max-width: 900px) { .view-scope-key { padding: 5px 7px; } :root[data-ui-style="retro"] .view-scope-key { padding: 0 6px; } }
+
+/* The group lists' sort menu (library.js _paintGroupSort), in the filter bar */
+.group-sort[hidden] { display: none; }
+.group-sort { flex: none; display: flex; align-items: center; gap: 4px; }
+.group-sort-select {
+  font: inherit; font-size: 12px; color: var(--text1);
+  background: rgba(255,255,255,0.05); border: 1px solid var(--glass-border);
+  border-radius: 7px; padding: 3px 6px; cursor: pointer;
+}
+.group-sort-select:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.group-sort-select option { color: var(--text0); background: var(--bg2, #1a1c20); }
+:root[data-theme="light"]:not([data-ui-style="retro"]) .group-sort-select { background: rgba(0,0,0,0.035); border-color: rgba(0,0,0,0.22); }
+.group-sort-again { padding: 3px 8px; }
+:root[data-ui-style="retro"] .group-sort-select {
+  font-family: var(--fr-face); font-weight: 700; letter-spacing: 0.04em; font-size: 11px; text-transform: uppercase;
+  color: var(--fr-key-text); background: var(--fr-key-bg);
+  border: 1px solid var(--fr-key-edge); border-radius: 4px; box-shadow: var(--fr-key-shadow);
+}
+:root[data-ui-style="retro"] .group-sort-select option { text-transform: none; }
+
+/* The Genres view's "Games, groups, parties" key: pressed while on — the
+   engaged key's amber lamp in Retro hi-fi, the accent ring in Modern */
+#genre-names-toggle[aria-pressed="true"] { color: var(--text0); border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
+:root[data-ui-style="retro"] #genre-names-toggle { display: inline-flex; align-items: center; gap: 6px; }
+:root[data-ui-style="retro"] #genre-names-toggle[hidden] { display: none; }
+:root[data-ui-style="retro"] #genre-names-toggle::before {
+  content: ""; flex: none; width: 6px; height: 6px; border-radius: 50%;
+  background: rgba(0,0,0,0.45); box-shadow: inset 0 0 0 1px rgba(255,255,255,0.06);
+}
+:root[data-ui-style="retro"] #genre-names-toggle[aria-pressed="true"] {
+  color: var(--fr-key-text); border-color: var(--fr-key-edge); box-shadow: inset 0 2px 3px rgba(0,0,0,0.5);
+}
+:root[data-ui-style="retro"] #genre-names-toggle[aria-pressed="true"]::before { background: var(--fr-lamp); box-shadow: var(--fr-lamp-glow); }
+:root[data-theme="light"][data-ui-style="retro"] #genre-names-toggle::before { background: #9a9ea5; box-shadow: inset 0 0 0 1px rgba(0,0,0,0.25); }
+:root[data-theme="light"][data-ui-style="retro"] #genre-names-toggle[aria-pressed="true"]::before { background: var(--fr-lamp); box-shadow: var(--fr-lamp-glow); }
+:root[data-theme="light"][data-ui-style="retro"] #genre-names-toggle[aria-pressed="true"] { box-shadow: inset 0 2px 3px rgba(0,0,0,0.28); }
+
+/* A search's counts line, after the crumb ("12 in my music · 31 online") */
+.search-counts[hidden] { display: none; }
+.search-counts { flex: none; font-size: 12px; color: var(--text2); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.search-counts::before { content: "\00b7"; margin: 0 6px 0 2px; }
+.search-preview .sp-counts { white-space: nowrap; }
+
+/* The Top result, first in the panel over a search's results */
+#scene-panel .scp-best {
+  display: flex; align-items: center; gap: 12px; min-width: 0;
+  padding: 6px 8px; border-radius: 8px;
+  background: rgba(240,114,42,0.06); border: 1px solid rgba(240,114,42,0.22);
+}
+#scene-panel .scp-best-art {
+  flex: none; width: 48px; height: 48px; border-radius: 5px; overflow: hidden;
+  display: flex; align-items: center; justify-content: center;
+  background: rgba(255,255,255,0.06); font-size: 22px;
+}
+#scene-panel .scp-best-art img { width: 100%; height: 100%; object-fit: cover; display: block; }
+#scene-panel .scp-best-info { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+#scene-panel .scp-best-info .scp-k { font-size: var(--fs-10); }
+#scene-panel .scp-best-title { font-size: 14px; font-weight: 600; color: var(--text0); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#scene-panel .scp-best-sub { font-size: 12px; color: var(--text1); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#scene-panel .scp-best-play {
+  flex: none; width: 34px; height: 34px; border-radius: 50%;
+  border: 0; background: var(--accent); color: #fff; font-size: 13px; line-height: 1;
+  cursor: pointer; padding-left: 3px;
+}
+#scene-panel .scp-best-play:hover { background: var(--accent-dim); }
+#scene-panel .scp-best-play:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+#scene-panel .scp-best-all { flex: none; }
+:root[data-theme="light"]:not([data-ui-style="retro"]) #scene-panel .scp-best { background: rgba(240,114,42,0.07); }
+:root[data-ui-style="retro"] #scene-panel .scp-best { border-radius: 4px; border-color: var(--fr-key-edge); background: rgba(0,0,0,0.18); }
+:root[data-theme="light"][data-ui-style="retro"] #scene-panel .scp-best { background: rgba(255,255,255,0.45); }
+:root[data-ui-style="retro"] #scene-panel .scp-best-art { border-radius: 2px; box-shadow: 0 0 0 1px var(--fr-key-edge); }
+:root[data-ui-style="retro"] #scene-panel .scp-best-title { font-family: var(--fr-face); letter-spacing: 0.03em; }
+:root[data-ui-style="retro"] #scene-panel .scp-best-play {
+  color: var(--fr-play); background: var(--fr-key-bg); border: 1px solid var(--fr-key-edge); box-shadow: var(--fr-key-shadow);
+}
+:root[data-ui-style="retro"] #scene-panel .scp-best-play:hover { background: var(--fr-key-bg-hover); }
+
+/* The empty library's "No music yet? Scene radio plays now ▶" key */
+.empty-state .empty-radio-key[hidden] { display: none; }
+.empty-state .empty-radio-key {
+  margin-top: 2px; font: inherit; font-size: 12.5px; color: var(--accent);
+  background: none; border: 1px solid rgba(240,114,42,0.35); border-radius: 8px;
+  padding: 7px 14px; cursor: pointer;
+}
+.empty-state .empty-radio-key:hover { background: rgba(240,114,42,0.10); }
+.empty-state .empty-radio-key:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+:root[data-ui-style="retro"] .empty-state .empty-radio-key {
+  font-family: var(--fr-face); font-weight: 700; letter-spacing: 0.05em; font-size: 11.5px; text-transform: uppercase;
+  color: var(--fr-play); background: var(--fr-key-bg); border: 1px solid var(--fr-key-edge); border-radius: 4px;
+  box-shadow: var(--fr-key-shadow);
+}
+:root[data-ui-style="retro"] .empty-state .empty-radio-key:hover { background: var(--fr-key-bg-hover); }
+.empty-state p[hidden] { display: none; }
+
 /* (the keys of the panel over a list press like the Scene keys) */
 .scene-tab[aria-pressed="true"] {
   color: var(--accent);
@@ -1785,17 +1931,30 @@ tr.locate-pulse > td { animation: locate-pulse-row 1.4s ease-out; }
 #btn-locate { background: none; border: none; color: var(--text2); cursor: pointer; font-size: 15px; padding: 0 4px; line-height: 1; }
 #btn-locate:hover { color: var(--accent); }
 
-/* Row hover swap: row number → ▶ play glyph.  Discoverability fix —
-   the dblclick-to-play behaviour was previously signalled only by the
-   cursor pointer.  Now every hovered row shows a visible play hint. */
-.row-play-glyph { display: none; color: var(--accent); font-size: 11px; }
-#track-table tbody tr:hover .row-play-glyph,
-#track-table tbody tr:focus-within .row-play-glyph { display: inline; }
+/* Row hover swap: row number → the row's ▶ key (library.js [row-play]): a
+   click on it plays from that row, as a double-click does, and leaves the
+   selection alone.  It fills the # cell's height so it is easy to hit. */
+.row-play-btn {
+  display: none;
+  font: inherit; font-size: 11px; line-height: 1;
+  color: var(--accent);
+  background: none; border: 0; border-radius: 4px;
+  padding: 3px 7px; margin: -3px 0 -3px -4px;
+  cursor: pointer;
+}
+.row-play-btn:hover { background: rgba(240,114,42,0.16); }
+:root[data-theme="light"] .row-play-btn:hover { background: rgba(240,114,42,0.14); }
+#track-table tbody tr:hover .row-play-btn,
+#track-table tbody tr:focus-within .row-play-btn { display: inline-block; }
 #track-table tbody tr:hover .row-num,
 #track-table tbody tr:focus-within .row-num { display: none; }
-/* Playing row keeps its ▶ marker, drop the hover glyph to avoid double. */
-#track-table tbody tr.playing .row-play-glyph { display: none; }
+/* Playing row keeps its ▶ marker, drop the hover key to avoid double. */
+#track-table tbody tr.playing .row-play-btn { display: none; }
 #track-table tbody tr.playing .row-num { display: inline; }
+/* Retro hi-fi: the play legend amber, as the list's Play all key */
+:root[data-ui-style="retro"] .row-play-btn { color: var(--fr-play, #ffb12b); }
+:root[data-ui-style="retro"] .row-play-btn:hover { background: rgba(255,177,43,0.16); }
+:root[data-theme="light"][data-ui-style="retro"] .row-play-btn:hover { background: rgba(138,74,0,0.12); }
 
 /* Unscanned files (filesystem-discovered, metadata not yet in store) */
 tr.unscanned td { opacity: 0.5; }
@@ -4821,6 +4980,31 @@ a.btn-secondary { display: inline-flex; align-items: center; text-decoration: no
   padding: 20px 24px 28px;
 }
 .ti-meta-pane.hidden { display: none; }
+/* Tags pane (the file's tags, trackinfo._showTags): Info-pane rows, the key
+   as stored beside each readable name. */
+.ti-tags-pane {
+  flex: 1;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  padding: 20px 24px 28px;
+}
+.ti-tags-pane.hidden { display: none; }
+.ti-tags-body[hidden] { display: none; }
+.ti-tags-pane .ti-label { min-width: 150px; max-width: 170px; overflow-wrap: anywhere; }
+.ti-tags-pane .ti-tag-key {
+  display: block;
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: 11px;
+  color: var(--text3, var(--text2));
+  opacity: 0.8;
+  overflow-wrap: anywhere;
+  text-transform: none;                  /* (the key as stored, also in Retro) */
+  letter-spacing: 0;
+}
+.ti-tags-pane .ti-value { white-space: pre-wrap; }
+.ti-tags-pane .ti-tag-long { max-height: 9.8em; overflow-y: auto; display: block; }
+.ti-tags-note { font-size: 11px; color: var(--text2); padding: 10px 0 0; }
 
 /* ── Lyrics pane ─────────────────────────────────────────────────────────── */
 .ti-lyrics-pane {
@@ -6166,6 +6350,21 @@ tr.dragging { opacity: 0.4; }
   0%, 12%   { transform: translateX(0); }
   88%, 100% { transform: translateX(var(--ticker-shift, 0)); }
 }
+/* A station's live waveform (#player-bar.live-wave while its bars are drawn,
+   js/player/live_wave.js) runs under the LIVE badge and the ticker: each sits
+   on a feathered plate of the bar's own glass, so the bars never cut through
+   the text.  The plate reaches past the text by its shadow's spread, not by
+   padding: the ticker's marquee measures its wrapper's width (stations.js). */
+#player-bar.radio-mode.live-wave .radio-live,
+#player-bar.radio-mode.live-wave .radio-ticker-wrap {
+  --live-plate: var(--glass-bg);
+  border-radius: 4px;
+  background: var(--live-plate);
+  box-shadow: 0 0 4px 5px var(--live-plate);
+}
+/* The moving bars say "live" already; the badge's opacity pulse would also fade
+   its plate (letting the bars through), so it holds still while they are drawn. */
+#player-bar.radio-mode.live-wave .radio-live { animation: none; }
 
 /* Surf-target station names, inline beside ◄◄ / ►►.  Both sides are a FIXED
    equal width (flex:0 0) so unequal station-name lengths can't shift the play
@@ -7610,8 +7809,13 @@ tr.dragging { opacity: 0.4; }
   padding: 1px 8px;
 }
 .admin-section-hint { font-size: 12px; color: var(--text2); margin: 0 0 10px; line-height: 1.4; }
-.services-public-address { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
-.services-public-address code { overflow-wrap: anywhere; }
+.services-public-address { margin-top: 10px; }
+.services-public-address code { overflow-wrap: anywhere; color: var(--text0); }
+.ext-access-fields { margin-top: 12px; }
+#phone-card-row { margin-top: 14px; }
+.ext-access-fields label { display: block; font-size: 12px; color: var(--text1); margin-bottom: 4px; }
+.ext-access-fields .ext-access-line { display: flex; flex-direction: row; align-items: center; gap: 8px; flex-wrap: wrap; margin: 0; }
+.ext-access-fields .ext-access-line input[type="url"] { flex: 1 1 260px; width: auto; min-width: 0; max-width: 460px; }
 /* A shorter window (the menubar app's 880×600 minimum): 28 px rail rows. */
 @media (max-height: 720px) {
   .settings-rail .admin-tab { height: 28px; font-size: var(--fs-12-5); }
@@ -8391,6 +8595,9 @@ details.admin-section.settings-fold > summary { padding: 0; }
 :root[data-theme="light"] .about-update-cmd { background: rgba(0,0,0,0.06); }
 .about-watchtower { margin: 8px 0; }
 .about-update-toggle { margin-top: 8px; }
+.about-players { margin-top: 14px; padding-top: 10px; border-top: 1px solid var(--border); }
+.about-players .admin-io-row { margin-top: 8px; }
+.about-players-list { margin: 6px 0; padding-left: 18px; font-size: 12px; color: var(--text1); overflow-wrap: anywhere; }
 /* Retro: the badge is a lit lamp with its legend (amber: a notice to act on) */
 :root[data-ui-style="retro"] .about-update-badge {
   background: none;
@@ -8654,12 +8861,14 @@ details.admin-section.settings-fold > summary { padding: 0; }
   border-color: rgba(238,85,85,0.38);
 }
 .track-health-glitched,
+.track-health-damaged,
 .track-health-partial {
   color: #e0a13a;
   background: rgba(224,161,58,0.14);
   border-color: rgba(224,161,58,0.35);
 }
 :root[data-theme="light"] .track-health-glitched,
+:root[data-theme="light"] .track-health-damaged,
 :root[data-theme="light"] .track-health-partial { color: #8a5a00; }
 :root[data-theme="light"] .track-health-broken,
 :root[data-theme="light"] .track-health-corrupt,
@@ -11730,3 +11939,16 @@ body.auth-blocked > #app {
 :root[data-ui-style="retro"] .sb-toast-host .sb-toast :focus-visible {
   outline-color: var(--state-focus) !important;
 }
+
+/* Settings → Find damaged FLAC files: the files found. */
+.admin-flaccheck-found {
+  list-style: none;
+  margin: 10px 0 0;
+  padding: 0;
+  max-height: 260px;
+  overflow-y: auto;
+  font-size: 12px;
+  border-top: 1px solid var(--border);
+}
+.admin-flaccheck-found li { padding: 6px 2px; border-bottom: 1px solid var(--border); }
+.admin-flaccheck-found li span { color: var(--text2); }

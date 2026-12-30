@@ -197,6 +197,32 @@ elif command -v hostname &>/dev/null; then
   done < <(hostname -I 2>/dev/null | tr ' ' '\n')
 fi
 
+# Windows (WSL 2): in any networking mode but mirrored (NAT) the addresses
+# above are the VM's, which no other device can reach — say "this PC only"
+# instead of listing them (and of the .local name).  Not WSL 1 (the host's
+# own network) and not a container on Docker Desktop (the WSL 2 kernel).
+WSL_NAT=0
+_OSRELEASE=/proc/sys/kernel/osrelease
+if [ "$(uname -s)" = "Linux" ] && [ ! -f /.dockerenv ] && [ ! -f /run/.containerenv ]; then
+  _REL=$(tr '[:upper:]' '[:lower:]' 2>/dev/null < "$_OSRELEASE" || true)
+  _WSL=0
+  case "$_REL" in
+    *microsoft-standard*|*wsl2*) _WSL=2 ;;
+    *microsoft*) _WSL=1 ;;
+    *) { [ -n "${WSL_DISTRO_NAME:-}" ] || [ -n "${WSL_INTEROP:-}" ]; } && _WSL=2 ;;
+  esac
+  if [ "$_WSL" = 2 ]; then
+    WSL_MODE=""
+    if command -v timeout &>/dev/null; then    # (no timeout: never wait on wslinfo)
+      WSL_MODE=$(timeout 2 wslinfo --networking-mode 2>/dev/null || true)
+    fi
+    if [ "$(printf '%s' "$WSL_MODE" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')" != "mirrored" ]; then
+      WSL_NAT=1
+      NET_ADDRS=()
+    fi
+  fi
+fi
+
 # Track count from the last log line
 TRACK_COUNT=$(grep -o '[0-9]* tracks loaded' "$LOG_FILE" 2>/dev/null | tail -1 | awk '{print $1}')
 [ -z "$TRACK_COUNT" ] && TRACK_COUNT="—"
@@ -209,12 +235,16 @@ echo -e "  ───────────────────────
 echo -e "  ${BOLD}SoniqBoom $VERSION${RESET}  ·  ${GREEN}ready${NC}  ·  ${TRACK_COUNT} tracks  ·  pid ${BOLD}$APP_PID${RESET}"
 echo -e "  ──────────────────────────────────────────────────────"
 echo -e "  Local:     ${GREEN}http://localhost:${PORT}${NC}"
-# ${A[@]+"${A[@]}"}: macOS's bash 3.2 calls an empty array unbound under set -u
-# (a Mac with no network address would abort here, before the menu bar starts).
-for addr in ${NET_ADDRS[@]+"${NET_ADDRS[@]}"}; do
-  echo -e "  Network:   ${CYAN}✓${NC}  http://${addr}:${PORT}"
-done
-echo -e "  Hostname:  ${CYAN}✓${NC}  http://${HOSTNAME_LOCAL}:${PORT}"
+if [ "$WSL_NAT" = 1 ]; then
+  echo -e "  Network:   this PC only (WSL NAT networking)"
+else
+  # ${A[@]+"${A[@]}"}: macOS's bash 3.2 calls an empty array unbound under set -u
+  # (a Mac with no network address would abort here, before the menu bar starts).
+  for addr in ${NET_ADDRS[@]+"${NET_ADDRS[@]}"}; do
+    echo -e "  Network:   ${CYAN}✓${NC}  http://${addr}:${PORT}"
+  done
+  echo -e "  Hostname:  ${CYAN}✓${NC}  http://${HOSTNAME_LOCAL}:${PORT}"
+fi
 
 # ── Optional services (subsonic / multiroom / cast) ─────────────────────────
 # Rendered from /api/health so the banner mirrors what the server has
@@ -261,7 +291,8 @@ echo -e "  Log:       ${DIM}$LOG_FILE${NC}"
 SETUP_CODE=$(awk '/^════/ {c=""} /First-run setup code: / {c=$0} END {print c}' "$LOG_FILE" 2>/dev/null \
   | grep -o 'setup code: [A-Z2-7-]*' | sed 's/^setup code: //' || true)
 if [ -n "$SETUP_CODE" ]; then
-  echo -e "  Setup:     no administrator yet — open SoniqBoom and enter the setup code ${BOLD}${SETUP_CODE}${RESET}"
+  echo -e "  Setup:     no administrator yet — open ${BOLD}http://localhost:${PORT}/#setup=${SETUP_CODE}${RESET}"
+  echo -e "             (or open SoniqBoom and enter the setup code ${BOLD}${SETUP_CODE}${RESET})"
 fi
 echo -e "  ──────────────────────────────────────────────────────"
 echo -e "  Stop:      ${BOLD}bash shutdown.sh${RESET}  or  ${BOLD}kill $APP_PID${RESET}"

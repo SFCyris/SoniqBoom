@@ -151,7 +151,7 @@ def test_a_failed_rip_routes_to_zxtune_until_it_changes(tmp_path, monkeypatch):
         dsf_render.note_failed(a)
         assert dsf_render.binary_for(a) is None and dsf_render.cache_variant_for(a) is None
         assert dsf_render.binary_for(b) == "/opt/dsfrender"     # (another rip: unchanged)
-        a.write_bytes(_psf(b"\1" * 9))                          # a new file there
+        a.write_bytes(_psf(bytes(range(200))))                  # a new file there
         assert dsf_render.binary_for(a) == "/opt/dsfrender"
     finally:
         dsf_render.forget_failures()

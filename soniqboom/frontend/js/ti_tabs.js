@@ -48,6 +48,13 @@ export function lyricsOffered(t) {
   return !isRetroTrack(t);
 }
 
+/** The Tags tab (every tag of the file): regular audio — MP3, FLAC, M4A, Ogg,
+ *  WAV … — not retro music, MIDI files or a station.  Track Info hides it
+ *  again when a local file turns out to have no tags. */
+export function tagsOffered(t) {
+  return !!t && !t.station && !isRetroTrack(t);
+}
+
 /** The Scene tab: retro music other than MIDI files. */
 export function sceneOffered(t) {
   return isRetroTrack(t) && !isMidiFamily(fmtOf(t));
@@ -79,6 +86,7 @@ export function tiTabs(t) {
   return {
     info: true,
     lyrics: lyricsOffered(t),
+    tags: tagsOffered(t),
     scene: sceneOffered(t),
     voices: !!voicesKind(t),
     piano: pianoOffered(t),

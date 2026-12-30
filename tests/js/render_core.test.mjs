@@ -25,6 +25,21 @@ test('a streaming-quality cap rides on the prewarm (the server prepares that MP3
 });
 
 
+test('"Use loudness tags" off: the next tagged track is measured (with a cap too)', () => {
+  const c = makeCore();
+  const rg = { id: 'r', format: 'FLAC', replaygain_track_gain: -6 };
+  const lvl = (t, next = true) => new URL(c._prewarmUrl(t, next), 'http://h').searchParams.get('level');
+  assert.equal(lvl(rg), null);                                     // (tags on: its tag levels it)
+  c.env.levelTags = false;
+  assert.equal(lvl(rg), 'measured');
+  c.env.quality = () => ({ format: 'mp3', maxBitRate: '128' });     // (a cap: same)
+  assert.equal(lvl(rg), 'measured');
+  assert.equal(lvl(rg, false), null);                               // (only the next track)
+  assert.equal(lvl({ id: 'u', format: 'FLAC' }), null);             // (untagged: measured anyway)
+  c.env.rgMode = 'off';
+  assert.equal(lvl(rg), null);                                      // (leveling off: nothing to measure for)
+});
+
 test('prewarm asks for the queued tune, not the file default', () => {
   const c = makeCore();
   const u2 = new URL(c._prewarmUrl({ id: 'x', subsong: 2, path: '/m/a.sid' }, true), 'http://h');

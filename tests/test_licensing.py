@@ -205,7 +205,7 @@ def test_image_carries_third_party_licence_texts():
                  "libsidplayfp/hashlib-LICENSE", "sidplayfp/ghc-filesystem-LICENSE",
                  "libopenmpt/LICENSE", "libopenmpt/LICENSE.BSD-3-Clause.txt",
                  "libopenmpt/LICENSE.BSL-1.0.txt", "libopenmpt/TinyFFT-NOTICE",
-                 "libkss/MGSDRV-NOTICE.txt", "goattracker/COPYING", "sunvox/LICENSE.txt",
+                 "libkss/MGSDRV-NOTICE.txt", "goattracker/COPYING", "sunvox/sunvox.txt",
                  "sunvox/lib_sunvox-LICENSE", "furnace/LICENSE", "libxmp/libxmp-LICENSE",
                  "sawteethrender/NostalgicPlayer-LICENSE",
                  "soundmonrender/NostalgicPlayer-LICENSE", "libadlmidi/LICENSE",

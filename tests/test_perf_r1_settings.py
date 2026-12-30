@@ -163,7 +163,13 @@ def test_every_settings_control_on_every_page_has_a_save_path():
     rows_src = rows_src[:rows_src.index("\n};")]
     rows = set(re.findall(r"^  '([\w-]+)':", rows_src, re.M))
     assert len(controls) >= 25, controls
-    assert controls - rows == set(), f"no save path: {sorted(controls - rows)}"
+    # Rows saved for the ACCOUNT (a user pref, not a server setting nor this
+    # browser's): their own change handler saves them (admin.js).
+    account_rows = {"setting-autoplay"}
+    for c in account_rows:
+        assert c in controls, c
+        assert re.search(r"getElementById\('%s'\)\?\.addEventListener\('change'" % c, admin), c
+    assert controls - rows - account_rows == set(), f"no save path: {sorted(controls - rows - account_rows)}"
     assert rows - controls == set(), f"stale rows: {sorted(rows - controls)}"
     # Every other control of every page is wired by some module.
     js = "".join(p.read_text(encoding="utf-8") for p in JS.rglob("*.js") if "vendor" not in p.parts)

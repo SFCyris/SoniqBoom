@@ -15,7 +15,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   folderLabel, isArchiveFolder, rootKind, rootLabel, rootOf, within, parentsText,
-  totalTime, folderScope, folderMatcher, foldText, childPath, savePath, restorePath,
+  totalTime, folderScope, folderMatcher, foldText, childPath, savePath, restorePath, levelsTo,
 } from '../../soniqboom/frontend/js/mobile/folders.js';
 
 test('folder and music-folder names', () => {
@@ -120,4 +120,20 @@ test('the open folders are kept as a hash and names, and come back from them', (
   assert.deepEqual(restorePath({ root: 'bb22', names: 'x' }, roots), []);
   assert.equal(savePath([], roots), null);
   assert.equal(savePath([{ path: '/elsewhere', name: 'x' }], roots), null);
+});
+
+test('levelsTo: a folder Home names → the Folders levels from its music folder down (R7)', () => {
+  const roots = [{ path: 'ftp://bob:pw@h/Music FLAC/', hash: 'aa11', name: 'FLAC' }, { path: '/M', hash: 'bb22', name: 'M' },
+                 { path: '/M/inner', hash: 'cc33', name: 'Inner root' }];
+  assert.deepEqual(levelsTo('/M/a/b', roots), [{ path: '/M', name: 'M' }, { path: '/M/a', name: 'a' }, { path: '/M/a/b', name: 'b' }]);
+  assert.deepEqual(levelsTo('/M', roots), [{ path: '/M', name: 'M' }]);                     // the music folder itself
+  assert.deepEqual(levelsTo('/M/inner/x', roots), [{ path: '/M/inner', name: 'Inner root' }, { path: '/M/inner/x', name: 'x' }]);   // the innermost root
+  assert.deepEqual(levelsTo('ftp://bob:pw@h/Music FLAC/DAVID BOWIE', roots),
+                   [{ path: 'ftp://bob:pw@h/Music FLAC/', name: 'FLAC' }, { path: 'ftp://bob:pw@h/Music FLAC/DAVID BOWIE', name: 'DAVID BOWIE' }]);
+  assert.deepEqual(levelsTo('/Mx/a', roots), []);                                            // no music folder holds it
+  assert.deepEqual(levelsTo('/M/../etc', roots), []);
+  assert.deepEqual(levelsTo('', roots), []);
+  // the same levels as a kept stack: savePath / restorePath round-trip them
+  const st = levelsTo('/M/a/b', roots);
+  assert.deepEqual(restorePath(savePath(st, roots), roots), st);
 });

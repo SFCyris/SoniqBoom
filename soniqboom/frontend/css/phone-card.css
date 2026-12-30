@@ -1,0 +1,127 @@
+/* SPDX-FileCopyrightText: 2026 S.F. Cyris
+   SPDX-License-Identifier: AGPL-3.0-or-later */
+
+/* "SoniqBoom on your phone" (js/phone_card.js): the QR code, the address, the
+   apps per platform, "Create an app password".  The QR stays black on white
+   in every theme and style — a code needs its contrast to scan. */
+
+.phone-card {
+  display: flex;
+  gap: 16px;
+  align-items: flex-start;
+  flex-wrap: wrap;
+  color: var(--text1, var(--text0));
+}
+.phone-card-qr {
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  flex: 0 0 auto;
+}
+.phone-card-qr-img {
+  width: 168px;
+  height: 168px;
+  background: #fff;
+  border-radius: 6px;
+  /* (the quiet zone is in the SVG; a thin frame keeps the white edge seen on a white page) */
+  box-shadow: 0 0 0 1px var(--border, rgba(0, 0, 0, .15));
+  overflow: hidden;
+}
+.phone-card-qr-img svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+.phone-card-qr-caption {
+  font-size: var(--fs-10, 11px);
+  color: var(--text2);
+  text-align: center;
+  max-width: 168px;
+}
+.phone-card-body {
+  flex: 1 1 220px;
+  min-width: 0;
+  display: grid;
+  gap: 8px;
+  align-content: start;
+}
+.phone-card-url code {
+  font-family: ui-monospace, "SF Mono", Menlo, monospace;
+  font-size: 12px;
+  background: var(--bg3);
+  color: var(--text0);
+  padding: 4px 8px;
+  border-radius: 4px;
+  overflow-wrap: anywhere;
+}
+.phone-card-lead,
+.phone-card-note {
+  margin: 0;
+  font-size: 12px;
+  color: var(--text2);
+}
+.phone-card-apps {
+  display: grid;
+  gap: 4px;
+}
+.phone-card-platform {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: baseline;
+}
+.phone-card-platform-label {
+  font-size: 11px;
+  color: var(--text2);
+  min-width: 96px;
+}
+.phone-card-platform-apps {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.phone-card-app {
+  font-size: var(--fs-10, 11px);
+  color: var(--text1, var(--text0));
+  background: var(--bg3);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-pill, 999px);
+  padding: 2px 8px;
+}
+.phone-card-app-tag {
+  margin-left: 5px;
+  font-size: 9px;
+  text-transform: uppercase;
+  letter-spacing: .04em;
+  color: var(--text2);
+}
+.phone-card-pw,
+.phone-card-set {
+  justify-self: start;
+}
+.phone-card-set { font-size: 12px; text-align: left; }
+
+/* Settings › Account: the QR beside the Subsonic card */
+.phone-card--compact { gap: 6px; }
+.phone-card--compact .phone-card-qr-img { width: 136px; height: 136px; }
+.phone-card--compact .phone-card-qr-caption { max-width: 136px; }
+.phone-card--compact.phone-card--no-qr .phone-card-note { max-width: 220px; }
+
+.subsonic-card-wrap {
+  display: flex;
+  gap: 16px;
+  align-items: flex-start;
+  flex-wrap: wrap;
+}
+.subsonic-card-wrap > .subsonic-card { flex: 1 1 320px; min-width: 0; }
+.subsonic-card-wrap > .phone-card { flex: 0 0 auto; }
+.subsonic-clients-group + .subsonic-clients-group { margin-top: 6px; }
+.subsonic-client-chip.is-tested { color: var(--text0); }
+.subsonic-client-chip .subsonic-client-tag {
+  margin-left: 5px;
+  font-size: 9px;
+  text-transform: uppercase;
+  letter-spacing: .04em;
+}

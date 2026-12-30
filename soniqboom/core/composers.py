@@ -1033,6 +1033,66 @@ def build_from(snap: Snapshot, *, use_demozoo: bool = True) -> ComposerIndex:
     return idx
 
 
+def known_spellings(index: ComposerIndex, store=None) -> dict[str, str]:
+    """``{ordered key: spelling}`` of every musician name the library knows
+    from a source other than a folder: a spelling credited on a track that is
+    no unplayed HVSC tune (an own file's tag, a Modland credit, a played
+    HVSC tune's own author — which is also what a learned HVSC credit comes
+    from), and the names Demozoo gives an identity it knows (its handle, its
+    real name).  ``ComposerIndex.by_name`` can't tell: it holds every folder
+    name's header order too (``rotated``), known or not.
+
+    A spelling with an underscore is a folder name (Modland's SNDH mirror)
+    and never counts.  ``store`` (the index's library): the credit's tracks
+    are checked (``_tag_artist`` / ``_tag_composer``) — an unplayed HVSC
+    tune's credit is its folder's or a spelling ``online_hvsc`` gave it from
+    this very rule, so it never makes a spelling known; None: every
+    credited spelling counts.  Per key the first spelling met wins: an
+    identity's Demozoo names, then its spellings, most credited first."""
+    out: dict[str, str] = {}
+    hvsc = None
+    tracks = None
+    tags: tuple = ()
+    if store is not None:
+        tracks = store._tracks
+        tags = (store._tag_artist, store._tag_composer)
+        try:
+            hvsc = store._source_ids("hvsc")
+        except Exception:                               # noqa: BLE001
+            hvsc = None
+
+    def carried(sp: str) -> bool:
+        if store is None:
+            return True
+        k = sp.strip().lower()
+        for tag in tags:
+            tids = tag.get(k)
+            if not tids:
+                continue
+            if not hvsc:
+                return True
+            for tid in list(tids):
+                if tid not in hvsc:
+                    return True
+                t = tracks.get(tid)
+                if t is not None and (t.get("mtime") or 0) > 0:
+                    return True
+        return False
+
+    def add(sp: str) -> None:
+        for k in ordered_keys(sp):
+            out.setdefault(k, sp)
+    for ident in index.by_key.values():
+        if ident.releaser_id is not None:
+            for nm in (ident.name, ident.real_name):
+                if nm and "_" not in nm:
+                    add(nm)
+        for sp in ident.aliases:
+            if sp and "_" not in sp and not is_placeholder(sp) and carried(sp):
+                add(sp)
+    return out
+
+
 # ── Store glue ───────────────────────────────────────────────────────────────
 
 def index_for(store) -> ComposerIndex:

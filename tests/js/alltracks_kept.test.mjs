@@ -213,7 +213,8 @@ const fn = (name) => {
 
 test('showAll reads the generation and availability with the count and reuses only on a view entry', () => {
   const body = fn('showAll');
-  assert.match(body, /APIgen\('\/tracks\/count'\)/);
+  // (the View's scope: ``sp`` — {} for Everything, the request as before)
+  assert.match(body, /APIgen\('\/tracks\/count', sp\)/);
   assert.match(body, /_availKey\(\)/);
   assert.equal((body.match(/quiet \? null : _keptAllTracksFor\(key\)/g) || []).length, 2);   // (windowed + array)
   assert.match(body, /_installWindowedStore\(kept\.list, total, sortBy, sortOrder\)/);

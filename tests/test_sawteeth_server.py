@@ -15,6 +15,7 @@ import importlib.util
 import os
 import shutil
 import subprocess
+import sys
 import wave
 from pathlib import Path
 from types import SimpleNamespace
@@ -304,7 +305,7 @@ async def test_no_renderer_is_a_501(tmp_path, monkeypatch):
 
 
 def test_the_build_gate_renders_its_song(binary):
-    r = subprocess.run([os.environ.get("PYTHON", str(ROOT / ".venv/bin/python")), "-I",
+    r = subprocess.run([os.environ.get("PYTHON", sys.executable), "-I",
                         str(ROOT / "scripts/render_selftest.py"), "--only", "sawteethrender",
                         "--sawteethrender", binary], capture_output=True, text=True, timeout=120)
     assert r.returncode == 0, r.stdout + r.stderr

@@ -405,7 +405,7 @@ RUN set -eux; \
 # terms ask for the "Powered by SunVox" credit and its licence texts), linked
 # statically.
 ARG SUNVOX_LIB_VERSION=2.1.4d
-ARG SUNVOX_LIB_SHA256=abe851de9d65a10e06673bf33257154591a2ff63ad2bb298488a5941cc5f4057
+ARG SUNVOX_LIB_SHA256=d434a4fe279f4e5cd9089feb63fbff1b08e568a1f0c8b50595a7171109933377
 RUN set -eux; \
     for i in 1 2 3; do \
       SUNVOX_LIB_VERSION="$SUNVOX_LIB_VERSION" SUNVOX_LIB_SHA256="$SUNVOX_LIB_SHA256" \
@@ -719,7 +719,7 @@ RUN set -eu; \
          /out/share/doc/third-party/musicline_playback/DEViLBOX-THIRD_PARTY_NOTICES.md \
          /out/share/doc/third-party/libkss/MGSDRV-NOTICE.txt \
          /out/bin/gt2reloc /out/share/doc/third-party/goattracker/COPYING \
-         /out/bin/sunvoxrender /out/share/doc/third-party/sunvox/LICENSE.txt \
+         /out/bin/sunvoxrender /out/share/doc/third-party/sunvox/sunvox.txt \
          /out/share/doc/third-party/sunvox/lib_sunvox-LICENSE \
          /out/bin/furnace-headless /out/share/doc/third-party/furnace/LICENSE \
          /out/bin/xmprender /out/share/doc/third-party/libxmp/libxmp-LICENSE \

@@ -1,0 +1,66 @@
+{
+ "dsfrender": [
+  "dsfrender 1.4 (Highly Theoretical 2998a4bf5509, psflib 95509e0c6f13)",
+  "89544f75ba3ea7ae"
+ ],
+ "furnace-headless": [
+  "Furnace version 0.6.8.3",
+  "a40d550ae1b3a360"
+ ],
+ "gt2reloc": [
+  "2.77",
+  "da361a14a9adde68"
+ ],
+ "kssrender": [
+  "kssrender 1.3 (libkss 2ed958823237)",
+  "3cecf3eeda9e2b09"
+ ],
+ "mdxrender": [
+  "mdxrender 1.2 (portable_mdx dc50b060405a)",
+  "a4e34deed04ba911"
+ ],
+ "midirender": [
+  "midirender 1.2 (libADLMIDI 1.6.2.1",
+  "36fe74b6a5526c9f"
+ ],
+ "milkyrender": [
+  "milkyrender 1.1 (MilkyPlay e3ceb05105e8)",
+  "f65b26eccaec54f0"
+ ],
+ "mlrender": [
+  "mlrender 1.1 (musicline_playback 57b3e19d2f31)",
+  "91b9e8a281e69a91"
+ ],
+ "oplvoices": [
+  "oplvoices 1.2 (2.4)",
+  "b475364a52b0953a"
+ ],
+ "psgplay": [
+  "6f1c39f",
+  "fb3badde543b2d1e"
+ ],
+ "sawteethrender": [
+  "sawteethrender 1.1",
+  "bb4a2c8e445b8ace"
+ ],
+ "sc68render": [
+  "sc68render 1.0 (sc68 2.2.1)",
+  "1402bb8a7f2f32b8"
+ ],
+ "sidmix": [
+  "sidmix 1.5 (libsidplayfp 3.1.2)",
+  "82e37bfe2254d7a3"
+ ],
+ "soundmonrender": [
+  "soundmonrender 1.0",
+  "fe0d4c144aae4280"
+ ],
+ "sunvoxrender": [
+  "sunvoxrender 1.3 (SunVox Library 2.1.4d)",
+  "8aa798e4263991cf"
+ ],
+ "xmprender": [
+  "xmprender 1.1 (libxmp 4.7.4)",
+  "eeb9a2777b4a5a9b"
+ ]
+}

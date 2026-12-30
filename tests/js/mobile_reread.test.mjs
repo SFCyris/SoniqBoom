@@ -176,8 +176,8 @@ function playFromOver({ tracks, answer, crumb = null, pos = new Map() }) {
     if (a instanceof Error) throw a;
     return a === null ? { ok: false, json: async () => null } : { ok: true, json: async () => a };
   };
-  const playFrom = new Function('crumb', 'tracks', 'QUEUE_WINDOW', 'Player', 'fetch', '_posOf',
-    `${CRUMB_FNS}\n${fn}\nreturn playFrom;`)(crumb, tracks, 100, Player, fetch, pos);
+  const playFrom = new Function('crumb', 'tracks', 'QUEUE_WINDOW', 'Player', 'fetch', '_posOf', 'allScope',
+    `${CRUMB_FNS}\n${fn}\nreturn playFrom;`)(crumb, tracks, 100, Player, fetch, pos, {});
   return { playFrom, calls, urls };
 }
 /** An answer per window start (``offset`` of the address); none listed → no rows. */
@@ -329,6 +329,8 @@ function pagerOver({ pages, pageSize = 3, crumb = null }) {
   const loadEl = el(), emptyEl = el();
   const api = new Function('fetch', '_unseen', 'PAGE_SIZE', 'loadEl', 'emptyEl', 'crumb', 'console', `
     let loadingGen = -1, viewGen = 1, exhausted = false, offset = 0;
+    let allScope = {};
+    const vs = null;                        // (no View: All as before — library.js scopes it otherwise)
     const tracks = [], _posOf = new WeakMap(), appended = [], errors = [];
     const appendTracks = (rows) => { appended.push(rows.map(t => t.id)); tracks.push(...rows); };
     const showLoadError = (gen) => { errors.push(gen); };

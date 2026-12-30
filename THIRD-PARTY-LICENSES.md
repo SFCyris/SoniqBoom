@@ -60,6 +60,10 @@ These players and tools run as separate processes. Where each comes from
 and/or the Docker image) is given per row. The Docker image's source-built
 renderers are built from the upstream sources and versions named in the
 [Dockerfile](Dockerfile); the rest of the image comes from Debian packages.
+After a start, a release-ZIP or `git clone` install builds the players of
+`soniqboom/native` that are missing or older than its version uses on the
+user's own machine, from the same upstream sources and versions as
+`install.sh`, into its data folder.
 
 | Tool | License | Usage |
 |------|---------|-------|
@@ -155,6 +159,7 @@ Online services contacted at runtime:
 | Scene radio stations (SceneSat Radio, Nectarine Demoscene Radio, SLAY Radio, Kohina, Radio PARALAX, CVGM.net, Rainwave Chiptunes, Rainwave Game Music, OverClocked ReMix Radio, Keygen-FM, CGM UK DemoScene) | Station streams in the built-in scene station pack. |
 | Other internet-radio stations (Radio Browser directory stations, Favorites, and stations added from a Subsonic app) | Station streams from each station's own server, fetched through the server's relay; the mobile page plays a station straight from its server first and uses the relay when the browser can't. Station logos come from each station's own logo address: the browser loads them directly, and the server fetches a Favorite's logo once to show it in Subsonic apps. |
 | [GitHub](https://github.com/SFCyris/SoniqBoom/releases) | Once a day, the latest release's version (*Check for updates daily* under gear → About switches it off); an upgrade an admin starts downloads the release from there. |
+| The players' source hosts named in the Dockerfile (GitHub, SourceForge, warmplace.ru, …), and Homebrew on a Mac | A release-ZIP or `git clone` install with a player that is missing or older than its version uses: its pinned source, after a start (*Update players automatically* under gear → About switches it off). |
 | Online collections: [Modland](https://ftp.modland.com/) (ftp.modland.com), [HVSC](https://www.hvsc.c64.org/) via [6581.nl](https://6581.nl/), [Aminet](https://aminet.net/) and [scene.org](https://www.scene.org/) (archive.scene.org) | Only for the collections switched on under gear → Online collections: each archive's index (when switched on, on the chosen schedule, with **Refresh now**, and after a start that finds it missing or out of date), and the tunes that are played, about to play or opened in Track Info (with Modland's *For tunes shown in lists*, also those a list shows). HVSC's song lengths and STIL also come from 6581.nl with *Download from the internet* under gear → Renderers → HVSC SID database, then are checked weekly. |
 
 With `SONIQBOOM_OFFLINE=1` (or `"offline": true` in `SoniqBoom.conf`) the server contacts none of these. The browser itself still loads station logos from the stations' sites and artist photos from Wikimedia, and with the meters off the phone page plays a station straight from its own address.

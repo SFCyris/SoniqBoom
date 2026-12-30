@@ -2,30 +2,27 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 /**
- * radio.js — Radio mode: the foreground listening experience.
+ * radio.js — Radio mode: the view of the page's radio session.
  *
- * Starting a radio opens a centered overlay that IS the radio: the cover art
- * large on the left with a live oscilloscope playing over it, the track info
- * and what's coming next beside it.  Leaving the view — ×, Esc, backdrop or
- * "Stop radio" — ends the radio session: the 📻 button unlights and refilling
- * stops, while the queued tracks keep playing.  While the radio is on, the
- * queue refills itself: when fewer than REFILL_AT tracks remain, more similar
- * tracks are fetched seeded from what's playing now.
+ * The session itself (radio_session.js) keeps the queue going and outlives
+ * this view: ×, Esc and the backdrop only close the view, while the 📻 key
+ * stays lit and the bar's chip shows the session (app.js).  The view: the
+ * cover art large on the left with a live oscilloscope playing over it, the
+ * session's label, the track info and what's coming next beside it, and the
+ * keys Not this (the account hears the track less; on to the next), Save as
+ * playlist and Stop radio (ends the session; the queued tracks keep playing).
+ * It closes by itself when the session ends.
  */
 import { Player } from './player.js';
 import { Playlist } from './playlist.js';
 import { Toast, artPlaceholderEmoji } from './utils.js';
 import { esc } from './utils.js';
 import { vizGroupEnabled } from './viz/engine.js';
-
-const REFILL_AT = 8;       // refill when this few tracks remain after current
-const REFILL_BATCH = 30;
+import { radioSession } from './radio_session.js';
 
 const $ = (id) => document.getElementById(id);
 
-let _active = false;
-let _seedLabel = '';
-let _refillBusy = false;
+let _active = false;      // the session runs (painted from radio_session.js)
 let _raf = null;
 let _scopeBuf = null;
 let _focusReturn = null;
@@ -69,7 +66,7 @@ function _renderNow() {
   const set = (id, v) => { const el = $(id); if (el) el.textContent = v || ''; };
   set('radio-title', t.title || '—');
   set('radio-artist', [t.artist, t.album].filter(Boolean).join(' · '));
-  set('radio-seed-label', _seedLabel);
+  set('radio-seed-label', radioSession()?.label || '');
   const play = $('radio-play');
   if (play) play.textContent = Player.playing ? '⏸' : '▶';
   _renderUpNext();
@@ -190,28 +187,31 @@ function _markShuffleUnavailable(on) {
 
 // ── Public API ────────────────────────────────────────────────────────────────
 
-function start(seedTrack) {
-  _active = true;
-  _seedLabel = seedTrack?.artist || seedTrack?.title || 'this track';
-  $('radio-seed-label') && ($('radio-seed-label').textContent = _seedLabel);
-  $('btn-radio')?.classList.add('on');
-  // The radio's curated order replaces shuffle while the session runs, so
-  // "next" follows the mix instead of random-jumping to an unrelated artist.
-  try { Player.setRadioActive(true); } catch (_) {}
-  _markShuffleUnavailable(true);
-  openOverlay();
+// The session started or ended (radio_session.js onChange): the shuffle key
+// says it is refused meanwhile, the view follows; an ended session closes it.
+function _onSession(desc) {
+  const on = !!desc;
+  const was = _active;
+  _active = on;
+  _markShuffleUnavailable(on);
+  if (on && _overlayOpen()) _renderNow();
+  if (!on && was) closeOverlay();
 }
 
+/** End the session (the view's Stop). */
 function stop() {
-  if (!_active && $('radio-overlay')?.classList.contains('hidden')) return;
-  _active = false;
-  _refillBusy = false;
-  $('btn-radio')?.classList.remove('on');
-  // Radio over — the queue keeps playing, and the shuffle toggle resumes effect.
-  try { Player.setRadioActive(false); } catch (_) {}
-  _markShuffleUnavailable(false);
+  const s = radioSession();
+  if (s && s.active) Player.holdAutoplay?.();   // (no autoplay at the queue's end until the listener plays again)
+  if (s && s.stop()) Toast?.info?.('Radio stopped — the queue keeps playing.');
   closeOverlay();
-  Toast?.info?.('Radio stopped — the queue keeps playing.');
+}
+
+/** "Not this" for the playing track. */
+function notThis() {
+  const s = radioSession();
+  if (!s || !s.notThis()) return false;
+  Toast?.info?.('Got it — you’ll hear that one less.');
+  return true;
 }
 
 function openOverlay() {
@@ -232,85 +232,67 @@ function closeOverlay() {
   try { _focusReturn?.focus?.(); } catch (_) {}
 }
 
+function _playlistName() {
+  const label = radioSession()?.label || 'Radio';
+  return `Radio · ${label.replace(/^like\s+/, '').replace(/^[\u201c"]|[\u201d"]$/g, '')}`;
+}
+
 async function saveAsPlaylist() {
   const ids = [Player.currentTrack, ...Player.autoUpcoming].map(t => t && t.id).filter(Boolean);
   if (!ids.length) { Toast?.info?.('Nothing to save yet.'); return; }
   try {
     const r = await fetch('/api/playlists', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ name: `Radio · ${_seedLabel}`, track_ids: ids }),
+      body: JSON.stringify({ name: _playlistName(), track_ids: ids }),
     });
     if (!r.ok) {
       let msg = 'Could not save the playlist.';
       try { msg = (await r.json()).detail || msg; } catch (_) {}
       throw new Error(msg);
     }
-    (Toast?.ok || Toast?.info)?.(`Saved as “Radio · ${_seedLabel}” (${ids.length} track${ids.length === 1 ? '' : 's'}).`);
+    (Toast?.ok || Toast?.info)?.(`Saved as “${_playlistName()}” (${ids.length} track${ids.length === 1 ? '' : 's'}).`);
     try { Playlist.refresh(); } catch (_) {}
   } catch (e) {
     Toast?.error?.(e.message || 'Could not save the playlist.');
   }
 }
 
-async function maybeRefill(force = false) {
-  if (!_active || _refillBusy) return 0;
-  // Count the radio's OWN tracks ahead: the mix sits right after the current
-  // track, in front of whatever was queued before the session started.
-  const remaining = Player.autoAhead;
-  if (!force && remaining >= REFILL_AT) return 0;
-  const seed = Player.currentTrack;
-  if (!seed || !seed.id) return 0;
-  _refillBusy = true;
-  try {
-    const r = await fetch(`/api/smart/radio?seed=${encodeURIComponent(seed.id)}&limit=${REFILL_BATCH}`,
-                          { cache: 'no-store' });
-    if (!r.ok) return 0;
-    const mix = await r.json();
-    const have = new Set(Player.queue.map(t => t.id));
-    const fresh = [];
-    for (const t of (Array.isArray(mix) ? mix.slice(1) : [])) {
-      if (t && t.id && !have.has(t.id)) { fresh.push(t); have.add(t.id); }
-    }
-    Player.addAllToQueue(fresh, { auto: true });
-    const added = fresh.length;
-    if (added && _overlayOpen()) _renderUpNext();
-    return added;
-  } catch (_) {
-    return 0;
-  } finally {
-    _refillBusy = false;
-  }
-}
-
 // ── Wiring ────────────────────────────────────────────────────────────────────
 
 function _bind() {
-  $('radio-close')?.addEventListener('click', stop);
+  // ×, the backdrop and Esc close the view only: the session plays on.
+  $('radio-close')?.addEventListener('click', closeOverlay);
   $('radio-overlay')?.addEventListener('click', (e) => {
-    if (e.target === $('radio-overlay')) stop();           // backdrop click = exit radio
+    if (e.target === $('radio-overlay')) closeOverlay();
   });
   $('radio-stop')?.addEventListener('click', stop);
+  $('radio-notthis')?.addEventListener('click', notThis);
   $('radio-save')?.addEventListener('click', saveAsPlaylist);
   $('radio-prev')?.addEventListener('click', () => Player.prev());
   $('radio-next')?.addEventListener('click', () => Player.next());
   $('radio-play')?.addEventListener('click', () => { Player.playPause(); _renderNow(); });
   document.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape' && _overlayOpen()) { e.stopPropagation(); stop(); }
+    if (e.key === 'Escape' && _overlayOpen()) { e.stopPropagation(); closeOverlay(); }
   }, true);
   window.addEventListener('resize', () => { if (_overlayOpen()) _sizeScope(); });
-  Player.on('trackchange', () => {
-    if (!_active) return;
-    if (_overlayOpen()) _renderNow();
-    maybeRefill();
-  });
+  Player.on('trackchange', () => { if (_overlayOpen()) _renderNow(); });
   Player.on('statechange', () => { if (_overlayOpen()) _renderNow(); });
   Player.on('queuechange', () => { if (_overlayOpen()) _renderUpNext(); });
+}
+// app.js hands the session over once it made it (after the sign-in).
+let _attached = null;
+function attach(session) {
+  if (!session || _attached === session) return;
+  _attached = session;
+  session.onChange(_onSession);
+  _onSession(session.desc);
 }
 _bind();
 
 export const RadioMode = {
   get active() { return _active; },
-  start, stop, openOverlay, closeOverlay, saveAsPlaylist, maybeRefill,
+  attach, stop, notThis, openOverlay, closeOverlay, saveAsPlaylist,
+  maybeRefill: (force) => radioSession()?.maybeRefill(force) ?? Promise.resolve(0),
 };
 // Test/debug escape hatch — same pattern as window.Toast.
 window.RadioMode = RadioMode;

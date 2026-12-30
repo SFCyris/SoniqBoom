@@ -5,9 +5,12 @@
 // on the REAL queue code (player_queue_harness): "Play now" plays the track
 // right after the current one and keeps the queue (length + 1), "Play next"
 // and "Add to end of queue" offer an Undo that takes the entry back.
+// "Keep on this phone" / "Remove from this phone" (offline_audio.js; the
+// [m-keep] rule: a library track whose own stream plays, Cache Storage there).
 // Run: node --test tests/js/m_track_sheet.test.mjs
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import * as nodeModule from 'node:module';
 import { makePlayer, makeServer, SOURCE, rows } from './player_queue_harness.mjs';
 
@@ -21,6 +24,8 @@ const STUBS = {
     export const esc = (s) => String(s ?? ''); export const fmtDur = () => '';
     export const Toast = { action: (msg, label, fn, ms) => { const el = { msg, label, fn, ms }; globalThis.__tsToasts.push(el); return el; },
                            info: (msg) => { const el = { msg, info: true }; globalThis.__tsToasts.push(el); return el; },
+                           ok: (msg) => { const el = { msg, ok: true }; globalThis.__tsToasts.push(el); return el; },
+                           error: (msg) => { const el = { msg, error: true }; globalThis.__tsToasts.push(el); return el; },
                            dismiss: (el) => { el.dismissed = true; } };`,
   '../../offline.js': 'export const offlineKind = () => ""; export const offlineBadge = () => null;',
   '../../health.js': `export const healthBadge = () => null; export const canReport = () => false;
@@ -144,4 +149,72 @@ test('sharing off: an admin\'s Share… says where it is turned on; nobody else 
   assert.deepEqual(globalThis.__tsShared, { items: ['y'], title: 'Y' });
   globalThis.__tsShare = false;
   globalThis.__tsRole = undefined;
+});
+
+// ── Keep on this phone ────────────────────────────────────────────────────
+const COMMON = readFileSync(new URL('../../soniqboom/frontend/js/mobile/views/_common.js', import.meta.url), 'utf8');
+const keepRegion = COMMON.match(/\/\/ \[m-keep:begin\][^\n]*\n([\s\S]*?)\/\/ \[m-keep:end\]/)[1];
+const { offlineKeepable } = new Function(`${keepRegion.replace(/export /g, '')}\nreturn { offlineKeepable };`)();
+
+test('[m-keep] which tracks can be kept on this phone', () => {
+  const t = { id: 'abc', title: 'A' };
+  assert.equal(offlineKeepable(t), true);
+  assert.equal(offlineKeepable(t, { supported: false }), false, 'no Cache Storage (http, private window)');
+  assert.equal(offlineKeepable(t, { unplayable: true }), false, 'a track that does not play');
+  assert.equal(offlineKeepable({ ...t, station: true }), false, 'a station');
+  assert.equal(offlineKeepable({ title: 'no id' }), false);
+  assert.equal(offlineKeepable({ ...t, subsong: 2 }), false, 'one tune of a multi-tune file (sw.js never serves it kept)');
+  assert.equal(offlineKeepable({ ...t, id: 'abc~3' }), false, 'a tune id');
+  assert.equal(offlineKeepable(null), false);
+});
+
+function fakeOfflineStore() {
+  const cache = new Map();
+  const store = new Map();
+  globalThis.caches = { open: async () => ({
+    put: async (url, resp) => { cache.set(url, resp); },
+    delete: async (url) => cache.delete(url),
+  }) };
+  globalThis.localStorage = { getItem: (k) => (store.has(k) ? store.get(k) : null), setItem: (k, v) => store.set(k, String(v)),
+                              removeItem: (k) => store.delete(k) };
+  globalThis.fetch = async (url) => ({ ok: !String(url).includes('bad'), status: String(url).includes('bad') ? 500 : 200,
+                                        clone() { return this; } });
+  return { cache, store, done() { delete globalThis.caches; delete globalThis.localStorage; delete globalThis.fetch; } };
+}
+const keepLabels = (t) => trackActions(t, { player: null }).map((a) => a.label).filter((l) => /this phone/.test(l));
+
+test('the sheet: Keep on this phone → kept (cache + index), then Remove from this phone', { skip }, async () => {
+  const f = fakeOfflineStore();
+  try {
+    const t = { id: 'k1', title: 'Kept' };
+    const labels = trackActions(t, { player: null }).map((a) => a.label);
+    const at = labels.findIndex((l) => l.endsWith('Keep on this phone'));
+    assert.ok(at > labels.findIndex((l) => l.includes('Add to Playlist')), 'after Add to Playlist');
+    globalThis.__tsToasts.length = 0;
+    await trackActions(t, { player: null })[at].onSelect();
+    assert.ok(f.cache.has('/api/stream/k1'));
+    assert.ok(JSON.parse(f.store.get('sb_offline_index')).k1);
+    assert.deepEqual(globalThis.__tsToasts.map((x) => (x.ok ? 'ok' : x.error ? 'error' : 'info')), ['info', 'ok']);
+    assert.deepEqual(keepLabels(t), ['\u2715\uFE0E Remove from this phone']);
+    await trackActions(t, { player: null }).find((a) => a.label.endsWith('Remove from this phone')).onSelect();
+    assert.equal(f.cache.has('/api/stream/k1'), false);
+    assert.equal(JSON.parse(f.store.get('sb_offline_index')).k1, undefined);
+    assert.deepEqual(keepLabels(t), ['\u2193\uFE0E Keep on this phone']);
+    // a failed download: an error, nothing kept
+    globalThis.__tsToasts.length = 0;
+    const bad = { id: 'bad1', title: 'Bad' };
+    await trackActions(bad, { player: null }).find((a) => a.label.endsWith('Keep on this phone')).onSelect();
+    assert.equal(globalThis.__tsToasts.at(-1).error, true);
+    assert.equal(f.cache.size, 0);
+  } finally { f.done(); }
+});
+
+test('the sheet: no keep entry without Cache Storage, for a station or one tune of a file', { skip }, () => {
+  assert.deepEqual(keepLabels({ id: 'k2', title: 'X' }), [], 'no caches');
+  const f = fakeOfflineStore();
+  try {
+    assert.equal(keepLabels({ id: 'k2', title: 'X' }).length, 1);
+    assert.deepEqual(keepLabels({ id: 's1', title: 'R', station: true }), []);
+    assert.deepEqual(keepLabels({ id: 't1', title: 'T', subsong: 1 }), []);
+  } finally { f.done(); }
 });

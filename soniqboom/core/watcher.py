@@ -43,6 +43,12 @@ one rescan covers what changed meanwhile.  A watch whose thread stops, or a
 folder moved in that hits the watch limit, is handled the same way.  The state
 of every root is in :func:`root_status` / :func:`summary` (Settings → Library
 folders, ``/api/health``).
+
+Under WSL a root on a Windows drive (``/mnt/c/…``, ``core/hostenv``) is never
+armed: WSL delivers no events for edits made in Windows.  It is ``polled``
+instead — an incremental rescan every ``_WINDOWS_POLL_SEC``, stretched to
+``_WINDOWS_POLL_FACTOR`` × the last rescan's duration (at most
+``_WINDOWS_POLL_MAX_SEC``), one at a time.
 """
 from __future__ import annotations
 
@@ -101,6 +107,9 @@ _RETRY_MISSING_MAX_SEC = 5 * 60.0   # a missing root (unmounted drive) is a chea
 _FALLBACK_POLL_SEC = 15 * 60.0  # incremental rescan of a root that isn't watched
 _SUPERVISE_SEC = 5.0            # how often retries / polls / watch threads are checked
 _LIMIT_WARN_SEC = 10 * 60.0     # one "watch limit reached" warning per root per this long
+_WINDOWS_POLL_SEC = 5 * 60.0    # WSL: a root on a Windows drive is rescanned this often…
+_WINDOWS_POLL_FACTOR = 20.0     # …or 20 × its last rescan's duration…
+_WINDOWS_POLL_MAX_SEC = 60 * 60.0   # …at most this long apart
 
 # root → (monotonic time of its last "watch limit" warning, folders not
 # warned about since) — folders moved in one after another past the limit
@@ -138,16 +147,18 @@ class _State:
     last_event_at: float = 0.0
     warned_no_cover: bool = False
     roots: "set[str]" = set()           # roots asked for (resolved), armed or not
-    # root → {"state": "watching" | "partial" | "retrying" | "missing", ...}
+    # root → {"state": "watching" | "partial" | "retrying" | "missing" | "polled", ...}
     status: "dict[str, dict]" = {}
     supervisor: "asyncio.Task | None" = None
     arm_lock: "asyncio.Lock | None" = None
     handlers: "dict[str, _Handler]" = {}  # root → its event handler (partial-root retries)
+    polls: "dict[str, asyncio.Task]" = {}  # root → its Windows-drive poll in progress
 
     def __init__(self) -> None:
         self.roots = set()
         self.status = {}
         self.handlers = {}
+        self.polls = {}
 
 
 _state = _State()
@@ -516,6 +527,7 @@ async def start(roots: Iterable[str]) -> None:
     _state.roots = set()
     _state.status = {}
     _state.handlers = {}
+    _state.polls = {}
     # (a previous run in this process — the bundled app — may have left
     # these behind: a root still listed as watched would never be armed on
     # this run's observer)
@@ -532,9 +544,12 @@ async def start(roots: Iterable[str]) -> None:
     for root in roots:
         await _arm(root)
     _state.supervisor = asyncio.create_task(_supervise(), name="watcher.supervise")
-    n_bad = sum(1 for st in _state.status.values() if st.get("state") != "watching")
-    log.info("watcher: started with %d watch(es)%s", len(_state.watches),
-             f", {n_bad} root(s) not watched" if n_bad else "")
+    n_polled = sum(1 for st in _state.status.values() if st.get("state") == "polled")
+    n_bad = sum(1 for st in _state.status.values()
+                if st.get("state") not in ("watching", "polled"))
+    log.info("watcher: started with %d watch(es)%s%s", len(_state.watches),
+             f", {n_bad} root(s) not watched" if n_bad else "",
+             f", {n_polled} root(s) on a Windows drive checked on a timer" if n_polled else "")
 
 
 async def stop() -> None:
@@ -557,6 +572,10 @@ async def stop() -> None:
     _state.roots = set()
     _state.status = {}
     _state.handlers = {}
+    polls, _state.polls = _state.polls, {}
+    for t in polls.values():
+        if not t.done():
+            t.cancel()                         # (the rescan it waits for runs on)
     with _limit_warned_lock:
         _limit_warned.clear()
     deb, _state.debounce_task = _state.debounce_task, None
@@ -594,6 +613,9 @@ async def remove_root(root: str) -> None:
     _state.roots.discard(p)
     _state.status.pop(p, None)
     _state.handlers.pop(p, None)
+    poll = _state.polls.pop(p, None)
+    if poll is not None and not poll.done():
+        poll.cancel()
     _state.pending.pop(p, None)                # never rescan (and re-add) a removed root
     watch = _state.watches.pop(p, None)
     if watch:
@@ -610,7 +632,9 @@ def root_status(root: str) -> "dict | None":
     ``partial`` (watched, but folders below ``reason``'s limit are not);
     ``retrying`` (not watched: re-armed every ``retry_in_s`` with back-off,
     rescanned every ``poll_interval_s`` meanwhile); ``missing`` (the folder
-    isn't there — re-armed when it is)."""
+    isn't there — re-armed when it is); ``polled`` (WSL: on a Windows drive,
+    never watched — rescanned every ``poll_interval_s``, which stretches with
+    the rescan's duration)."""
     if not _state.enabled:
         return None
     # No ``resolve()`` here (a stalled mount would block the caller): the
@@ -620,18 +644,39 @@ def root_status(root: str) -> "dict | None":
 
 
 def summary() -> dict:
-    """Counts only (no paths) — for the public health endpoint."""
+    """Counts only (no paths) — for the public health endpoint.  Under WSL
+    also ``polled``: roots on a Windows drive, rescanned on a timer (healthy,
+    not counted as ``not_watching``)."""
     if not _HAS_WATCHDOG:
-        return {"state": "unsupported", "roots": 0, "watching": 0, "not_watching": 0,
-                "missing": 0}
+        return _with_polled({"state": "unsupported", "roots": 0, "watching": 0,
+                             "not_watching": 0, "missing": 0}, 0)
     if not _state.enabled:
-        return {"state": "off", "roots": 0, "watching": 0, "not_watching": 0, "missing": 0}
+        return _with_polled({"state": "off", "roots": 0, "watching": 0, "not_watching": 0,
+                             "missing": 0}, 0)
     states = [st.get("state") for st in _state.status.values()]
     watching = sum(1 for x in states if x == "watching")
     missing = sum(1 for x in states if x == "missing")
-    bad = len(states) - watching - missing
-    return {"state": "degraded" if bad else "ok", "roots": len(states),
-            "watching": watching, "not_watching": bad, "missing": missing}
+    polled = sum(1 for x in states if x == "polled")
+    bad = len(states) - watching - missing - polled
+    return _with_polled({"state": "degraded" if bad else "ok", "roots": len(states),
+                         "watching": watching, "not_watching": bad, "missing": missing},
+                        polled)
+
+
+def _with_polled(out: dict, polled: int) -> dict:
+    """``out`` with the ``polled`` count — under WSL only (elsewhere no root
+    is ever polled, and the answer stays as it was)."""
+    if polled or _hostenv_wsl():
+        out["polled"] = polled
+    return out
+
+
+def _hostenv_wsl() -> bool:
+    try:
+        from soniqboom.core import hostenv
+        return hostenv.is_wsl()
+    except Exception:                                   # noqa: BLE001
+        return False
 
 
 # ── Internals ────────────────────────────────────────────────────────────────
@@ -645,7 +690,8 @@ def _public(st: dict) -> dict:
         "attempts": st.get("attempts", 0),
         "retry_in_s": None,
         "polling": bool(st.get("polling")),
-        "poll_interval_s": int(_FALLBACK_POLL_SEC) if st.get("polling") else None,
+        "poll_interval_s": (int(st.get("poll_interval") or _FALLBACK_POLL_SEC)
+                            if st.get("polling") else None),
         "last_poll_ts": st.get("last_poll"),
     }
     if st.get("state") != "watching" and st.get("next_retry"):
@@ -706,6 +752,48 @@ def _set_failed(abs_p: str, reason: str, *, state: str = "retrying",
     }
     _state.status[abs_p] = st
     return st
+
+
+def _set_polled(abs_p: str, *, poll_now: bool = False) -> dict:
+    """Record that ``abs_p`` (on a Windows drive) is rescanned on a timer
+    instead of watched (``poll_now``: the first rescan at the next
+    supervision pass)."""
+    now = time.time()
+    prev = _state.status.get(abs_p) or {}
+    interval = float(prev.get("poll_interval") or _WINDOWS_POLL_SEC)
+    st = {
+        "state": "polled",
+        "reason": "Windows drive",
+        "since": now,
+        "attempts": 0,
+        "polling": True,
+        "poll_interval": interval,
+        "next_poll": now if poll_now else now + interval,
+        "last_poll": prev.get("last_poll"),
+    }
+    _state.status[abs_p] = st
+    return st
+
+
+def _windows_interval(duration: float) -> float:
+    """The next poll's distance for a root whose last rescan took
+    ``duration`` seconds: ``_WINDOWS_POLL_SEC``, or ``_WINDOWS_POLL_FACTOR`` ×
+    the duration when longer, at most ``_WINDOWS_POLL_MAX_SEC``."""
+    return min(_WINDOWS_POLL_MAX_SEC,
+               max(_WINDOWS_POLL_SEC, _WINDOWS_POLL_FACTOR * max(0.0, duration)))
+
+
+async def _on_windows_drive(abs_p: str) -> bool:
+    """``abs_p`` is on a Windows drive (WSL only: elsewhere False without
+    reading anything).  The mount table is read off the loop."""
+    try:
+        from soniqboom.core import hostenv
+        if not hostenv.is_wsl():
+            return False
+        return await asyncio.to_thread(hostenv.on_windows_drive, abs_p)
+    except Exception:                                   # noqa: BLE001 — never stop an arm
+        log.debug("watcher: Windows-drive check failed for %s", abs_p, exc_info=True)
+        return False
 
 
 def _note_partial(root: str, reason: str = "") -> None:
@@ -811,6 +899,8 @@ async def _arm(root: str, *, retry: bool = False) -> bool:
         _state.roots.add(abs_p)
         if abs_p in _state.watches:
             return True
+        if (_state.status.get(abs_p) or {}).get("state") == "polled":
+            return False                      # on a Windows drive: already on its timer
         is_dir = await asyncio.to_thread(lambda: p.exists() and p.is_dir())
         if _gone():
             return False                      # removed / stopped meanwhile
@@ -822,6 +912,16 @@ async def _arm(root: str, *, retry: bool = False) -> bool:
                          "check in %.0f s)", abs_p, st["next_retry"] - time.time())
             return False
         prev = _state.status.get(abs_p) or {}
+        if await _on_windows_drive(abs_p):
+            if _gone():
+                return False                  # removed / stopped meanwhile
+            # WSL delivers no events for edits made in Windows: never armed
+            # (a watch would show as working and miss them), rescanned on a
+            # timer instead — at once when the drive was just plugged in.
+            st = _set_polled(abs_p, poll_now=prev.get("state") == "missing")
+            log.info("watcher: %s is on a Windows drive — checked for changes every "
+                     "%d min instead of watched", abs_p, int(st["poll_interval"] // 60))
+            return False
         try:
             handler = _Handler(abs_p, await asyncio.to_thread(_canonical_path, abs_p))
             if _gone():
@@ -865,14 +965,57 @@ async def _arm(root: str, *, retry: bool = False) -> bool:
         return True
 
 
-async def _rescan_root(abs_p: str) -> None:
-    """One incremental (light) rescan of ``abs_p`` — the fallback poll, and
-    the catch-up once a root is watched again."""
+async def _rescan_root(abs_p: str) -> "asyncio.Task | None":
+    """Queue one incremental (light) rescan of ``abs_p`` — the fallback poll,
+    and the catch-up once a root is watched again.  Returns the scan queue's
+    task (it ends once the queue is drained), or None."""
     try:
         from soniqboom.core.scanner import start_scan
-        await start_scan([abs_p], rescan_if_running=True, light=True)
+        return await start_scan([abs_p], rescan_if_running=True, light=True)
     except Exception:
         log.exception("watcher: rescan of %s failed", abs_p)
+        return None
+
+
+async def _poll_windows_root(root: str, st: dict) -> None:
+    """One timed check of a root on a Windows drive: queue its rescan, wait
+    for the scan queue to finish (without cancelling it), and set the next
+    check from the finish — ``_windows_interval`` of how long it took.  A
+    folder that is gone (the drive was unplugged) turns ``missing``: re-armed,
+    and checked at once, when it is back."""
+    t0 = time.monotonic()
+    try:
+        is_dir = await asyncio.to_thread(os.path.isdir, root)
+        if _state.status.get(root) is not st:
+            return                             # removed / stopped meanwhile
+        if not is_dir:
+            _state.status.pop(root, None)
+            nst = _set_failed(root, "folder not found", state="missing")
+            nst["poll_interval"] = st.get("poll_interval")   # (kept for when it is back)
+            log.info("watcher: %s is not there — checking it again once it is (next "
+                     "check in %.0f s)", root, nst["next_retry"] - time.time())
+            return
+        task = await _rescan_root(root)
+        if isinstance(task, asyncio.Future) and not task.done():
+            await asyncio.wait({task})         # (a cancel of this poll never cancels the scan)
+    finally:
+        if _state.polls.get(root) is asyncio.current_task():
+            _state.polls.pop(root, None)
+        if _state.status.get(root) is st:
+            st["poll_interval"] = _windows_interval(time.monotonic() - t0)
+            st["next_poll"] = time.time() + st["poll_interval"]
+
+
+def _start_windows_poll(root: str, st: dict, now: float) -> None:
+    """Start ``root``'s timed check when it is due and none is out."""
+    if (st.get("next_poll") or 0.0) > now:
+        return
+    t = _state.polls.get(root)
+    if t is not None and not t.done():
+        return                                 # the last one still waits for its scan
+    st["last_poll"] = now
+    _state.polls[root] = asyncio.create_task(_poll_windows_root(root, st),
+                                             name="watcher.poll-windows-drive")
 
 
 def _emitter_alive(watch) -> bool:
@@ -907,6 +1050,8 @@ async def _restart_observer() -> None:
     _state.watches.clear()
     _state.handlers.clear()
     for r in list(_state.roots):
+        if (_state.status.get(r) or {}).get("state") == "polled":
+            continue                           # never watched: keeps its timer
         st = _set_failed(r, "the watcher restarted", poll_now=False)
         st["next_retry"] = 0.0
 
@@ -923,6 +1068,11 @@ async def _supervise_once() -> None:
     for root in list(_state.roots):
         st = _state.status.get(root)
         if st is None:
+            continue
+        if st.get("state") == "polled":
+            # A Windows drive: its own timer, never the retry path (it has no
+            # ``next_retry`` — that path would re-arm it every pass).
+            _start_windows_poll(root, st, now)
             continue
         if st.get("state") == "watching":
             w = _state.watches.get(root)
@@ -957,6 +1107,9 @@ async def _supervise_once() -> None:
                 await _arm(root, retry=True)
             st = _state.status.get(root)
             if st is None or st.get("state") == "watching":
+                continue
+            if st.get("state") == "polled":
+                _start_windows_poll(root, st, now)   # (a drive back: checked at once)
                 continue
         if st.get("polling") and (st.get("next_poll") or 0.0) <= now:
             st["next_poll"] = now + _FALLBACK_POLL_SEC

@@ -4,7 +4,11 @@
 /**
  * library.js — Mobile Library view.
  *
- * Group chips: All / Folders / Artists / Album Artists / Albums / Genres / Years.
+ * Group chips: Home / All / Folders / Artists / Album Artists / Albums / Genres / Years.
+ * - Home:               ./home.js (the start page: shelves); what a card opens
+ *                       is a level under Home, and Back shows Home as it was.
+ *                       The Library opens on Home unless Settings › Open on is
+ *                       "The last list" (``libraryLanding``).
  * - All:                flat track list (paginated lazily on scroll).
  * - Folders:            the music folders → one folder per screen (its
  *                       subfolders, then its own tracks); see "Folders" below.
@@ -37,15 +41,82 @@ import { artPlaceholderEmoji, probeAdlibDurations, staticArtUrl, compoLabel } fr
 import { createVirtualList } from '../../vlist.js';
 import { offlineKind, offlineBadge, Offline } from '../../offline.js';
 import { healthBadge } from '../../health.js';
-import { folderLabel, isArchiveFolder, rootKind, rootLabel, rootOf, parentsText, folderScope,
+import { folderLabel, isArchiveFolder, rootKind, rootLabel, rootOf, levelsTo, parentsText, folderScope,
          folderMatcher, savePath, restorePath } from '../folders.js';
-import { AZ_LETTERS, AZ_GROUPS, AZ_MIN_ROWS, initialOf, indexForLetter, letterAt, filterItems,
+import { AZ_LETTERS, AZ_GROUPS, AZ_MIN_ROWS, indexForLetter, letterAt, filterItems,
          isMultiDisc, trackNumberLabel, albumOfTrack } from '../lists.js';
 import { autoRetry, retryFocus } from '../nav.js';
+import { mountHome } from './home.js';
+import { readOpenOn, landing, homeNoticeDue } from '../../open_on.js';
+import { scopedUrl, listInitial } from '../../view_scope.js';
+import { scopeTrackParams, VIEW_KEYS } from '../../scope_key.js';
+import { genreRows, genreToggleText, readShowAllGenres, saveShowAllGenres, GENRE_NAMES_PREF, readGenreNames,
+         withNamesParam, namesSwitchText, namesSwitchShown, genreReplyRows } from '../../genre_list.js';
 
 const countTracks = (n) => countNoun(n, 'track');   // "1 track", "2 tracks"
 
 const PAGE_SIZE = 100;
+
+// [m-landing] The chip the Library opens on: Home, or with Settings › Library
+// › Open on = "The last list" (open_on.js) the chip kept on this device
+// (``sb_m_lib_chip``; before it was kept, only Folders was —
+// ``sb_m_folders.open``).  app.js asks it too before the Library mounts (the
+// queue offer's place): one answer for both.
+// [m-landing:begin] — tests/js/m_home.test.mjs runs this region as is
+export const LIB_CHIPS = Object.freeze(['home', 'all', 'folders', 'artists', 'album_artists', 'albums', 'genres',
+                                        'years', 'composers', 'games', 'platforms', 'parties', 'playlists']);
+const _knownChip = (g) => LIB_CHIPS.includes(g);
+/** The chip kept on this device (null: none) — what "The last list" opens. */
+export function libraryKept(storage) {
+  let kept = null, folders = null;
+  try { kept = storage.getItem('sb_m_lib_chip'); } catch (_) { /* storage off */ }
+  try { folders = JSON.parse(storage.getItem('sb_m_folders') || 'null'); } catch (_) { /* unreadable: none */ }
+  return _knownChip(kept) ? kept : (folders && typeof folders === 'object' && folders.open ? 'folders' : null);
+}
+export function libraryLanding(storage) {
+  return landing(readOpenOn(storage), libraryKept(storage), { home: 'home', known: _knownChip });
+}
+// [m-landing:end]
+
+// [m-scope-lists:begin] — tests/js/m_scope_lists.test.mjs runs this region as is
+// The View (My music / Online / All — the account's ``view_scope``, kept by
+// scope_key.js) narrows All and the group lists, as on the desktop; a
+// group's own tracks, Home, Folders, Playlists and Search are never narrowed.
+const SCOPED_GROUPS = new Set(['artists', 'album_artists', 'albums', 'genres', 'years',
+                               'composers', 'games', 'platforms', 'parties']);
+/** The View key's words for ``scope``. */
+export function viewKeyText(scope) {
+  const k = VIEW_KEYS.find((x) => x.scope === scope);
+  return `View: ${k ? k.label : 'All'}`;
+}
+/** Where the View key shows: 'head' (All, beside Play / Shuffle), 'filter'
+ *  (a group list, beside its filter) or null (anywhere else, and while the
+ *  account sees one kind of music — ``shown`` false). */
+export function viewKeyPlace({ group, crumb = false, inFolder = false, shown = false }) {
+  if (!shown || crumb || inFolder) return null;
+  if (group === 'all') return 'head';
+  return SCOPED_GROUPS.has(group) ? 'filter' : null;
+}
+/** A group list's request: narrowed to ``scope``; the genres' with
+ *  ``names=`` always (the "Games, groups, parties" switch: ``names``). */
+export function groupListUrl(endpoint, group, scope, names = false) {
+  const u = SCOPED_GROUPS.has(group) ? scopedUrl(endpoint, scope) : endpoint;
+  return group === 'genres' ? withNamesParam(u, !!names) : u;
+}
+/** A group list's rows from its reply; the genres without the genres of one
+ *  track unless ``showAll`` (genre_list.js), and what their keys need. */
+export function groupReplyRowsOf(group, reply, showAll) {
+  if (group !== 'genres') return { rows: Array.isArray(reply) ? reply : [], genre: null };
+  const g = genreRows(genreReplyRows(reply), showAll);
+  return { rows: g.rows, genre: { total: g.total, single: g.single, namesShown: namesSwitchShown(reply) } };
+}
+/** The A–Z key a row files under, in the server's letters-first order: its
+ *  letter, '#' (the rows at the end) — another script's '~' (after Z, before
+ *  the '#' rows: no key of its own). */
+export function azKeyOf(name) {
+  return listInitial(name) || '~';
+}
+// [m-scope-lists:end]
 
 // The track the now-playing highlight shows: the current one, unless its start
 // failed (nothing plays) — ``Player.nowPlayingId``; an older cached player.js:
@@ -56,8 +127,9 @@ function _nowPlayingId() {
 
 export function mountLibrary(root, ctx) {
   // ── State ────────────────────────────────────────────────────────────
-  let group   = 'all';        // 'all' | 'artists' | 'album_artists' | 'albums' | 'genres' | 'years'
+  let group   = 'all';        // 'home' | 'all' | 'artists' | 'album_artists' | 'albums' | 'genres' | 'years'
                               // | 'composers' | 'games' | 'platforms' | 'parties' | 'playlists'
+                              // ('home': views/home.js; the levels it opens are crumbs under it)
   let crumb   = null;         // when set, we're inside a group → showing tracks
   let tracks  = [];
   // A loaded row → its position in the server's order when its page came.
@@ -69,6 +141,10 @@ export function mountLibrary(root, ctx) {
   // stale} — Back shows it again as it was (``stale``: the library changed
   // meanwhile — read again in place once shown).
   let groupSnap  = null;
+  // A folder a Home card opened in Folders, while it or one below it shows:
+  // {depth, snap (Home's state), prev (the Folders' stack before)} — Back at
+  // that depth comes to Home again (openHomeFolder).
+  let homeFolder = null;
   let crumbMulti = false;     // an album's page: on several discs (its numbers say the disc)
   let _errRetry  = null;      // what the error on screen's Try again runs
   let groupField = '';
@@ -100,7 +176,8 @@ export function mountLibrary(root, ctx) {
   // ── DOM scaffold ─────────────────────────────────────────────────────
   root.innerHTML = `
     <div class="m-group-bar" id="lib-groups">
-      <button class="m-group-chip active" data-g="all">All</button>
+      <button class="m-group-chip"        data-g="home">Home</button>
+      <button class="m-group-chip"        data-g="all">All</button>
       <button class="m-group-chip"        data-g="folders">Folders</button>
       <button class="m-group-chip"        data-g="artists">Artists</button>
       <button class="m-group-chip"        data-g="album_artists">Album Artists</button>
@@ -118,6 +195,11 @@ export function mountLibrary(root, ctx) {
              autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false"
              placeholder="Filter" aria-label="Filter this list">
       <span class="m-ffilter-count" id="lib-gfilter-count" aria-live="polite"></span>
+      <button type="button" class="m-key m-view-key hidden" id="lib-view-g" aria-haspopup="dialog">View: All</button>
+      <div class="m-gkeys hidden" id="lib-gkeys">
+        <button type="button" class="m-key" id="lib-gsingle"></button>
+        <button type="button" class="m-key m-key-lit" id="lib-gnames" aria-pressed="false"></button>
+      </div>
     </div>
     <div class="m-az hidden" id="lib-az" role="group" aria-label="Jump to a letter">
       ${AZ_LETTERS.map((ch) => `<button type="button" class="m-az-letter" tabindex="-1" data-ch="${ch}" aria-label="${ch === '#' ? 'Numbers and signs' : ch}">${ch}</button>`).join('')}
@@ -142,9 +224,11 @@ export function mountLibrary(root, ctx) {
         <button class="m-key" id="lib-fplay">▶︎ <span>Play</span></button>
         <button class="m-key" id="lib-fshuf">⇄ <span>Shuffle</span></button>
         <button class="m-key" id="lib-fmore" aria-label="More for this folder">⋯</button>
+        <button type="button" class="m-key m-view-key hidden" id="lib-view-h" aria-haspopup="dialog">View: All</button>
       </div>
       <div class="m-fhead-text" id="lib-fhead-text"></div>
     </div>
+    <div id="lib-home" hidden></div>
     <ul class="m-list" id="lib-list"></ul>
     <div class="m-empty hidden" id="lib-empty">No tracks yet — add a folder in Settings on desktop.</div>
     <div class="m-loading hidden" id="lib-loading">Loading…</div>
@@ -172,6 +256,16 @@ export function mountLibrary(root, ctx) {
   const gFilterNum = root.querySelector('#lib-gfilter-count');
   const azEl       = root.querySelector('#lib-az');
   const azBubble   = azEl.querySelector('.m-az-bubble');
+  const homeEl     = root.querySelector('#lib-home');
+  const viewKeyG   = root.querySelector('#lib-view-g');
+  const viewKeyH   = root.querySelector('#lib-view-h');
+  const gKeys      = root.querySelector('#lib-gkeys');
+  const gSingle    = root.querySelector('#lib-gsingle');
+  const gNames     = root.querySelector('#lib-gnames');
+  const vs         = ctx.viewScope || null;    // (app.js: the page's View — scope_key.js)
+  let genreMeta    = null;                     // the genres list's {total, single, namesShown}
+  let groupRaw     = null;                     // the group list's reply (the genres': drawn again from it)
+  let allScope     = {};                       // All's View params (scopeTrackParams): its list, count, queue
 
   // ── Virtual list ─────────────────────────────────────────────────────
   // The list starts below the (sticky) chip bar and the crumb bar; both are
@@ -526,6 +620,7 @@ export function mountLibrary(root, ctx) {
   function chooseChip(g, { remember = true } = {}) {
     group = g;
     crumb = null;
+    homeFolder = null;
     groupSnap = null;
     gFilter = '';
     gFilterIn.value = '';
@@ -712,10 +807,11 @@ export function mountLibrary(root, ctx) {
 
   async function rereadGroups() {
     const gen = viewGen, all = groupAll;
-    const res = await fetch(GROUP_ENDPOINTS[group]);
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    const items = await res.json();
+    const got = await readGroupList(group);
+    const items = got.rows;
     if (gen !== viewGen || groupAll !== all || mode !== 'groups') return;
+    groupRaw = got.raw;
+    if (got.genre) { genreMeta = got.genre; paintGenreKeys(); }
     if (!Array.isArray(items) || _same(items, all)) return;
     if (!items.length) { render(); return; }              // (nothing left: the empty note)
     // The rows already showing an entry that did not change keep their paint
@@ -735,6 +831,9 @@ export function mountLibrary(root, ctx) {
   // shows it again — groupSnap) or the playlists' place: no request for the
   // group list, its filter and scroll as they were.
   function render({ restore = null } = {}) {
+    // (Home drawn again in place — a re-read, its chip pressed again: where
+    // it was scrolled)
+    const homeStay = group === 'home' && !crumb && home && home.visible && !restore ? home.state() : null;
     cleanupGestures();
     // The same folder (or the Folders home) drawn again in place — a re-read,
     // a drive that came back — keeps its scroll position.
@@ -768,10 +867,30 @@ export function mountLibrary(root, ctx) {
     headMore.classList.toggle('hidden', !inF);
     // The group filter: a group list's only; the A–Z strip: once a list by
     // name is shown (paintAz).
-    const groupList = !inF && !crumb && group !== 'all' && group !== 'folders' && group !== 'playlists';
+    const groupList = !inF && !crumb && group !== 'all' && group !== 'home' && group !== 'folders' && group !== 'playlists';
     gFilterRow.classList.toggle('hidden', !groupList);
+    genreMeta = null;
+    groupRaw = null;
+    paintGenreKeys(false);
+    paintViewKeys();
     azShow(false);
     crumbMulti = false;
+
+    // Home (views/home.js): kept mounted, its shelves where they were left;
+    // the top bar says HOME over it.
+    const atHome = group === 'home' && !crumb;
+    listEl.classList.toggle('hidden', atHome);
+    ctx.setTitle?.(atHome ? 'Home' : null);
+    ctx.setHomeShown?.(atHome);
+    if (atHome) {
+      crumbBar.classList.add('hidden');
+      headEl.classList.add('hidden');
+      emptyEl.classList.add('hidden');
+      loadEl.classList.add('hidden');
+      homeView().show({ restore: (restore && restore.home) || homeStay });
+      return;
+    }
+    if (home) home.hide();
 
     if (group === 'folders') {
       crumbBar.classList.toggle('hidden', !inF);
@@ -1121,9 +1240,40 @@ export function mountLibrary(root, ctx) {
   }
 
   // ── Track list (flat or filtered) ─────────────────────────────────────
+  // A list Home opened that is read whole (``crumb.whole``: a folder's own
+  // tracks, History / Most played / Top rated): one list, no pages.
+  async function loadWhole() {
+    const gen = viewGen, c = crumb;
+    loadingGen = gen;
+    loadEl.classList.remove('hidden');
+    try {
+      const rows = await c.whole(() => gen === viewGen);   // (a list left: no further page)
+      if (gen !== viewGen) return;
+      exhausted = true;
+      offset = rows.length;
+      if (!rows.length) {
+        emptyEl.textContent = c.emptyText || 'No tracks here.';
+        emptyEl.classList.remove('hidden');
+        paintListHead(0);
+        return;
+      }
+      emptyEl.classList.add('hidden');
+      rows.forEach((t, i) => { if (t && typeof t === 'object') _posOf.set(t, i); });
+      appendTracks(_unseen([], rows));
+      setListSize(tracks.length);
+    } catch (err) {
+      console.error('Library load failed', err);
+      if (gen === viewGen) { paintListHead(0); showLoadError(gen); }
+    } finally {
+      if (loadingGen === gen) loadingGen = -1;
+      if (gen === viewGen) loadEl.classList.add('hidden');
+    }
+  }
+
   async function loadTrackPage() {
     if (loadingGen === viewGen || exhausted) return;
     if (crumb && crumb.of) { loadAlbumOf(); return; }
+    if (crumb && crumb.whole) { loadWhole(); return; }
     const gen = viewGen;
     const first = offset === 0;
     loadingGen = gen;
@@ -1135,7 +1285,12 @@ export function mountLibrary(root, ctx) {
                                            fields: 'list' });
       url = `${crumb.url || '/api/search/filter'}?${params}`;
     } else {
-      url = `/api/tracks?limit=${PAGE_SIZE}&offset=${offset}&fields=list`;
+      // (All: narrowed by the View — its ``q``, none for Everything)
+      const sp = vs ? scopeTrackParams({}, await vs.ready()) : {};
+      if (gen !== viewGen) { if (loadingGen === gen) loadingGen = -1; return; }
+      allScope = sp;                     // (its count, Play / Shuffle and the queue ask the same)
+      const params = new URLSearchParams({ ...sp, limit: String(PAGE_SIZE), offset: String(offset), fields: 'list' });
+      url = `/api/tracks?${params}`;
     }
 
     let again = false;
@@ -1149,7 +1304,10 @@ export function mountLibrary(root, ctx) {
         if (offset === 0) {
           // Reset the context text — another view (e.g. an empty playlist) may
           // have left its own message in this shared element.
+          const sc = !crumb && vs && vs.shown() ? vs.scope() : 'all';
           emptyEl.textContent = crumb ? 'No tracks here.'
+            : sc === 'mine' ? 'Nothing in My music right now — View: All shows the rest.'
+            : sc === 'online' ? 'Nothing online right now — View: All shows the rest.'
             : 'No tracks yet — add music from the desktop app.';
           emptyEl.classList.remove('hidden');
           paintListHead(0);
@@ -1282,7 +1440,7 @@ export function mountLibrary(root, ctx) {
   // group Now Playing or the Search opened): the list itself when it came
   // whole in its first page, else the server's count of the same filter.
   function noteListSize(gen) {
-    if (gen !== viewGen || (crumb && (crumb.playlistId || crumb.of))) return;
+    if (gen !== viewGen || (crumb && (crumb.playlistId || crumb.of || crumb.whole))) return;
     if (crumb && typeof crumb.count === 'number' && crumb.count > 0) return;
     if (exhausted) { setListSize(offset); return; }
     const p = new URLSearchParams(crumbFilter()).toString();
@@ -1310,6 +1468,7 @@ export function mountLibrary(root, ctx) {
   // A group's filter (the shuffle's params), and the same in the list's order
   // (an album's: ``order=album`` — the page, the queue and Play alike).
   function crumbFilter() {
+    if (!crumb) return { ...allScope };      // (All: the View's ``q``)
     const filter = {};
     if (crumb && crumb.field) {
       filter[crumb.field] = crumb.value;
@@ -1318,7 +1477,9 @@ export function mountLibrary(root, ctx) {
     return filter;
   }
   function crumbOrdered() {
-    return isAlbumCrumb() ? { ...crumbFilter(), order: 'album' } : crumbFilter();
+    const base = isAlbumCrumb() ? { ...crumbFilter(), order: 'album' } : crumbFilter();
+    // (a list Home opened in its shelf's order: the newest added first)
+    return crumb && crumb.sort ? { ...base, ...crumb.sort } : base;
   }
   // The queue source of the list shown (All, or a group's tracks).
   function listSource() {
@@ -1336,6 +1497,7 @@ export function mountLibrary(root, ctx) {
   async function playFrom(startIdx) {
     // (an album picked by one of its tracks: its rows are the whole list)
     if (crumb && crumb.of) { Player.setQueue(tracks, startIdx); return; }
+    if (crumb && crumb.whole) { Player.setQueue(tracks, startIdx); return; }   // (a list read whole)
     const base = listSource();
     const orderedUrl = base.ordered.url;
     const filter = base.ordered.params;
@@ -1417,17 +1579,27 @@ export function mountLibrary(root, ctx) {
     platforms:     '/api/library/platforms',
     parties:       '/api/library/parties',
   };
+  // A group list as the View narrows it (and the genres as their keys say):
+  // ``{rows, genre, raw}``.
+  async function readGroupList(g) {
+    const scope = vs ? await vs.ready() : 'all';
+    const names = g === 'genres' && !!vs && readGenreNames(vs.prefs);
+    const res = await fetch(groupListUrl(GROUP_ENDPOINTS[g], g, scope, names));
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const raw = await res.json();
+    return { ...groupReplyRowsOf(g, raw, readShowAllGenres()), raw };
+  }
   async function loadGroupList() {
     const gen = viewGen;
     groupField = fieldMap[group];
     paintGroupFilter();
     loadEl.classList.remove('hidden');
     try {
-      const res = await fetch(GROUP_ENDPOINTS[group]);
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const items = await res.json();
+      const got = await readGroupList(group);
       if (gen !== viewGen) return;
-      groupAll = Array.isArray(items) ? items : [];
+      groupRaw = got.raw;
+      genreMeta = got.genre;
+      groupAll = got.rows;
       groupItems = filterItems(groupAll, groupName, gFilter);
       renderGroupItems();
     } catch (err) {
@@ -1444,6 +1616,8 @@ export function mountLibrary(root, ctx) {
     groupField = fieldMap[group];
     gFilter = snap.filter || '';
     groupAll = snap.all;
+    groupRaw = snap.raw || null;
+    genreMeta = snap.genre || null;
     groupItems = filterItems(groupAll, groupName, gFilter);
     renderGroupItems();
     root.scrollTop = snap.scrollTop || 0;
@@ -1461,6 +1635,7 @@ export function mountLibrary(root, ctx) {
 
   function renderGroupItems() {
     paintGroupFilter();
+    paintGenreKeys();
     if (!groupAll.length) {
       emptyEl.classList.remove('hidden');
       emptyEl.textContent = 'Nothing here yet.';
@@ -1520,6 +1695,101 @@ export function mountLibrary(root, ctx) {
     else if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); gFilterIn.blur(); }
   });
 
+  // ── The View key (All and the group lists) ──
+  // "View: All / My music / Online" beside All's Play / Shuffle and a group
+  // list's filter, while the account sees both kinds of music (scope_key.js
+  // shown()): a sheet of the three; the pick is the account's ``view_scope``
+  // (the desktop's switch too).  A change draws the list again from its top.
+  function paintViewKeys() {
+    const place = viewKeyPlace({ group, crumb: !!crumb, inFolder: inFolder(), shown: !!(vs && vs.shown()) });
+    const txt = viewKeyText(vs ? vs.scope() : 'all');
+    for (const [el, at] of [[viewKeyG, 'filter'], [viewKeyH, 'head']]) {
+      el.classList.toggle('hidden', place !== at);
+      if (el.textContent !== txt) el.textContent = txt;
+      el.setAttribute('aria-label', `${txt}. Choose the music the lists show`);
+    }
+  }
+  function openViewSheet() {
+    if (!vs) return;
+    const cur = vs.scope();
+    const word = (k) => (k.scope === 'all' ? 'All music' : k.label);
+    ctx.showSheet({
+      title: 'View',
+      text: 'The music All and these lists show. Search always looks in all of it.',
+      actions: VIEW_KEYS.map((k) => ({
+        label: `${k.scope === cur ? '\u2713 ' : ''}${word(k)}`,
+        onSelect: () => {
+          if (k.scope === cur) return;
+          vs.pick(k.scope).then((ok) => { if (!ok) ctx.toast('Couldn\u2019t save the View \u2014 try again.', 'error'); });
+        },
+      })),
+    });
+  }
+  viewKeyG.addEventListener('click', openViewSheet);
+  viewKeyH.addEventListener('click', openViewSheet);
+  if (vs) {
+    // (the switch drawn or not: the two kinds' sizes came, a scan ended)
+    vs.onChange(() => paintViewKeys());
+    // Another View: the list on screen from its top; a group list kept for
+    // Back is read again when shown.
+    document.addEventListener('sb:view-scope', () => {
+      snapStale();
+      if (crumb || inFolder()) return;
+      if (group === 'all' || SCOPED_GROUPS.has(group)) render();
+    });
+    // Another account's prefs read: the genres as its names switch has them.
+    document.addEventListener('sb:m-prefs-read', () => {
+      if (mode === 'groups' && group === 'genres' && !crumb && !inFolder()) render();
+    });
+  }
+
+  // ── The genres' keys: "Hide N one-track genres" / "Show all N genres"
+  // (genre_list.js — this browser's ``sb_genres_all``, as the desktop's) and
+  // "Games, groups, parties" (the account's ``genre_names_web``; only while
+  // the server makes such names: ``names_available``). ──
+  function paintGenreKeys(on = true) {
+    const was = !gKeys.classList.contains('hidden');
+    const show = on && group === 'genres' && !crumb && !!genreMeta;
+    let any = false;
+    if (show) {
+      const t = genreToggleText(genreMeta, readShowAllGenres());
+      gSingle.hidden = !t;
+      if (t) { gSingle.textContent = t.text; gSingle.title = t.title; any = true; }
+      const n = namesSwitchText(readGenreNames(vs && vs.prefs));
+      gNames.hidden = !genreMeta.namesShown;
+      gNames.textContent = n.text;
+      gNames.title = n.title;
+      gNames.setAttribute('aria-pressed', n.pressed ? 'true' : 'false');
+      if (genreMeta.namesShown) any = true;
+    }
+    gKeys.classList.toggle('hidden', !any);
+    if (was !== any && mode) { measureChrome(); vl.render(true); }
+  }
+  gSingle.addEventListener('click', () => {
+    if (group !== 'genres' || !groupRaw) return;
+    saveShowAllGenres(!readShowAllGenres());
+    const got = groupReplyRowsOf('genres', groupRaw, readShowAllGenres());
+    genreMeta = got.genre;
+    groupAll = got.rows;
+    groupItems = filterItems(groupAll, groupName, gFilter);
+    for (const row of vl.rows()) row.__item = null;
+    if (mode === 'groups') { vl.setCount(groupItems.length); vl.render(true); }
+    else renderGroupItems();
+    paintGroupFilter();
+    paintGroupEmpty();
+    paintGenreKeys();
+    paintAz();
+  });
+  gNames.addEventListener('click', async () => {
+    if (!vs || gNames.getAttribute('aria-busy') === 'true') return;
+    const want = !readGenreNames(vs.prefs);
+    gNames.setAttribute('aria-busy', 'true');
+    const ok = await vs.putPrefs({ [GENRE_NAMES_PREF]: want });
+    gNames.removeAttribute('aria-busy');
+    if (!ok) { ctx.toast('Couldn\u2019t save the setting \u2014 try again.', 'error'); return; }
+    if (group === 'genres' && !crumb) render();
+  });
+
   // ── The A–Z strip ──
   // At the right edge of a long group list by name: a finger on it (or a
   // drag along it) brings the first row of that letter to the top — the
@@ -1531,7 +1801,7 @@ export function mountLibrary(root, ctx) {
   const AZ_MIN_PX = 27 * 11;       // (less: letters too close to read or hit — a landscape phone)
   function azInitials() {
     if (!_azInitials || _azInitials.items !== groupItems) {
-      _azInitials = { items: groupItems, list: groupItems.map((it) => initialOf(groupName(it))) };
+      _azInitials = { items: groupItems, list: groupItems.map((it) => azKeyOf(groupName(it))) };
     }
     return _azInitials.list;
   }
@@ -1604,11 +1874,113 @@ export function mountLibrary(root, ctx) {
   });
   window.addEventListener('resize', placeAz);
 
+  // ── Home (views/home.js) ─────────────────────────────────────────────
+  // Mounted at its first showing and kept: Back from a level it opened shows
+  // it again with no request, scrolled where it was, each shelf too.
+  let home = null;
+  let homeNotice = false;     // D9's one-time line: (plays) => due? (set at the landing, below)
+  function homeView() {
+    if (!home) {
+      home = mountHome(homeEl, {
+        scroller: root, toast: ctx.toast, showSheet: ctx.showSheet, sheetOpen: ctx.sheetOpen,
+        navigate: ctx.navigate, gctx, open: openFromHome,
+        allTracks: () => { chooseChip('all'); render(); },
+        shown: () => isActive() && group === 'home' && !crumb,
+        newHomeNotice: homeNotice,
+      });
+    }
+    return home;
+  }
+  // A card or a row's link on Home: {view: 'album' | 'composer' | 'search' |
+  // 'whole', …} → that level, as a crumb under Home (its Back: Home again).
+  function openFromHome(t) {
+    if (!t || group !== 'home') return;
+    if (t.view === 'folder') { openHomeFolder(t); return; }
+    let c = null;
+    if (t.view === 'album') {
+      const name = String(t.album || '');
+      if (!name.trim()) return;
+      const aa = String(t.album_artist || '').trim(), ar = String(t.artist || '').trim();
+      // (as openGroup opens an album by one of its tracks)
+      if (aa) c = { label: `${aa} \u2014 ${name}`, field: 'album', value: name, extraField: 'album_artist', extraValue: aa };
+      else if (t.track_id) c = { label: name, field: 'album', value: name, of: { id: String(t.track_id), album: name, artist: ar } };
+      else if (ar) c = { label: `${ar} \u2014 ${name}`, field: 'album', value: name, extraField: 'artist', extraValue: ar };
+      else c = { label: name, field: 'album', value: name };
+    } else if (t.view === 'composer' && String(t.name || '').trim()) {
+      c = { label: String(t.name), field: 'composer', value: String(t.name) };
+    } else if (t.view === 'search' && String(t.q || '').trim()) {
+      c = { label: t.label || 'Tracks', field: 'q', value: String(t.q), url: '/api/tracks', sort: t.sort || null };
+    } else if (t.view === 'whole' && typeof t.load === 'function') {
+      c = { label: t.label || 'Tracks', whole: t.load, emptyText: t.emptyText || '' };
+    }
+    if (!c) return;
+    if (Number(t.count) > 0) c.count = Number(t.count);
+    groupSnap = crumb || !home ? null : { group: 'home', home: home.state() };
+    crumb = c;
+    render();
+    requestAnimationFrame(() => {
+      const a = document.activeElement;
+      if (!a || a === document.body || !a.offsetParent) backBtn.focus({ preventScroll: true });
+    });
+  }
+
+  // A folder card on Home (PLAN §3.4 ``openFolder``): that folder in the
+  // Folders browse — its music folder and the folders between as the levels
+  // above it (each read when shown) — and Back at that level comes to Home
+  // again, scrolled and focused as it was (``homeFolder``).  A folder no
+  // music folder holds (or the music folders can't be read): ``t.whole``,
+  // the folder's own tracks as a list under Home.
+  async function openHomeFolder(t) {
+    let roots = fRoots;
+    if (!roots || Date.now() - fRootsAt > ROOTS_FRESH_MS) {
+      try { roots = await loadRoots(); } catch (_) { roots = fRoots; }
+    }
+    if (group !== 'home' || crumb || !home) return;            // (Home was left meanwhile)
+    const at = levelsTo(t.path, roots || []);
+    if (!at.length) { if (t.whole) openFromHome(t.whole); return; }
+    const snap = { group: 'home', home: home.state() };
+    // (the Folders as they were — open levels, Continue, the place kept on
+    // this device and not yet opened — come back with Home; meanwhile the
+    // kept place is set aside, so the top of the path lists the music folders)
+    let saved = null;
+    try { saved = localStorage.getItem(FOLDERS_KEY); } catch (_) { /* storage off */ }
+    const prev = { stack: fStack, last: fLast, pending: fPending, lastPending: fLastPending, saved };
+    fPending = null;
+    fLastPending = null;
+    chooseChip('folders', { remember: false });                // (the chip the user chose stays the one kept)
+    fStack = levelsOf(at);
+    fLast = fStack.slice();
+    homeFolder = { depth: fStack.length, snap, prev };
+    saveFolders();
+    render();
+    requestAnimationFrame(() => {
+      const a = document.activeElement;
+      if (!a || a === document.body || !a.offsetParent) backBtn.focus({ preventScroll: true });
+    });
+  }
+  // Back from the folder Home opened (``top``: the Library key again — Home
+  // from its top): the Folders as they were, Home as it was left.
+  function homeFromFolder({ top = false } = {}) {
+    const hf = homeFolder;
+    const leaving = curLevel();
+    if (leaving && shownLevel === leaving && mode === 'folder') leaving.scrollTop = root.scrollTop;
+    const p = hf.prev;
+    fStack = p.stack;
+    fLast = p.last;
+    fPending = p.pending;
+    fLastPending = p.lastPending;
+    chooseChip('home', { remember: false });
+    // (saveFolders, just run, wrote the place it knows: the one kept before goes back as it was)
+    try { if (p.saved == null) localStorage.removeItem(FOLDERS_KEY); else localStorage.setItem(FOLDERS_KEY, p.saved); } catch (_) { /* storage off */ }
+    render({ restore: top ? null : hf.snap });
+  }
+
   function openGroup(item) {
     const { value, display } = groupValue(item);
     // The list as it is left: Back shows it again (no request).
     groupSnap = mode === 'groups' && groupAll.length
-      ? { group, all: groupAll, filter: gFilter, scrollTop: root.scrollTop, stale: false } : null;
+      ? { group, all: groupAll, filter: gFilter, scrollTop: root.scrollTop, stale: false,
+          raw: groupRaw, genre: genreMeta } : null;
     if (groupField === 'year_min') {
       // Exact-year filter via year_min + year_max
       crumb = {
@@ -1793,18 +2165,31 @@ export function mountLibrary(root, ctx) {
   try { if (history.state && history.state[SENTINEL]) _pushed = true; } catch (_) { /* no history */ }
   // Back on the Library from another tab: its level gets its entry again (or
   // one left over — the folder went away meanwhile — is taken out).
-  root.addEventListener('viewactive', () => syncHistory());
+  root.addEventListener('viewactive', () => {
+    syncHistory();
+    // (app.js wrote the view's name in the top bar: Home says HOME)
+    const atHome = group === 'home' && !crumb;
+    ctx.setTitle?.(atHome ? 'Home' : null);
+    ctx.setHomeShown?.(atHome);
+    if (atHome && home) home.show();
+  });
   // The Library key pressed again while the Library shows: to the top of the
   // chosen list (the Folders home, the artists …), and then to its first row.
   root.addEventListener('viewreselect', () => {
-    if (inFolder()) { goToDepth(0); return; }
+    if (inFolder()) { if (homeFolder) homeFromFolder({ top: true }); else goToDepth(0); return; }
+    if (crumb && group === 'home') { crumb = null; groupSnap = null; render(); return; }   // (Home, from its top)
     if (crumb) { crumb = null; render({ restore: groupSnap && { ...groupSnap, scrollTop: 0 } }); return; }
+    if (group === 'home' && home) { home.reselect(); return; }
     try { root.scrollTo({ top: 0, behavior: 'smooth' }); } catch (_) { root.scrollTop = 0; }
   });
 
   // One level up: the folder it was opened from (or the home, or out of a group).
   function up() {
-    if (inFolder()) { goToDepth(fStack.length - 1); return true; }
+    if (inFolder()) {
+      if (homeFolder && fStack.length <= homeFolder.depth) { homeFromFolder(); return true; }
+      goToDepth(fStack.length - 1);
+      return true;
+    }
     if (crumb) {
       // (the list it was opened from, as it was left — groupSnap; a group
       // another view opened with a way back — the Search's rows — goes back
@@ -1851,6 +2236,7 @@ export function mountLibrary(root, ctx) {
   // back where it was scrolled, the folder you came from flashing.
   function goToDepth(n) {
     if (n < 0 || n >= fStack.length) return;
+    if (homeFolder && n < homeFolder.depth) homeFolder = null;   // (above it: the Folders' own way now)
     // (the folder left keeps its place: Continue on the home goes back there)
     const leaving = curLevel();
     if (leaving && shownLevel === leaving && mode === 'folder') leaving.scrollTop = root.scrollTop;
@@ -2394,10 +2780,15 @@ export function mountLibrary(root, ctx) {
   // on whatever is under it now — Play or Shuffle — and is not a press of it)
   let _headAt = 0;
   function paintListHead(n) {
-    const on = !inFolder() && (!!crumb || group === 'all') && (n == null || n > 0);
+    // (All narrowed by the View with nothing in it: the head stays for its
+    // View key — the way back — with no Play / Shuffle)
+    const none = n === 0 && !crumb && group === 'all' && !inFolder() && !!vs && vs.shown() && vs.scope() !== 'all';
+    const on = !inFolder() && (!!crumb || group === 'all') && (n == null || n > 0 || none);
     const was = !headEl.classList.contains('hidden');
     if (on && !was) _headAt = performance.now();
     headEl.classList.toggle('hidden', !on);
+    headPlay.classList.toggle('hidden', none);
+    headShuf.classList.toggle('hidden', none);
     if (on) {
       headPlay.lastElementChild.textContent = 'Play';
       headShuf.lastElementChild.textContent = 'Shuffle';
@@ -2405,9 +2796,18 @@ export function mountLibrary(root, ctx) {
     }
     if (was !== on && mode) { measureChrome(); vl.render(true); }
   }
+  // A list Home opened that was read whole (a folder's tracks, a ranking):
+  // its rows are the queue.
+  function playWhole(shuffle) {
+    if (!tracks.length) return;
+    const ok = shuffle ? Player.setQueue(tracks, 0, { shuffle: true })
+                       : Player.setQueue(tracks, 0, { explicit: false });
+    if (ok !== false && shuffle) ctx.toast(`Shuffling ${countTracks(tracks.length)} · ${crumb.label}`);
+  }
   function playList(shuffle, key) {
     if (inFolder()) { playOpenFolder(shuffle, key); return; }
     if ((!crumb && group !== 'all') || performance.now() - _headAt < HEAD_SETTLE_MS) return;
+    if (crumb && crumb.whole) { playWhole(shuffle); return; }
     if (crumb && (crumb.playlistId || crumb.of)) {
       // (a playlist is read whole, and an album picked by one of its tracks:
       // its rows are the queue)
@@ -2582,15 +2982,22 @@ export function mountLibrary(root, ctx) {
     const saved = loadSavedFolders();
     if (saved && saved.at) fPending = saved.at;
     if (saved && saved.last) fLastPending = saved.last;
-    let kept = null;
-    try { kept = localStorage.getItem(CHIP_KEY); } catch (_) { /* storage off */ }
-    const chip = kept ? groupBar.querySelector(`.m-group-chip[data-g="${CSS.escape(kept)}"]`) : null;
-    if (chip) group = kept;
-    else if (saved && saved.open) group = 'folders';
-    if (group !== 'all') {
-      const on = groupBar.querySelector(`.m-group-chip[data-g="${group}"]`);
+    const chipOf = (g) => (g ? groupBar.querySelector(`.m-group-chip[data-g="${CSS.escape(g)}"]`) : null);
+    // Settings › Library › Open on: Home, or the chip kept ([m-landing])
+    let store = null;
+    try { store = localStorage; } catch (_) { /* storage off: Home */ }
+    // D9: Home is new and this device kept another chip — Home says once
+    // where "Open on" is (read before anything keeps a chip)
+    if (store) {
+      const kept = libraryKept(store);
+      homeNotice = (plays) => homeNoticeDue(kept, store, { plays });
+    }
+    group = libraryLanding(store);
+    if (!chipOf(group)) group = 'home';
+    {
+      const on = chipOf(group);
       [...groupBar.children].forEach((c) => c.classList.toggle('active', c === on));
-      if (on) {
+      if (on && group !== 'home') {
         on.classList.remove('hidden');     // (a Scene chip: shown while chosen — revealSceneChips)
         requestAnimationFrame(() => {
           const left = on.offsetLeft - 12;

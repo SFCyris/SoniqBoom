@@ -64,6 +64,10 @@ coverage.xml
 internal/
 Internal/
 
+# ─── Not part of the public source tree ────────────────────────────────────
+windows_internal/
+tests/test_windows_*.py
+
 # ─── Example exports: attached to the GitHub release, not kept in the tree ─
 Examples/
 

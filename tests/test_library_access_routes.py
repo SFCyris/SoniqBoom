@@ -111,6 +111,42 @@ def _history(L):
             pass
 
 
+def _station_rows(L):
+    """Enough tunes for Library Radio (25) on both sides: 15 more in Music
+    (the restricted account's 15 + 15 = 30), 5 more of Other's (the admin's
+    Quokka Secret, the most-held composer)."""
+    from pathlib import Path
+    for i in range(15):
+        r = tla._row(f"{L.music}/a9/st{i}.wav", L.music, 100 + i)
+        tla._wav(Path(r["path"]))
+        L.store.upsert_track(r)
+    for i in range(5):
+        r = tla._row(f"{L.other}/c/st{i}.wav", L.other, 120 + i,
+                     title=f"{SECRET_WORD.title()} x{i}", artist=SECRET_ARTIST,
+                     composer=SECRET_ARTIST, album=SECRET_ALBUM)
+        tla._wav(Path(r["path"]))
+        L.store.upsert_track(r)
+
+
+def _station_rows_played(L):
+    """``_station_rows`` and plays: of hidden tracks (Quokka Secret's) and of
+    one visible tune of each of Artist 0–2, so the restricted account's Deep
+    cuts (27 unplayed) is listed — and must name no hidden composer."""
+    _station_rows(L)
+    _rate_and_play_hidden(L)
+    for tid in L.ids["music"][:3]:
+        L.store.record_play(tid, uid=L.accts["res"].id)
+
+
+def _star_hidden(L):
+    """♥ on a hidden and a visible track, for the restricted account and the
+    admin (the state layer: the route refuses a hidden one)."""
+    from soniqboom.core.subsonic_state import get_state
+    ids = [L.ids["other"][0], L.ids["music"][0]]
+    for who in ("res", "adm"):
+        L.c.portal.call(get_state().star, L.accts[who].id, "song", ids)
+
+
 # ── The table: every non-Subsonic route ─────────────────────────────────────
 
 T = "{tid}"
@@ -171,6 +207,7 @@ ROUTES: dict[str, tuple] = {
                                                   admin=False),
     "GET /api/tracks/{track_id}/chapters": same("GET", f"/api/tracks/{T}/chapters"),
     "GET /api/tracks/{track_id}/lyrics": same("GET", f"/api/tracks/{T}/lyrics"),
+    "GET /api/tracks/{track_id}/tags": same("GET", f"/api/tracks/{T}/tags"),
     "GET /api/tracks/{track_id}/waveform": same("GET", f"/api/tracks/{T}/waveform"),
     "PUT /api/tracks/{track_id}/rating": same("PUT", f"/api/tracks/{T}/rating",
                                               json={"rating": 3}, admin=False),
@@ -299,6 +336,19 @@ ROUTES: dict[str, tuple] = {
     "GET /api/smart/top-rated": absent("GET", "/api/smart/top-rated",
                                        setup=_rate_and_play_hidden),
     "GET /api/smart/radio": same("GET", "/api/smart/radio", params={"seed": T}),
+    # the radio stations (core/radio.py): only what the account sees, its
+    # names included; "Not this" of a hidden track as of a missing one
+    "GET /api/smart/stations": absent("GET", "/api/smart/stations",
+                                      setup=_station_rows_played, params={"scope": "all"}),
+    "GET /api/smart/station": absent("GET", "/api/smart/station", setup=_station_rows,
+                                     params={"kind": "library", "scope": "all", "limit": 100}),
+    "POST /api/smart/not-this": same("POST", "/api/smart/not-this", json={"track_id": T}),
+    # the Home page (api/home.py): every row, the account's own (its plays /
+    # ratings of hidden tracks included) — tests/test_home_api.py has more
+    "GET /api/home": absent("GET", "/api/home", setup=_rate_and_play_hidden,
+                            params={"scope": "all", "date": "12-21"}),
+    # the first start's step-3 tunes (an administrator's; P8)
+    "GET /api/home/first-run": (ADMIN, None),
     "GET /api/smart/history": absent("GET", "/api/smart/history", setup=_history, admin=False),
     "GET /api/smart/duplicates": absent("GET", "/api/smart/duplicates", setup=_hidden_dups),
     "GET /api/smart/duplicates/{group_id}": same("GET", "/api/smart/duplicates/" + T,
@@ -334,11 +384,16 @@ ROUTES: dict[str, tuple] = {
     "POST /api/auth/logout": (NONE, None),
     "POST /api/auth/change-password": (NONE, None),
     "PUT /api/me/tokens": (NONE, None),
+    "GET /api/me/prefs": (NONE, None),
+    "PUT /api/me/prefs": (NONE, None),
     "PUT /api/me/subsonic-password": (NONE, None),
     "GET /api/me/api-keys": (NONE, None),
     "POST /api/me/api-keys": (NONE, None),
     "DELETE /api/me/api-keys/{key_id}": (NONE, None),
     "GET /api/me/play-queue": covered("test_the_saved_play_queue_skips_hidden_songs"),
+    # the web ♥ = the account's Subsonic song stars (tests/test_stars_api.py)
+    "GET /api/me/stars": absent("GET", "/api/me/stars", setup=_star_hidden),
+    "PUT /api/me/stars/{track_id}": same("PUT", f"/api/me/stars/{T}", json={"on": True}),
     "PUT /api/me/play-queue": same("PUT", "/api/me/play-queue",
                                    json={"ids": [T], "current": T, "position": 0},
                                    admin=False, strip=("changed",)),
@@ -494,6 +549,7 @@ POST /api/admin/metadata/backfill-defects|POST /api/admin/metadata/backfill-game
 POST /api/admin/metadata/repair-cancel|POST /api/admin/metadata/recompute-duplicates
 GET /api/admin/inflight|GET /api/admin/backup/status|GET /api/admin/export|POST /api/admin/import
 POST /api/admin/restart|GET /api/admin/services|PUT /api/admin/services/{name}
+GET /api/admin/external-access|PUT /api/admin/external-access
 GET /api/admin/shares|POST /api/admin/shares|DELETE /api/admin/shares|POST /api/admin/shares/test
 POST /api/admin/shares/reconnect|GET /api/admin/cache-stats|GET /api/admin/ftp-pool/status
 PUT /api/admin/ftp-pool|PUT /api/admin/shares/{share_id}/ftp-pool
@@ -512,7 +568,8 @@ GET /api/admin/discogs|PUT /api/admin/discogs|POST /api/admin/discogs/test|GET /
 PUT /api/admin/igdb|POST /api/admin/igdb/test|PUT /api/admin/settings
 GET /api/admin/update|POST /api/admin/update/check|PUT /api/admin/update/settings
 POST /api/admin/update/skip|GET /api/admin/update/preflight|POST /api/admin/update/upgrade
-POST /api/admin/update/watchtower
+POST /api/admin/update/watchtower|POST /api/admin/update/players
+GET /api/admin/flac-check/status|POST /api/admin/flac-check/start|POST /api/admin/flac-check/cancel
 """
 
 
@@ -660,6 +717,7 @@ def test_every_route_is_classified():
 
 _DANGEROUS = {"POST /api/admin/restart", "POST /api/admin/update/upgrade",
               "POST /api/admin/update/watchtower", "POST /api/admin/import",
+              "POST /api/admin/update/players",
               "POST /api/admin/ffmpeg/fetch", "POST /api/admin/soundfonts/download",
               "POST /api/admin/hvsc/download-now"}
 

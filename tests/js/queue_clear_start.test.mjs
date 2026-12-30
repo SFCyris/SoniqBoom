@@ -144,3 +144,45 @@ test('a late error of a source the queue clear took away is not retried or repor
   assert.ok(guard < body.indexOf('_codecRetryBegin('), 'before the transcode retry');
   assert.ok(guard < body.indexOf('_waitServerRestart('), 'before the restart wait');
 });
+
+// ── nothing loaded after a clear: the same track added again + Play plays (UX8 P10) ──
+// The emptied queue let go of the element's source but kept ``trackId``, so
+// playPause's "no source" branch (cur && trackId !== cur.id) took the same
+// track, added again, for the one loaded: Play did nothing.
+test('clearing the queue forgets the loaded track: the same track added again is cued for Play', async () => {
+  const p = makePlayer();
+  p.setQueue(rows(0, 3), 1);
+  await p.settle();
+  assert.equal(p.trackId, tid(1));
+  p.setAudioSrc('/api/stream/' + tid(1));
+  p.setQueue([], 0);                                       // Clear
+  assert.equal(p.trackId, null, 'nothing loaded');
+  assert.equal(p.currentTrack, null);
+  p.addToQueue(rows(1, 1)[0]);                             // the same track again
+  assert.equal(p.cuedTrack && p.cuedTrack.id, tid(1), 'Play (playPause\'s own test) starts it');
+});
+
+test('removing the last (playing) entry forgets it too; a station clear leaves the loaded track alone', async () => {
+  const p = makePlayer();
+  p.setQueue(rows(0, 1), 0);
+  await p.settle();
+  p.setAudioSrc('/api/stream/' + tid(0));
+  p.removeFromQueue(0);
+  assert.equal(p.trackId, null);
+  p.addToQueue(rows(0, 1)[0]);
+  assert.equal(p.cuedTrack && p.cuedTrack.id, tid(0));
+  const q = makePlayer();
+  q.setQueue(rows(0, 2), 0);
+  await q.settle();
+  q.setExtAudio(true);                                     // the phone's radio owns the output
+  q.setQueue([], 0);
+  assert.equal(q.trackId, tid(0), 'a station plays on: the queue clear clears the queue only');
+});
+
+test('playPause\'s "no source" branch starts the queue\'s entry only when trackId is not it', () => {
+  const i = PLAYER.indexOf('  async function playPause() {');
+  const body = PLAYER.slice(i, PLAYER.indexOf('\n  }\n', i));
+  assert.match(body, /if \(cur && trackId !== cur\.id\) \{/);
+  const sq = PLAYER.slice(PLAYER.indexOf('  function setQueue(tracks, startIdx = 0, opts = {}) {'));
+  assert.match(sq.slice(0, 2500), /_abandonStart\(\);[^\n]*\n\s*_forgetLoaded\(\);/);
+});

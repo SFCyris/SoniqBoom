@@ -35,14 +35,17 @@ const region = (src, name) => {
 
 function desktop() {
   const calls = [];
+  calls.scopes = [];
   const api = new Function('calls', `
     const esc = (s) => String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;')
       .replace(/>/g, '&gt;').replace(/"/g, '&quot;');
-    const showComposer = (...a) => calls.push(['showComposer', ...a]);
+    const showComposer = (...a) => { calls.scopes.push(_drillScopeNext); calls.push(['showComposer', ...a]); };
     const showAlbums = (...a) => calls.push(['showAlbums', ...a]);
     const showAlbumTracks = (...a) => calls.push(['showAlbumTracks', ...a]);
     const showArtistTracks = (...a) => calls.push(['showArtistTracks', ...a]);
-    const _openAlbumOf = (...a) => calls.push(['_openAlbumOf', ...a]);
+    const _openAlbumOf = (...a) => { calls.scopes.push(_drillScopeNext); calls.push(['_openAlbumOf', ...a]); };
+    let _drillScopeNext = null;     // (routes: a search's names open whole)
+    const _drillIn = (sc, fn) => { const was = _drillScopeNext; _drillScopeNext = sc; try { return fn(); } finally { _drillScopeNext = was; } };
     ${region(LIB, 'search-names')}
     return { searchNameText, searchNamesHtml, openSearchName };
   `)(calls);
@@ -102,6 +105,8 @@ test('a row opens what the Artists / Albums views open, with the Back it is give
     ['_openAlbumOf', NAMES.albums[1].of],
     ['showComposer', 'Hubbard'],
   ]);
+  // (a search doesn't follow the View: what its names open is whole — routes R4)
+  assert.deepEqual(d.calls.scopes, ['all', 'all', 'all', 'all']);
   assert.ok(d.calls.every((c) => c[c.length - 1] === back));
   // never by the clicked track's artist alone: a compilation goes through the
   // Album link's rule (the whole folder), not showAlbumTracks(artist, …)

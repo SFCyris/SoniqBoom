@@ -228,11 +228,11 @@ def _audible(wav: bytes) -> float:
     return math.sqrt(sum((x / scale) ** 2 for x in step) / max(1, len(step)))
 
 
-async def _get(app, path="/api/stream/t1"):
+async def _get(app, path="/api/stream/t1", headers=None):
     import httpx
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t",
                                  timeout=120) as c:
-        return await c.get(path, cookies={"sb_session": "x"})
+        return await c.get(path, cookies={"sb_session": "x"}, headers=headers)
 
 
 @pytest.mark.skipif(not shutil.which("openmpt123"), reason="needs openmpt123")
@@ -381,7 +381,8 @@ async def test_endless_play_of_a_cut_module_is_libopenmpt_s(tmp_path, store, mon
     f = tmp_path / "freestyle.okta"
     f.write_bytes(CUT)
     _old_track(store, f)
-    r = await _get(_app(monkeypatch), "/api/stream/t1/endless")
+    # (a part: the whole is 3 hours of PCM, and this client keeps it in memory)
+    r = await _get(_app(monkeypatch), "/api/stream/t1/endless", {"Range": "bytes=0-400043"})
     assert seen == [(".okt", False)]
     assert r.status_code in (200, 206) and len(r.content) > 44
     g = tmp_path / "never.okta"

@@ -48,13 +48,15 @@ const FACTORY = new Function('env', `
   const plays = env.plays, events = env.events;
   function playTrack(t, opts = {}) {                       // mirrors the real one's bookkeeping
     _playSeq++; _noteStart(); if (!opts.auto) _explicitPick = true;
+    _byQueue = !!((opts.auto && opts.byQueue) || opts.follower);
+    if (!opts.auto && !opts.follower) _autoplayHeld = false;   // (as the real one: a start the listener made)
     trackId = t && t.id; _track = t || null; plays.push(t && t.id);
     // (the real start moves a resumed entry's place into _resumeSeek until
     // its metadata arrives — the station park reads it from there)
     _resumeSeek = (_resumeAt && _resumeAt.entry === t) ? { seq: _playSeq, sec: _resumeAt.sec } : null;
     _resumeAt = null;
   }
-  function emit(name, data) { events.push([name, data]); }
+  function emit(name, data) { _startSaw(name, data); events.push([name, data]); }   // (as the real emit)
   // (player.js: formats the server renders — here, anything but plain audio.)
   function _isRenderedTrack(t) {
     return !!t && !!t.format && !['MP3', 'FLAC', 'WAV', 'AAC', 'OGG', 'DSD'].includes(String(t.format).toUpperCase());
@@ -86,8 +88,14 @@ const FACTORY = new Function('env', `
     // The <audio> element's side of things, for the auto-skip tests:
     failCurrent: () => _skipUnplayable(),                       // what the 'error' handler ends with
     nowPlaying: () => (audioListeners.playing || []).forEach((fn) => fn()),
-    playTrackDirect: (t) => playTrack(t),                       // a start that bypasses the queue
+    playTrackDirect: (t, o) => playTrack(t, o),                       // a start that bypasses the queue
     get explicitPick() { return _explicitPick; },
+    get startedByUser() { return !_byQueue; },              // (as the public getter)
+    holdAutoplay: () => holdAutoplay(),                      // the radio's STOP
+    get autoplayHeld() { return _oneOff || _autoplayHeld; },
+    // playPause's first step (outside the regions): a press of Play re-arms autoplay
+    pressPlay: () => { _autoplayHeld = false; },
+    autoAdvance: () => _autoAdvance(),                       // a track played out (crossfade / 'ended')
     get queue() { return queue; }, get queueIdx() { return queueIdx; },
     get shuffle() { return shuffle; }, get repeatMode() { return repeatMode; },
     get current() { return queue[queueIdx]; },
@@ -101,26 +109,41 @@ const FACTORY = new Function('env', `
     get radioActive() { return _radioActive; },
     // Queue sync across devices.
     _qsyncBody, _pushQueueSync, _offerServerQueue, _applyServerQueue, resumeQueueOffer,
-    setOfferGate,
+    setOfferGate, setOfferSurface, whenQueueOffer,
+    get queueOfferInfo() { return _offerInfo(); },
+    get cuedSavedAt() { return _cuedSavedAt(); },
     get queueSyncSupported() { return _qsyncSupported; },
     get resumeAt() { return _resumeAt; },
+    get resumeSeek() { return _resumeSeek; },
     setResumeAt(entry, sec) { _resumeAt = { entry, sec }; },   // (as _applyServerQueue leaves it)
     get queueOffer() { return _qsyncOffer ? _qsyncOffer.who : null; },
     get cuedTrack() { return _cuedTrack(); }, get cuedSec() { return _cuedSec(); },
     qsyncClient: () => _qsyncClient(),
     // The <audio> element / radio side, for the cued-track tests.
     setAudioSrc: (v) => { audio.src = v; },
+    setAudioPaused: (v) => { audio.paused = !!v; },
     setExtAudio: (v) => { _extAudio = !!v; },
     setTrackId: (v) => { trackId = v; },
     suspendForExternalAudio,
     get trackId() { return trackId; }, get currentTrack() { return _track; },
     get abandons() { return env.abandons || 0; },
+    // "▶ Resume"'s wait for its start (_watchStart): playTrack's play() resolving / refused.
+    settleStart: (ok, seq = _playSeq) => _settleStart(seq, ok),
+    get playSeq() { return _playSeq; },
+    emitEvent: (name, data) => emit(name, data),
     // Stop after this track (the 'ended' handler asks _endAction; 'stop' → _cueAfterStop).
     armStopAtEnd: (on) => _armStopAtEnd(on),
     get stopAtEnd() { return _stopAtEnd; },
     endAction: () => _endAction(),
     cueAfterStop: () => _cueAfterStop(),
+    // The queue ran out ('end'): autoplay's provider (queue_end_autoplay.test.mjs).
+    setQueueEndProvider: (fn) => setQueueEndProvider(fn),
+    queueEndStep: (t) => _queueEndStep(t),
+    setStationMode: (v) => { _stationMode = !!v; },
     get audioSrc() { return audio.src; },
+    // The element pausing (its 'pause' listeners) and its length (the place kept, sb_queue_pos).
+    firePause: () => (audioListeners.pause || []).forEach((fn) => fn()),
+    setAudioDuration: (v) => { audio.duration = v; },
   };
 `);
 
@@ -265,9 +288,10 @@ export function makePlayer({ server, storage = makeStorage(), rngSeed = 12345 } 
     random: mulberry32(rngSeed),
     subsongWireToTune, subsongStartOf,
     localStorage: storage, fetch: server ? server.fetch : async () => { throw new Error('no server'); },
-    setTimeout: (fn) => { timers.push(fn); return timers.length; },
+    setTimeout: (fn, ms) => { timers.push(fn); env.delays.push(ms); return timers.length; },
     clearTimeout: (id) => { if (id) timers[id - 1] = null; },
     plays: [], events: [], advances: [], toasts: [], dismissed: [], currentTime: 0,
+    delays: [],                 // the ms each setTimeout asked for (run by settle(), whatever the wait)
     // The page timeout, under test control: ``p.expireRequests()`` fires every
     // pending one (the real AbortSignal.timeout would mean a 20 s wait).
     signals: [],

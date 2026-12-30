@@ -12,6 +12,10 @@ import { Auth } from '../../auth.js';
 import { Offline } from '../../offline.js';
 import { multiroomOn, paintMultiroomEntries, MULTIROOM_URL } from '../../multiroom_entry.js';
 import { KEEP_SCREEN_KEY, keepScreenChoice } from '../nav.js';
+import { readOpenOn, writeOpenOn } from '../../open_on.js';
+import { radioSession } from '../../radio_session.js';
+import { phoneAppAddress, phoneTarget, renderPhoneCard } from '../../phone_card.js';
+import { generateAppPassword, setAppPassword } from '../../app_password.js';
 
 // One availability listener for whichever settings view is mounted now (a
 // view mounted again replaces it, never adds another).
@@ -40,6 +44,15 @@ export function mountSettings(root, ctx) {
       <div class="m-settings-section">
         <h3>Library</h3>
         <div class="m-settings-card">
+          <label class="m-settings-row" for="set-open-on">
+            <span class="label"><span id="set-open-on-name">Open on</span>
+              <small id="set-open-on-hint">What the Library shows when the app opens: Home, or the list you had open last (this browser, also on the desktop page).</small></span>
+            <select id="set-open-on" class="m-settings-select"
+                    aria-labelledby="set-open-on-name" aria-describedby="set-open-on-hint">
+              <option value="home">Home</option>
+              <option value="last">The last list</option>
+            </select>
+          </label>
           <label class="m-settings-row" for="set-offline-tracks">
             <span class="label"><span id="set-offline-name">Tracks on unavailable drives</span>
               <small id="set-offline-hint">Tracks whose drive or share isn’t connected. Mark: dimmed, with an “offline” badge. Hide: left out of searches and lists (playlists still show them). Show: as usual. Shuffle and the next track skip them in Mark and Hide.</small></span>
@@ -83,11 +96,16 @@ export function mountSettings(root, ctx) {
           </label>
           <label class="m-settings-row" for="set-leveling">
             <span class="label"><span id="set-leveling-name">Volume leveling</span>
-              <small id="set-leveling-hint">Evens out loudness between tracks: by their ReplayGain tags, else by the loudness the server measured (SID, modules, chip tunes, untagged files). Auto: per album while an album plays in order, else per track. This browser only.</small></span>
+              <small id="set-leveling-hint">Evens out loudness between tracks: by their loudness tags, else by the loudness the server measured (SID, modules, chip tunes, untagged files). Auto: per album while an album plays in order, else per track. This browser only.</small></span>
             <select id="set-leveling" class="m-settings-select"
                     aria-labelledby="set-leveling-name" aria-describedby="set-leveling-hint">
               <option value="off">Off</option><option value="track">Per track</option><option value="album">Per album</option><option value="auto">Auto</option>
             </select>
+          </label>
+          <label class="m-settings-row" for="set-level-tags">
+            <span class="label">Use loudness tags
+              <small>Leveling by the files' ReplayGain, R128 or iTunes Sound Check tags. Off: by the loudness the server measured alone — local folders, from a file's next play; not network shares. This browser only.</small></span>
+            <input type="checkbox" id="set-level-tags">
           </label>
           <label class="m-settings-row" for="set-stereo-width">
             <span class="label"><span id="set-width-name">Stereo width of retro tunes</span>
@@ -112,10 +130,44 @@ export function mountSettings(root, ctx) {
               <small>Keeps this browser’s queue on the server for your other devices and Subsonic apps, and offers to resume a newer queue saved elsewhere.</small></span>
             <input type="checkbox" id="set-queue-sync">
           </label>
+          <label class="m-settings-row" for="set-autoplay">
+            <span class="label">Autoplay
+              <small>When the queue runs out, a radio of similar music goes on from the last track. Saved for your account: your other devices follow it.</small></span>
+            <input type="checkbox" id="set-autoplay" checked>
+          </label>
           <a class="m-settings-row m-set-link" id="set-multiroom" href="${MULTIROOM_URL}" style="display:none">
             <span class="label">Multi-room <small>Play in step on several devices</small></span>
             <span class="value" aria-hidden="true">›</span>
           </a>
+        </div>
+      </div>
+
+      <div class="m-settings-section">
+        <h3>Apps on this phone</h3>
+        <div class="m-settings-card m-set-apps">
+          <div class="m-set-phone-card" id="m-set-phone-card"></div>
+          <form class="m-set-pw" id="m-set-pw" hidden novalidate>
+            <label class="m-set-pw-field" for="set-pw-login">
+              <span class="label">Your login password</span>
+              <input type="password" id="set-pw-login" class="m-search-input" autocomplete="current-password" aria-describedby="set-pw-hint">
+            </label>
+            <small id="set-pw-hint">The apps sign in with your user name and an app password, never your login password. A new app password replaces the one before: apps signed in with it need the new one.</small>
+            <div class="m-set-pw-keys">
+              <button type="submit" class="m-key" id="set-pw-create">Create</button>
+              <button type="button" class="m-key" id="set-pw-cancel">Cancel</button>
+            </div>
+            <p class="m-set-pw-msg" id="set-pw-msg" role="alert" hidden></p>
+          </form>
+          <div class="m-set-pw-done" id="m-set-pw-done" hidden>
+            <p class="m-set-pw-lead" id="set-pw-lead" tabindex="-1">Your app password — shown only now. Enter it in the app with:</p>
+            <div class="m-set-pw-row"><span class="label">Server</span><code id="set-pw-server"></code></div>
+            <div class="m-set-pw-row"><span class="label">User</span><code id="set-pw-user"></code></div>
+            <div class="m-set-pw-row"><span class="label">Password</span><code id="set-pw-value"></code></div>
+            <div class="m-set-pw-keys">
+              <button type="button" class="m-key" id="set-pw-copy">Copy password</button>
+              <button type="button" class="m-key" id="set-pw-hide">Done</button>
+            </div>
+          </div>
         </div>
       </div>
 
@@ -184,6 +236,14 @@ export function mountSettings(root, ctx) {
   const leveling = root.querySelector('#set-leveling');
   leveling.value = Player.replayGainMode || 'album';
   leveling.addEventListener('change', () => Player.setReplayGainMode(leveling.value));
+  const levelTags = root.querySelector('#set-level-tags');
+  levelTags.checked = Player.levelTags !== false;
+  levelTags.addEventListener('change', () => Player.setLevelTags?.(levelTags.checked));
+  // Open on: Home / The last list (open_on.js — the browser-local
+  // ``sb_open_on``, the same key the desktop page reads).
+  const openOn = root.querySelector('#set-open-on');
+  openOn.value = readOpenOn();
+  openOn.addEventListener('change', () => { openOn.value = writeOpenOn(openOn.value); });
   const qsync = root.querySelector('#set-queue-sync');
   const qsyncRow = root.querySelector('#set-queue-sync-row');
   qsync.checked = Player.queueSync;
@@ -257,6 +317,142 @@ export function mountSettings(root, ctx) {
   fetch('/api/ui-config').then((r) => (r.ok ? r.json() : null)).catch(() => null)
     .then((cfg) => paintMultiroomEntries(multiroomOn(cfg), [mrRow]));
 
+  // Autoplay (the account's ``autoplay`` pref, through radio_session.js — the
+  // desktop's Settings › Playback has the same box; the notice's Turn off
+  // unticks it: ``sb:autoplay-changed``).
+  const autoplay = root.querySelector('#set-autoplay');
+  const paintAutoplay = () => { const RS = radioSession(); if (RS) autoplay.checked = RS.autoplay !== false; };
+  autoplay.addEventListener('change', async () => {
+    const RS = radioSession();
+    if (!RS) return;
+    const want = autoplay.checked;
+    const ok = await RS.setAutoplay(want);
+    if (!ok) ctx.toast('Not saved: no connection. Autoplay follows it on this page only.', 'error');
+    else ctx.toast(want ? 'Autoplay on: similar music goes on when the queue runs out.'
+                        : 'Autoplay off: the music stops when the queue runs out.');
+  });
+  document.addEventListener('sb:autoplay-changed', paintAutoplay);
+  paintAutoplay();
+  radioSession()?.loadPrefs?.().then(paintAutoplay, () => {});
+
+  // Apps on this phone (phone_card.js): the server address to type into an
+  // app (phoneAppAddress: the Public address, else this page's own — no QR
+  // code, the card is on the phone), the Subsonic apps, and "Create an app password"
+  // (app_password.js: the login password asked, the new one shown once).
+  const cardEl = root.querySelector('#m-set-phone-card');
+  const pwForm = root.querySelector('#m-set-pw');
+  const pwLogin = root.querySelector('#set-pw-login');
+  const pwMsg = root.querySelector('#set-pw-msg');
+  const pwCreate = root.querySelector('#set-pw-create');
+  const pwDone = root.querySelector('#m-set-pw-done');
+  const pwValue = root.querySelector('#set-pw-value');
+  let _target = { url: null };
+  let _addr = null;
+  let _pwOpener = null;
+  function paintCard(cfg) {
+    _target = phoneTarget({ publicUrl: cfg && cfg.public_url, origin: location.origin, isAdmin: !!Auth.isAdmin });
+    _addr = phoneAppAddress({ publicUrl: cfg && cfg.public_url, origin: location.origin });
+    renderPhoneCard(cardEl, {
+      target: _target,
+      appAddress: _addr,
+      canCreatePassword: !(cfg && cfg.can_create_app_password === false),
+      onCreatePassword: (btn) => {
+        _pwOpener = btn;
+        hidePassword();
+        pwMsg.hidden = true;
+        pwForm.hidden = false;
+        pwLogin.value = '';
+        pwLogin.focus();
+      },
+    });
+  }
+  function hidePassword() {
+    pwValue.textContent = '';
+    pwDone.hidden = true;
+  }
+  function closeForm() {
+    pwLogin.value = '';
+    pwForm.hidden = true;
+    pwMsg.hidden = true;
+    try { _pwOpener?.focus?.(); } catch (_) { /* gone */ }
+  }
+  pwForm.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    if (pwCreate.disabled) return;
+    const login = pwLogin.value;
+    if (!login) {
+      pwMsg.textContent = 'Enter your login password first.';
+      pwMsg.hidden = false;
+      pwLogin.focus();
+      return;
+    }
+    const pw = generateAppPassword();
+    pwCreate.disabled = true;
+    pwCreate.setAttribute('aria-busy', 'true');
+    const r = await setAppPassword(pw, login);
+    pwCreate.disabled = false;
+    pwCreate.removeAttribute('aria-busy');
+    if (!r.ok) {
+      pwMsg.textContent = r.status === 403 ? 'That login password is not right.' : (r.error || 'Could not save the app password.');
+      pwMsg.hidden = false;
+      pwLogin.select?.();
+      return;
+    }
+    pwLogin.value = '';
+    pwForm.hidden = true;
+    pwMsg.hidden = true;
+    root.querySelector('#set-pw-server').textContent = _addr || _target.url || location.origin;
+    // (the reply's ``user``: the account — its name)
+    const who = (r.user && typeof r.user === 'object') ? r.user.username : r.user;
+    root.querySelector('#set-pw-user').textContent = who || (Auth.user && Auth.user.username) || '';
+    pwValue.textContent = pw;
+    pwDone.hidden = false;
+    root.querySelector('#set-pw-lead').focus();
+  });
+  root.querySelector('#set-pw-cancel').addEventListener('click', closeForm);
+  root.querySelector('#set-pw-hide').addEventListener('click', () => {
+    hidePassword();
+    try { _pwOpener?.focus?.(); } catch (_) { /* gone */ }
+  });
+  root.querySelector('#set-pw-copy').addEventListener('click', async () => {
+    const v = pwValue.textContent;
+    if (!v) return;
+    try {
+      await navigator.clipboard.writeText(v);
+      ctx.toast('App password copied.');
+    } catch (_) {
+      // (no clipboard here — an http page: the text selected instead)
+      try {
+        const range = document.createRange();
+        range.selectNodeContents(pwValue);
+        const sel = getSelection();
+        sel.removeAllRanges();
+        sel.addRange(range);
+      } catch (__) { /* nothing more */ }
+      ctx.toast('Copy the selected password by hand.');
+    }
+  });
+  paintCard(null);
+  (window.__sbConfigP || Promise.reject()).catch(() => null).then(paintCard);
+  // An app password is shown once: out of the page as soon as Settings is
+  // left (views stay mounted, only hidden), and with the login password typed.
+  function forgetPassword() {
+    hidePassword();
+    pwLogin.value = '';
+    pwForm.hidden = true;
+    pwMsg.hidden = true;
+  }
+  root.addEventListener('viewinactive', forgetPassword);
+  // Another account signed in on this page: nothing of the last one's, and the
+  // card as this account's ui-config has it (its own "can create" flag).
+  document.addEventListener('sb:user-changed', () => {
+    forgetPassword();
+    paintCard(null);
+    fetch('/api/ui-config').then((r) => (r.ok ? r.json() : null)).catch(() => null).then((cfg) => {
+      if (cfg) paintCard(cfg);
+    });
+  });
+
   async function refresh() {
     try {
       const [hRes, cRes, dRes] = await Promise.all([
@@ -302,6 +498,7 @@ export function mountSettings(root, ctx) {
 
   root.addEventListener('viewactive', () => {
     keepScreen.value = readKeep();
+    paintAutoplay();
     Offline.refresh().finally(paintOffline);
     shufReplay.checked = Player.shuffleReplaysPlayed;
     qsync.checked = Player.queueSync;

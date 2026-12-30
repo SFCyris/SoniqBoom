@@ -43,12 +43,15 @@ const TABLE = [
 
 for (const [format, genre, lyrics, scene, voices, piano] of TABLE) {
   test(`${format}${genre.length ? ' (' + genre.join(' ') + ')' : ''}: the right tabs`, () => {
-    assert.deepEqual(row(format, genre), { info: true, lyrics, scene, voices, piano });
+    // Tags: regular audio only (a Standard MIDI file has lyrics but no tags tab).
+    const tags = lyrics && !/MIDI/.test(format);
+    assert.deepEqual(row(format, genre), { info: true, lyrics, tags, scene, voices, piano });
   });
 }
 
 test('a station: no retro tabs', () => {
   const t = tiTabs({ format: 'MP3', station: true, title: 'FM' });
   assert.equal(t.scene, false); assert.equal(t.voices, false); assert.equal(t.piano, false);
+  assert.equal(t.tags, false);
   assert.equal(voicesKind({ format: 'SID', station: true }), '');
 });

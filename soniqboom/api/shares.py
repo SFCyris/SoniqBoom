@@ -494,20 +494,31 @@ def valid_host(host: str) -> bool:
 _BASE_RE = re.compile(r"https?://[A-Za-z0-9.\-\[\]:]+(/[A-Za-z0-9._~\-/]*)?")
 
 
+def external_base() -> str:
+    """The external address in use, without a trailing slash: ``share_base_url``
+    in SoniqBoom.conf, while Settings › Services › External access is on
+    (``external_access``) and it is a valid http(s) address; else ""."""
+    try:
+        from soniqboom.config import _CONF_PATH, _load_conf
+        conf = _load_conf(_CONF_PATH)
+        base = str(conf.get("share_base_url") or "").strip()
+    except Exception:                                       # noqa: BLE001
+        return ""
+    if conf.get("external_access") is False or not _BASE_RE.fullmatch(base):
+        return ""
+    return base.rstrip("/")
+
+
 def public_base(request: Request) -> str:
-    """The address share links start with: ``share_base_url`` in
-    SoniqBoom.conf when set, else this request's own ``Host`` (validated as
+    """The address share links start with: the external address when one is in
+    use (``external_base``), else this request's own ``Host`` (validated as
     host[:port]) and scheme.  ``X-Forwarded-Host`` is never read (any client
     can send it); the scheme is the one uvicorn settled — it applies
     ``X-Forwarded-Proto`` only from a trusted proxy (``FORWARDED_ALLOW_IPS``).
     A proxy that changes the Host header needs ``share_base_url``."""
-    try:
-        from soniqboom.config import _CONF_PATH, _load_conf
-        conf = str(_load_conf(_CONF_PATH).get("share_base_url") or "").strip()
-    except Exception:                                       # noqa: BLE001
-        conf = ""
-    if conf and _BASE_RE.fullmatch(conf):
-        return conf.rstrip("/")
+    base = external_base()
+    if base:
+        return base
     scheme = "https" if request.url.scheme in ("https", "wss") else "http"
     host = (request.headers.get("host") or "").strip()
     if not valid_host(host):

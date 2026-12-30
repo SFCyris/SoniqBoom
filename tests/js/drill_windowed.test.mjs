@@ -17,6 +17,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, resolve } from 'node:path';
+import { scopeTrackParams } from '../../soniqboom/frontend/js/scope_key.js';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const SRC = readFileSync(resolve(HERE, '../../soniqboom/frontend/js/library.js'), 'utf8');
@@ -36,10 +37,15 @@ const { drillPageParams, drillIsWhole, DRILL_ARRAY_MAX } =
 const optional = (fn) => { try { return fn(); } catch (_) { return ''; } };
 
 // _openExactDrill with the page around it stubbed: ``api(path, q)`` answers.
-function harness(api, saved = {}) {
-  const env = { calls: [], rendered: null, installed: null, reload: null, painted: 0, sorted: null, ls: { ...saved } };
-  const make = new Function('env', 'API', `
+function harness(api, saved = {}, scope = 'all') {
+  const env = { calls: [], rendered: null, installed: null, reload: null, painted: 0, sorted: null, ls: { ...saved }, scoped: [] };
+  const make = new Function('env', 'API', 'scopeTrackParams', `
     const localStorage = { getItem: (k) => (k in env.ls ? env.ls[k] : null) };
+    // (the View: UX8 R4 — a drill follows the account's scope)
+    const ViewScope = { ready: () => Promise.resolve(${JSON.stringify(scope)}) };
+    let _drillScopeNext = null;
+    function _drillIn(sc, fn) { const was = _drillScopeNext; _drillScopeNext = sc; try { return fn(); } finally { _drillScopeNext = was; } }
+    function _noteScopedEntry(gen, again) { env.scoped.push(gen); }
     const CHUNK_SIZE = 2000;
     const WINDOWED_SORT_KEYS = new Set(['title', 'artist', 'album_artist', 'album', 'year', 'duration', 'format']);
     let _browseNavGen = 1, _reloadingView = false, currentTracks = [], _vsStart = 0, _vsEnd = 0;
@@ -55,17 +61,19 @@ function harness(api, saved = {}) {
     }
     function _installWindowedStore(store, total, sortBy, sortOrder, o) { env.installed = { store, total, sortBy, sortOrder, o, label: _windowedLabel }; currentTracks = store; _browseNavGen++; }
     function _paintSortIndicator() { env.painted++; }
-    function _setViewReload(key, fn, o) { env.reload = { key, fn, resort: o && o.resort }; }
+    function _setViewReload(key, fn, o) { env.reload = { key, fn, resort: o && o.resort, scoped: !!(o && o.scoped) }; }
     ${region('exact-drill')}
     ${optional(() => fnSrc('_savedSort'))}
+    ${fnSrc('_scopedDrill')}
     ${fnSrc('_openExactDrill')}
     return {
       open: (d, sort) => _openExactDrill(_browseNavGen, d, sort),
       openStale: (d) => { const g = _browseNavGen; _browseNavGen++; return _openExactDrill(g, d, null); },
       state: () => ({ sortKey, sortAsc, filter: _windowedFilter, gen: _browseNavGen }),
+      inScope: (sc, fn) => _drillIn(sc, fn),
     };
   `);
-  const h = make(env, (path, q) => { env.calls.push([path, { ...q }]); return Promise.resolve(api(path, q)); });
+  const h = make(env, (path, q) => { env.calls.push([path, { ...q }]); return Promise.resolve(api(path, q)); }, scopeTrackParams);
   return { h, env };
 }
 const rows = (n, at = 0) => Array.from({ length: n }, (_, i) => ({ id: `t${at + i}`, title: `T${String(at + i).padStart(5, '0')}`, track_number: (i % 9) + 1 }));
@@ -287,5 +295,65 @@ test('a composer page reads every tune in the platform order, page by page', asy
   pages.length = 0;
   assert.equal((await make(10)('X', first.slice(0, 10), 10)).length, 10);
   assert.deepEqual(pages, []);
-  assert.match(fnSrc('showComposer'), /_composerRest\(name, first, page\.count \|\| 0, \(\) => _gen === _browseNavGen\)/);
+  assert.match(fnSrc('showComposer'), /_composerRest\(name, first, page\.count \|\| 0, \(\) => _gen === _browseNavGen, sq\)/);
+  // (UX8 R4) the View's scope: every page asks with it
+  pages.length = 0;
+  const seen = [];
+  const scoped = new Function('API', `
+    const _DRILL_LIMIT = 2000;
+    ${SRC.match(/function _composerPage\([^)]*\) \{[\s\S]*?\n\}/)[0]}
+    ${SRC.match(/const _COMPOSER_MAX = \d+;/)[0]}
+    ${fnSrc('_restPages')}
+    ${fnSrc('_composerRest')}
+    return { rest: _composerRest, page: _composerPage };
+  `)((path, q) => {
+    seen.push(q.q);
+    const n = Math.max(0, Math.min(q.limit, 4500 - q.offset));
+    return Promise.resolve(Array.from({ length: n }, (_, i) => ({ id: q.offset + i })));
+  });
+  assert.equal(scoped.page('Hubbard', 0, 'source:local,share').q, 'source:local,share');
+  assert.equal('q' in scoped.page('Hubbard', 0), false);
+  all = await scoped.rest('Hubbard', first, 4500, () => true, 'source:collection');
+  assert.equal(all.length, 4500);
+  assert.deepEqual(seen, ['source:collection', 'source:collection']);
+});
+
+// UX8 R4 (lead decision): a list opened from a scoped list follows the View —
+// the drill's predicates AND the scope's ``q``; All: unchanged; a chip's drill
+// (the chips' list is not the View's) stays unscoped.
+test('a drill follows the View: My music / Online add the scope q, All and a chip do not', async () => {
+  const api = (path, q) => (path === '/tracks/count' ? { count: 3, visible: 3 } : rows(3));
+  for (const [scope, want] of [['mine', 'source:local,share'], ['online', 'source:collection']]) {
+    const { h, env } = harness(api, {}, scope);
+    assert.equal(await h.open(drill()), true);
+    for (const [, q] of env.calls) {
+      assert.equal(q.genre, 'Chiptune');
+      assert.equal(q.q, want, `${scope}: ${JSON.stringify(q)}`);
+    }
+    assert.equal(env.reload.key, `genre\0Chiptune\0@${scope}`);
+    assert.equal(env.reload.scoped, true);
+    assert.equal(env.scoped.length, 1);
+  }
+  // All: exactly the old requests
+  const all = harness(api, {}, 'all');
+  await all.h.open(drill());
+  for (const [, q] of all.env.calls) assert.equal('q' in q, false);
+  assert.equal(all.env.reload.key, 'genre\0Chiptune');
+  // a chip: its own q only, not scoped, no re-entry on a View change
+  const chip = harness(api, {}, 'mine');
+  await chip.h.open({ key: 'chip\0sid', preds: { q: 'chip:sid' }, label: 'Chip: SID', again: () => {}, unscoped: true });
+  for (const [, q] of chip.env.calls) assert.equal(q.q, 'chip:sid');
+  assert.equal(chip.env.reload.scoped, false);
+  assert.equal(chip.env.scoped.length, 0);
+  // opened from a track the View may leave out (_drillIn 'all'): whole, kept whole, no re-entry
+  const fromRow = harness(api, {}, 'mine');
+  let reopened = null;
+  await fromRow.h.inScope('all', () => fromRow.h.open(drill((s) => { reopened = s; })));
+  for (const [, q] of fromRow.env.calls) assert.equal('q' in q, false);
+  assert.equal(fromRow.env.reload.scoped, false);
+  assert.equal(fromRow.env.scoped.length, 0);
+  // a newer view while the scope was read: nothing asked, nothing drawn
+  const stale = harness(api, {}, 'mine');
+  assert.equal(await stale.h.openStale(drill()), false);
+  assert.deepEqual(stale.env.calls, []);
 });

@@ -1,0 +1,592 @@
+{
+ "v": 1,
+ "scope": "all",
+ "scopes": {
+  "mine": 87883,
+  "online": 447835,
+  "all": 535718
+ },
+ "day": "12-21",
+ "added_week": 25,
+ "plays": 12,
+ "warming": false,
+ "rows": [
+  {
+   "id": "continue",
+   "items": [
+    {
+     "k": "album",
+     "album": "Final Fantasy Crystal Chronicles",
+     "album_artist": "Kumi Tanioka",
+     "artist": "Kumi Tanioka",
+     "count": 19,
+     "track_id": "t-flac-1",
+     "format": "FLAC"
+    },
+    {
+     "k": "composer",
+     "name": "Rob Hubbard",
+     "count": 96,
+     "track_id": "t-sid-1"
+    },
+    {
+     "k": "folder",
+     "path": "/music/mods",
+     "name": "mods",
+     "count": 42,
+     "track_id": "t-mod-2"
+    },
+    {
+     "k": "album",
+     "album": "Yume Oibito",
+     "album_artist": "Nobuo Uematsu",
+     "artist": "Nobuo Uematsu",
+     "count": 4,
+     "track_id": "t-mp3-1",
+     "format": "MP3"
+    }
+   ],
+   "more": {
+    "view": "smart",
+    "key": "history"
+   }
+  },
+  {
+   "id": "start",
+   "items": [
+    {
+     "k": "start",
+     "id": "piano",
+     "candidates": [
+      {
+       "id": "t-mod-2",
+       "title": "Space Debris",
+       "artist": "Captain",
+       "album": null,
+       "album_artist": null,
+       "composer": null,
+       "format": "ProTracker",
+       "duration": 401.0,
+       "year": null,
+       "genre": [
+        "Module"
+       ],
+       "path": "/music/mods/space_debris.mod",
+       "source": "local"
+      },
+      {
+       "id": "t-sid-1",
+       "title": "Monty on the Run",
+       "artist": "Rob Hubbard",
+       "album": null,
+       "album_artist": null,
+       "composer": null,
+       "format": "SID",
+       "duration": 338.0,
+       "year": 1985,
+       "genre": [
+        "C64"
+       ],
+       "path": "hvsc://MUSICIANS/H/Hubbard_Rob/Monty_on_the_Run.sid",
+       "source": "hvsc"
+      }
+     ]
+    },
+    {
+     "k": "start",
+     "id": "voices",
+     "candidates": [
+      {
+       "id": "t-flac-1",
+       "title": "Opening",
+       "artist": "Hiroyuki Sawano",
+       "album": "\"Attack on Titan\" Season 3",
+       "album_artist": null,
+       "composer": null,
+       "format": "FLAC",
+       "duration": 233.0,
+       "year": null,
+       "genre": [],
+       "path": "/music/anime/AoT S3/01 Opening.flac",
+       "source": "local"
+      },
+      {
+       "id": "t-xm-1",
+       "title": "Strobe",
+       "artist": "Purple Motion",
+       "album": null,
+       "album_artist": null,
+       "composer": null,
+       "format": "FastTracker 2",
+       "duration": 312.0,
+       "year": null,
+       "genre": [
+        "Module"
+       ],
+       "path": "/music/mods/strobe.xm",
+       "source": "local"
+      }
+     ]
+    },
+    {
+     "k": "start",
+     "id": "pattern",
+     "candidates": [
+      {
+       "id": "t-mod-2",
+       "title": "Space Debris",
+       "artist": "Captain",
+       "album": null,
+       "album_artist": null,
+       "composer": null,
+       "format": "ProTracker",
+       "duration": 401.0,
+       "year": null,
+       "genre": [
+        "Module"
+       ],
+       "path": "/music/mods/space_debris.mod",
+       "source": "local"
+      }
+     ]
+    },
+    {
+     "k": "start",
+     "id": "scene_radio",
+     "station": {
+      "sid": "scene:slayradio",
+      "name": "SLAY Radio",
+      "homepage": "https://www.slayradio.org/",
+      "tags": "c64, sid remixes",
+      "streams": [
+       {
+        "url": "http://relay4.slayradio.org:8000/",
+        "codec": "MP3",
+        "bitrate": 128
+       }
+      ],
+      "favorite": false
+     }
+    },
+    {
+     "k": "start",
+     "id": "winners",
+     "q": "place:1",
+     "total": 806
+    },
+    {
+     "k": "start",
+     "id": "own",
+     "q": "source:local,share",
+     "total": 87883
+    },
+    {
+     "k": "start",
+     "id": "add_music"
+    }
+   ]
+  },
+  {
+   "id": "radio",
+   "items": [
+    {
+     "k": "mix",
+     "key": "chip:sid",
+     "q": "chip:sid",
+     "total": 64631,
+     "names": [
+      "Rob Hubbard",
+      "Martin Galway",
+      "Ben Daglish"
+     ]
+    },
+    {
+     "k": "mix",
+     "key": "chip:paula",
+     "q": "chip:paula",
+     "total": 98626,
+     "names": [
+      "Jester",
+      "Lizardking",
+      "Moby"
+     ]
+    },
+    {
+     "k": "mix",
+     "key": "chip:spc700,2a03,gameboy,huc6280,ym2612",
+     "q": "chip:spc700,2a03,gameboy,huc6280,ym2612",
+     "total": 45273,
+     "names": [
+      "Koji Kondo",
+      "Yuzo Koshiro"
+     ]
+    },
+    {
+     "k": "stream",
+     "station": {
+      "sid": "scene:slayradio",
+      "name": "SLAY Radio",
+      "homepage": "https://www.slayradio.org/",
+      "tags": "c64, sid remixes",
+      "streams": [
+       {
+        "url": "http://relay4.slayradio.org:8000/",
+        "codec": "MP3",
+        "bitrate": 128
+       }
+      ],
+      "favorite": false
+     }
+    },
+    {
+     "k": "stream",
+     "station": {
+      "sid": "scene:nectarine",
+      "name": "Nectarine Demoscene Radio",
+      "homepage": "https://scenestream.net/",
+      "tags": "demoscene, tracker, chiptune",
+      "streams": [
+       {
+        "url": "https://scenestream.io/necta128.ogg",
+        "codec": "OGG",
+        "bitrate": 128
+       }
+      ],
+      "favorite": false
+     }
+    },
+    {
+     "k": "stream",
+     "station": {
+      "sid": "scene:kohina",
+      "name": "Kohina",
+      "homepage": "https://www.kohina.com/",
+      "tags": "chiptune, old-school",
+      "streams": [
+       {
+        "url": "http://player.kohina.com:8000/radio",
+        "codec": "MP3",
+        "bitrate": 128
+       }
+      ],
+      "favorite": false
+     }
+    }
+   ],
+   "more": {
+    "view": "stations",
+    "tab": "scene"
+   }
+  },
+  {
+   "id": "rediscover",
+   "items": [
+    {
+     "k": "tile",
+     "id": "on_this_day",
+     "total": 20,
+     "play": {
+      "ids": [
+       "t-sid-1",
+       "t-sid-2",
+       "t-mod-1"
+      ]
+     },
+     "names": [
+      "The Party 1992"
+     ],
+     "date": "12-21",
+     "open": null
+    },
+    {
+     "k": "tile",
+     "id": "winners_unplayed",
+     "total": 806,
+     "play": {
+      "q": "place:1 plays:0"
+     },
+     "names": [
+      "Revision",
+      "X",
+      "Assembly"
+     ],
+     "date": null,
+     "open": {
+      "view": "search",
+      "q": "place:1 plays:0"
+     }
+    },
+    {
+     "k": "tile",
+     "id": "forgotten",
+     "total": 31,
+     "play": {
+      "ids": [
+       "t-mod-2",
+       "t-xm-1"
+      ]
+     },
+     "names": [],
+     "date": null,
+     "open": null
+    },
+    {
+     "k": "tile",
+     "id": "more_by",
+     "total": 142,
+     "play": {
+      "q": "composer:\"Matt Gray\",\"Rob Hubbard\" plays:0"
+     },
+     "names": [
+      "Matt Gray",
+      "Rob Hubbard"
+     ],
+     "date": null,
+     "open": null
+    }
+   ]
+  },
+  {
+   "id": "added_mine",
+   "items": [
+    {
+     "k": "album",
+     "album": "\"Attack on Titan\" Season 3",
+     "album_artist": "Hiroyuki Sawano",
+     "artist": "Hiroyuki Sawano",
+     "count": 33,
+     "track_id": "t-flac-1",
+     "format": "FLAC"
+    },
+    {
+     "k": "album",
+     "album": "\"Thank You!\"",
+     "album_artist": null,
+     "artist": "ITO KANAKO",
+     "count": 29,
+     "track_id": "t-mp3-1",
+     "format": "MP3"
+    },
+    {
+     "k": "folder",
+     "path": "/music/mods",
+     "name": "mods",
+     "count": 42,
+     "track_id": "t-mod-2"
+    }
+   ],
+   "more": {
+    "view": "search",
+    "q": "source:local,share added:<7d"
+   }
+  },
+  {
+   "id": "new_online",
+   "items": [
+    {
+     "k": "track",
+     "track": {
+      "id": "t-mod-1",
+      "title": "Corpsicle",
+      "artist": "#?",
+      "album": null,
+      "album_artist": null,
+      "composer": null,
+      "format": "ProTracker",
+      "duration": 259.0,
+      "year": null,
+      "genre": [
+       "Amiga",
+       "Module"
+      ],
+      "path": "modland://Protracker/#?/corpsicle.mod",
+      "source": "modland"
+     },
+     "badge": "modland",
+     "note": null
+    },
+    {
+     "k": "track",
+     "track": {
+      "id": "t-adl-1",
+      "title": "$pleen",
+      "artist": "Hannes Seifert",
+      "album": null,
+      "album_artist": null,
+      "composer": null,
+      "format": "AdLib",
+      "duration": 188.0,
+      "year": null,
+      "genre": [],
+      "path": "modland://AdLib/Hannes Seifert/spleen.d00",
+      "source": "modland"
+     },
+     "badge": "modland",
+     "note": null
+    },
+    {
+     "k": "track",
+     "track": {
+      "id": "t-sid-2",
+      "title": "Commando",
+      "artist": "Rob Hubbard",
+      "album": null,
+      "album_artist": null,
+      "composer": null,
+      "format": "SID",
+      "duration": 285.0,
+      "year": 1985,
+      "genre": [
+       "C64"
+      ],
+      "path": "hvsc://MUSICIANS/H/Hubbard_Rob/Commando.sid",
+      "source": "hvsc"
+     },
+     "badge": "hvsc",
+     "note": null
+    }
+   ],
+   "hint": {
+    "collection": "Modland",
+    "count": 989,
+    "days": 7
+   },
+   "more": {
+    "view": "search",
+    "q": "source:collection added:<7d"
+   }
+  },
+  {
+   "id": "most_played",
+   "has_more": true,
+   "items": [
+    {
+     "k": "track",
+     "track": {
+      "id": "t-mod-2",
+      "title": "Space Debris",
+      "artist": "Captain",
+      "album": null,
+      "album_artist": null,
+      "composer": null,
+      "format": "ProTracker",
+      "duration": 401.0,
+      "year": null,
+      "genre": [
+       "Module"
+      ],
+      "path": "/music/mods/space_debris.mod",
+      "source": "local"
+     },
+     "badge": null,
+     "note": {
+      "plays": 9
+     }
+    },
+    {
+     "k": "track",
+     "track": {
+      "id": "t-xm-1",
+      "title": "Strobe",
+      "artist": "Purple Motion",
+      "album": null,
+      "album_artist": null,
+      "composer": null,
+      "format": "FastTracker 2",
+      "duration": 312.0,
+      "year": null,
+      "genre": [
+       "Module"
+      ],
+      "path": "/music/mods/strobe.xm",
+      "source": "local"
+     },
+     "badge": null,
+     "note": {
+      "plays": 5
+     }
+    },
+    {
+     "k": "track",
+     "track": {
+      "id": "t-flac-1",
+      "title": "Opening",
+      "artist": "Hiroyuki Sawano",
+      "album": "\"Attack on Titan\" Season 3",
+      "album_artist": null,
+      "composer": null,
+      "format": "FLAC",
+      "duration": 233.0,
+      "year": null,
+      "genre": [],
+      "path": "/music/anime/AoT S3/01 Opening.flac",
+      "source": "local"
+     },
+     "badge": null,
+     "note": {
+      "plays": 2
+     }
+    }
+   ],
+   "more": {
+    "view": "smart",
+    "key": "most-played"
+   }
+  },
+  {
+   "id": "top_rated",
+   "items": [
+    {
+     "k": "track",
+     "track": {
+      "id": "t-xm-1",
+      "title": "Strobe",
+      "artist": "Purple Motion",
+      "album": null,
+      "album_artist": null,
+      "composer": null,
+      "format": "FastTracker 2",
+      "duration": 312.0,
+      "year": null,
+      "genre": [
+       "Module"
+      ],
+      "path": "/music/mods/strobe.xm",
+      "source": "local"
+     },
+     "badge": null,
+     "note": {
+      "rating": 5
+     }
+    },
+    {
+     "k": "track",
+     "track": {
+      "id": "t-mp3-1",
+      "title": "Track 7",
+      "artist": "ITO KANAKO",
+      "album": "\"Thank You!\"",
+      "album_artist": null,
+      "composer": null,
+      "format": "MP3",
+      "duration": 270.0,
+      "year": null,
+      "genre": [],
+      "path": "/music/misc/track7.mp3",
+      "source": "local"
+     },
+     "badge": null,
+     "note": {
+      "rating": 4
+     }
+    }
+   ],
+   "more": {
+    "view": "smart",
+    "key": "top-rated"
+   }
+  }
+ ],
+ "empty": [],
+ "notices": []
+}

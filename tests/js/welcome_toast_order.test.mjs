@@ -112,17 +112,19 @@ test('a gate that fails still lets the offer show; no gate: at once', async (t) 
 test('app.js: the gate opens once the logo is over and the first-run guide is closed', () => {
   const app = read('js/app.js');
   assert.match(app, /Player\.setOfferGate\?\.\(\(\) => _bootGuide\);/);
-  const close = app.slice(app.indexOf('function _closeWelcome() {'), app.indexOf('function _maybeShowFirstRunWelcome()'));
+  const close = app.slice(app.indexOf('function _closeWelcome() {'), app.indexOf('function _maybeShowFirstRunWelcome(cfg = null)'));
   assert.match(close, /document\.dispatchEvent\(new CustomEvent\('sb:welcome-closed'\)\);/);
-  const maybe = app.slice(app.indexOf('function _maybeShowFirstRunWelcome() {'));
+  const maybe = app.slice(app.indexOf('function _maybeShowFirstRunWelcome(cfg = null) {'));
   const body = maybe.slice(0, maybe.indexOf('\n}\n'));
   // (not while the page opened at a Settings address: app.js _bootSettingsLink)
   assert.match(body, /if \(!seen && !_bootSettingsLink\) _openWelcome\(\);/);
   assert.match(body, /document\.addEventListener\('sb:welcome-closed', \(\) => _bootGuideDone\(\), \{ once: true \}\);/);
   assert.match(body, /\} else \{\s*_bootGuideDone\(\);/);
+  // (a server's first start replaces the guide — and still opens the gate)
+  assert.match(body, /if \(cfg && cfg\.first_run === true\) \{ _bootGuideDone\(\); _homeForFirstRun\(\); return; \}/);
   // every way the logo ends (no logo, its end, an early input) goes through it
   const intro = app.slice(app.indexOf('// ── Startup intro animation'), app.indexOf('// ── Init ──'));
-  assert.match(intro, /if \(_bootSettingsLink \|\| !introWanted\(cfg, window\)\) \{ _maybeShowFirstRunWelcome\(\); return; \}/);
+  assert.match(intro, /if \(_bootSettingsLink \|\| !introWanted\(cfg, window\)\) \{ _maybeShowFirstRunWelcome\(cfg\); return; \}/);
   assert.match(intro, /overlay\.remove\(\);[\s\S]{0,200}setTimeout\(_maybeShowFirstRunWelcome, 0\);/);
 });
 

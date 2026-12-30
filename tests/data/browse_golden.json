@@ -1,0 +1,272 @@
+{
+ "hashes": {
+  "album_artists:ex:0": "6c41669ddb1c2b2a0c9ce391e1b90bc6850854bbf6931031c9b9794fe88db23e",
+  "album_artists:ex:1": "6c41669ddb1c2b2a0c9ce391e1b90bc6850854bbf6931031c9b9794fe88db23e",
+  "album_artists:none:0": "6c41669ddb1c2b2a0c9ce391e1b90bc6850854bbf6931031c9b9794fe88db23e",
+  "album_artists:none:1": "6c41669ddb1c2b2a0c9ce391e1b90bc6850854bbf6931031c9b9794fe88db23e",
+  "albums:ex:0": "e6f476659d8e6c5bb90364e4c72e17d8bd7faddb1bbbbad30ef98412115947f6",
+  "albums:ex:1": "1849b4f9c53bc9d6958cd65faa45078658718e395cf1a1b67081d050ee5940b5",
+  "albums:none:0": "85461f257bdded6cb089e16b751c127a3c08d770b300559b53189d39dd1b0419",
+  "albums:none:1": "24df7377dbbd054600a18717982dec787e4781d58f00119140ebc01504311f19",
+  "albums_a:ex:0": "3f2b3a462f1ac1e3cb25789ff9637af778d5a2304096bbe60d9c6fae3ae0489b",
+  "albums_a:ex:1": "05e37acb832afe8e4f0040b625c16dd6ef6de68a3ee5cab513751e26cb55d588",
+  "albums_a:none:0": "3f2b3a462f1ac1e3cb25789ff9637af778d5a2304096bbe60d9c6fae3ae0489b",
+  "albums_a:none:1": "05e37acb832afe8e4f0040b625c16dd6ef6de68a3ee5cab513751e26cb55d588",
+  "albums_aa:ex:0": "a87ba46cc35867ee132b348b36bfa02317f71f5bba77d12353cc386d72715e38",
+  "albums_aa:ex:1": "a87ba46cc35867ee132b348b36bfa02317f71f5bba77d12353cc386d72715e38",
+  "albums_aa:none:0": "a87ba46cc35867ee132b348b36bfa02317f71f5bba77d12353cc386d72715e38",
+  "albums_aa:none:1": "a87ba46cc35867ee132b348b36bfa02317f71f5bba77d12353cc386d72715e38",
+  "artists:ex:0": "9c5ff5d8061ef22f2ee8a22017c4fc3a9571c8f1160a99777231f58ba1598054",
+  "artists:ex:1": "9e31dd2ba4eaba5fd1469d4dd180e48b8cb5fb67da094f18cecca3e17504832b",
+  "artists:none:0": "33deb0b63f87b099394bcd19a92065321b3f07c78e85cc1573f79a3069af2bc9",
+  "artists:none:1": "90dffe5c99dd37afcc4bafa9e3630984e13754b7ae0490cfe416290fbd707dc8",
+  "dlna:music/albums": "cc583d72f954d11643e883c3ddfe6bdee532e1af899e78837dab94b8198f44b9",
+  "dlna:music/artists": "26e5d0fda8a4ed88fd6d7dd0f1cca4c77947957cb9cf535d3dba73bca077e666",
+  "dlna:music/genres": "6c61b1fccf353d4ecd0c30c826231141678b2bfa8cbac3ee2d7babfef275f712",
+  "facet_composer:ex:0": "e85f329029b4daa789a435767b7a62248fd38f8d65f840e17a5fc4a3e132e77b",
+  "facet_composer:ex:1": "e85f329029b4daa789a435767b7a62248fd38f8d65f840e17a5fc4a3e132e77b",
+  "facet_composer:none:0": "128d8c1eef70b49c6d3f5da95cad4e0551d75e0b38be72149c91a3d0e16d8ca9",
+  "facet_composer:none:1": "128d8c1eef70b49c6d3f5da95cad4e0551d75e0b38be72149c91a3d0e16d8ca9",
+  "facet_game:ex:0": "3d7fe4eab813e2d77efcf5ad78f6d4e47584a0bd6a31060dc0d8963d40ed5f15",
+  "facet_game:ex:1": "3d7fe4eab813e2d77efcf5ad78f6d4e47584a0bd6a31060dc0d8963d40ed5f15",
+  "facet_game:none:0": "3d7fe4eab813e2d77efcf5ad78f6d4e47584a0bd6a31060dc0d8963d40ed5f15",
+  "facet_game:none:1": "3d7fe4eab813e2d77efcf5ad78f6d4e47584a0bd6a31060dc0d8963d40ed5f15",
+  "facet_party:ex:0": "155a19e3cbaf59d8c6111806aeb47f4a63ebade2879d1259b4ba1a63a11c3912",
+  "facet_party:ex:1": "155a19e3cbaf59d8c6111806aeb47f4a63ebade2879d1259b4ba1a63a11c3912",
+  "facet_party:none:0": "155a19e3cbaf59d8c6111806aeb47f4a63ebade2879d1259b4ba1a63a11c3912",
+  "facet_party:none:1": "155a19e3cbaf59d8c6111806aeb47f4a63ebade2879d1259b4ba1a63a11c3912",
+  "facet_platform:ex:0": "141e4f578dc5351b6bb70413a5d65198084193f0d94990dad351c665995e0bb7",
+  "facet_platform:ex:1": "141e4f578dc5351b6bb70413a5d65198084193f0d94990dad351c665995e0bb7",
+  "facet_platform:none:0": "0cad32a778f624232021b2a90350c20a882e91fab117875762ddf6a465c5cb14",
+  "facet_platform:none:1": "0cad32a778f624232021b2a90350c20a882e91fab117875762ddf6a465c5cb14",
+  "genres:ex:0": "d3a7f7670cb0ce5be3d6ace9f9169aefe196a14609af1a1a9fc13389675522da",
+  "genres:ex:1": "aceead17000bb62c2299f2ee156402456a6aca01d851ce6a6a54eb7f0b7fe0ee",
+  "genres:none:0": "ca7f16d0b478255303d101120fca20dae154b66752fed066fd0bf2baad503909",
+  "genres:none:1": "c7dae1591b64f66adae57dc23f55aac0b62281ca98a61c038fa69c7072d0510c",
+  "scene_group:ex:0": "fe0269126c1efb48680c1cf77764d95fb6ba7083d9fec34cb2d1ec5aadd2473e",
+  "scene_group:ex:1": "fe0269126c1efb48680c1cf77764d95fb6ba7083d9fec34cb2d1ec5aadd2473e",
+  "scene_group:none:0": "fe0269126c1efb48680c1cf77764d95fb6ba7083d9fec34cb2d1ec5aadd2473e",
+  "scene_group:none:1": "fe0269126c1efb48680c1cf77764d95fb6ba7083d9fec34cb2d1ec5aadd2473e",
+  "subsonic:getAlbumList2:alpha": "7a8785a64fe10dc4886df5527617747d33f67987044aff037c7b04bf4a9945a7",
+  "subsonic:getAlbumList2:genre": "fc9abeabca4cfb804c10e4cc706855eb1c61594b039c96687d67cf11d8b90342",
+  "subsonic:getAlbumList2:newest": "c90f4bfcef23569fd6aba7746a9f93e402f1612e436ab08efb82a3c044459133",
+  "subsonic:getArtists": "3115d9ccc3779a7539d2f4f13feb557c0c8f60084df3349b8e00e7e558b4b630",
+  "subsonic:getGenres": "01548cfa530c24575bba6355c5578f7b9eedee36bc94bf3cd9810afcb4141807",
+  "subsonic:getIndexes": "b5fabd3c7da73e0a1e2977f26b0e0b68da08bfd3204a4cfaddc383fba762bb59",
+  "untagged_album:ex:0": "19581e27de7ced00ff1ce50b2047e7a567c76b1cbaebabe5ef03f7c3017bb5b7",
+  "untagged_album:ex:1": "19581e27de7ced00ff1ce50b2047e7a567c76b1cbaebabe5ef03f7c3017bb5b7",
+  "untagged_album:none:0": "6b51d431df5d7f141cbececcf79edf3dd861c3b4069f0b11661a3eefacbba918",
+  "untagged_album:none:1": "6b51d431df5d7f141cbececcf79edf3dd861c3b4069f0b11661a3eefacbba918",
+  "untagged_album_artist:ex:0": "c2356069e9d1e79ca924378153cfbbfb4d4416b1f99d41a2940bfdb66c5319db",
+  "untagged_album_artist:ex:1": "535fa30d7e25dd8a49f1536779734ec8286108d115da5045d77f3b4185d8f790",
+  "untagged_album_artist:none:0": "59e19706d51d39f66711c2653cd7eb1291c94d9b55eb14bda74ce4dc636d015a",
+  "untagged_album_artist:none:1": "670671cd97404156226e507973f2ab8330d3022ca96e0c93bdbdb320c41adcaf",
+  "untagged_artist:ex:0": "6b86b273ff34fce19d6b804eff5a3f5747ada4eaa22f1d49c01e52ddb7875b4b",
+  "untagged_artist:ex:1": "6b86b273ff34fce19d6b804eff5a3f5747ada4eaa22f1d49c01e52ddb7875b4b",
+  "untagged_artist:none:0": "6b86b273ff34fce19d6b804eff5a3f5747ada4eaa22f1d49c01e52ddb7875b4b",
+  "untagged_artist:none:1": "6b86b273ff34fce19d6b804eff5a3f5747ada4eaa22f1d49c01e52ddb7875b4b",
+  "untagged_genre:ex:0": "6b86b273ff34fce19d6b804eff5a3f5747ada4eaa22f1d49c01e52ddb7875b4b",
+  "untagged_genre:ex:1": "6b86b273ff34fce19d6b804eff5a3f5747ada4eaa22f1d49c01e52ddb7875b4b",
+  "untagged_genre:none:0": "6b86b273ff34fce19d6b804eff5a3f5747ada4eaa22f1d49c01e52ddb7875b4b",
+  "untagged_genre:none:1": "6b86b273ff34fce19d6b804eff5a3f5747ada4eaa22f1d49c01e52ddb7875b4b",
+  "visible:ex:0": "624b60c58c9d8bfb6ff1886c2fd605d2adeb6ea4da576068201b6c6958ce93f4",
+  "visible:ex:1": "35135aaa6cc23891b40cb3f378c53a17a1127210ce60e125ccf03efcfdaec458",
+  "visible:none:0": "86e50149658661312a9e0b35558d84f6c6d3da797f552a9657fe0558ca40cdef",
+  "visible:none:1": "c6f3ac57944a531490cd39902d0f777715fd005efac9a30622d5f5205e7f6894",
+  "web:genres": "e34f297715c026dc2119f1b7c6292371720d9d03a9e85f1ac422d2faa60453fc",
+  "web:genres:etag": "6c1650d134a19c32b8586a0b9e6375831cba569293b6d2b4353dd0961e451676",
+  "years:ex:0": "305ee7c3608d5e204f9ee0c92e32c8ce8a208fe43db6bffae8f53ce2c4b56520",
+  "years:ex:1": "a9d25661fe77a4e2b9012a06821d30c71465d0d27d6e2c6e3f45ec40ec48ba1c",
+  "years:none:0": "0971fcd2dec93d3545622d210b9e463697b23e560f2891aa0336eaf49a2076ee",
+  "years:none:1": "431c2fb2527aa475d489adc477901151d8149210c780bff0fca19d941cc6c6e2"
+ },
+ "samples": {
+  "artists:ex:1": [
+   {
+    "artist": "!cyke",
+    "count": 1
+   },
+   {
+    "artist": "$4753",
+    "count": 1
+   },
+   {
+    "artist": "abba",
+    "count": 1
+   },
+   {
+    "artist": "Band A",
+    "count": 5
+   },
+   {
+    "artist": "Band B",
+    "count": 3
+   },
+   {
+    "artist": "Martin Galway",
+    "count": 6
+   },
+   {
+    "artist": "Prince",
+    "count": 1
+   },
+   {
+    "artist": "Rob Hubbard",
+    "count": 3
+   },
+   {
+    "artist": "Share Artist",
+    "count": 3
+   },
+   {
+    "artist": "Zed",
+    "count": 1
+   },
+   {
+    "artist": "Ångström",
+    "count": 2
+   },
+   {
+    "artist": "日本",
+    "count": 1
+   }
+  ],
+  "genres:none:0": [
+   {
+    "count": 1,
+    "genre": "#Siden"
+   },
+   {
+    "count": 3,
+    "genre": "Amiga"
+   },
+   {
+    "count": 1,
+    "genre": "Arkanoid"
+   },
+   {
+    "count": 3,
+    "genre": "Commando"
+   },
+   {
+    "count": 5,
+    "genre": "Fairlight"
+   },
+   {
+    "count": 1,
+    "genre": "Funk"
+   },
+   {
+    "count": 4,
+    "genre": "Game"
+   },
+   {
+    "count": 5,
+    "genre": "Hushparty 1995"
+   },
+   {
+    "count": 1,
+    "genre": "J-Pop"
+   },
+   {
+    "count": 2,
+    "genre": "jazz"
+   },
+   {
+    "count": 14,
+    "genre": "Pop"
+   },
+   {
+    "count": 4,
+    "genre": "Rock"
+   },
+   {
+    "count": 3,
+    "genre": "Sanity"
+   },
+   {
+    "count": 5,
+    "genre": "Scene"
+   },
+   {
+    "count": 9,
+    "genre": "SID"
+   },
+   {
+    "count": 4,
+    "genre": "Tracker"
+   }
+  ],
+  "web:genres": [
+   {
+    "count": 1,
+    "genre": "#Siden"
+   },
+   {
+    "count": 3,
+    "genre": "Amiga"
+   },
+   {
+    "count": 1,
+    "genre": "Arkanoid"
+   },
+   {
+    "count": 3,
+    "genre": "Commando"
+   },
+   {
+    "count": 5,
+    "genre": "Fairlight"
+   },
+   {
+    "count": 1,
+    "genre": "Funk"
+   },
+   {
+    "count": 4,
+    "genre": "Game"
+   },
+   {
+    "count": 5,
+    "genre": "Hushparty 1995"
+   },
+   {
+    "count": 1,
+    "genre": "J-Pop"
+   },
+   {
+    "count": 2,
+    "genre": "jazz"
+   },
+   {
+    "count": 14,
+    "genre": "Pop"
+   },
+   {
+    "count": 4,
+    "genre": "Rock"
+   },
+   {
+    "count": 3,
+    "genre": "Sanity"
+   },
+   {
+    "count": 5,
+    "genre": "Scene"
+   },
+   {
+    "count": 9,
+    "genre": "SID"
+   },
+   {
+    "count": 4,
+    "genre": "Tracker"
+   },
+   {
+    "count": 1,
+    "genre": "",
+    "label": "[No Genre]"
+   }
+  ]
+ }
+}
