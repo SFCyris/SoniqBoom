@@ -72,7 +72,8 @@
             <tr><td><code>libopenmpt</code></td><td>tracker modules</td><td>Homebrew; Linux: source (libopenmpt, openmpt123) · C++17 compiler, zlib / mpg123 / Ogg / Vorbis / libsndfile / FLAC headers</td></tr>
             <tr><td><code>uade</code></td><td>AHX and Amiga formats</td><td>Homebrew; Linux: source (uade, bencodetools, libzakalwe) · C compiler, git, bzip2, libao headers</td></tr>
             <tr><td><code>libgme</code></td><td>console chiptunes</td><td>Homebrew; Linux: source · CMake, C++ compiler, zlib headers</td></tr>
-            <tr><td><code>adplay</code></td><td>AdLib / OPL</td><td>Homebrew; Linux: source (AdPlug, adplay) · C++ compiler, libbinio headers. <code>oplvoices</code> against the same AdPlug</td></tr>
+            <tr><td><code>adplay</code></td><td>AdLib / OPL</td><td>Homebrew; Linux: source (AdPlug, adplay) · C++ compiler, libbinio headers</td></tr>
+            <tr><td><code>oplvoices</code></td><td>AdLib / OPL</td><td>Source, with its own AdPlug · C++ compiler, patch, libbinio headers. Without it <code>adplay</code> plays these tunes</td></tr>
             <tr><td><code>psgplay</code>, <code>sc68</code></td><td>Atari ST</td><td><code>psgplay</code>: source. <code>sc68</code>: Homebrew; Linux: source · C compiler, automake, zlib headers. <code>sc68render</code> from sc68's sources (Logic Pro export)</td></tr>
             <tr><td><code>zxtune123</code></td><td>PSF family, S98, Farbrausch V2, ZX Spectrum trackers, MED 2–4, VGM chips libgme lacks</td><td>source on macOS (slow); download on Linux</td></tr>
             <tr><td><code>kssrender</code></td><td>MSX KSS, MGSDRV</td><td>libkss + MGSDRV driver · C compiler, git, curl</td></tr>
@@ -2803,7 +2804,7 @@ docker compose -p soniqboom -f deploy/docker-compose.https.yml up -d --build</pr
             <tr><td><strong>Modular synth</strong></td><td>SunVox projects</td><td><code>sunvoxrender</code> (the SunVox Library — Powered by SunVox (modular synth &amp; tracker) Copyright (c) 2008 - 2026, Alexander Zolotov &lt;nightradio@gmail.com&gt;, WarmPlace.ru)</td></tr>
             <tr><td><strong>Synth tracker</strong></td><td>Sawteeth (ST)</td><td><code>sawteethrender</code> (NostalgicPlayer's Sawteeth player, ported to C)</td></tr>
             <tr><td><strong>Sharp X68000</strong></td><td>MDX, with the PDX sample file it names</td><td><code>mdxrender</code> (the MXDRV driver with the X68Sound chip emulation)</td></tr>
-            <tr><td><strong>AdLib / OPL FM</strong></td><td>id IMF, ROL, CMF, D00, RAD, LAA, SCI, DRO, HSC, RIX, A2M, ADL, BAM, KSM, AMD, and the rest of AdPlug's formats (below)</td><td>AdPlug (<code>adplay</code>, Nuked OPL3)</td></tr>
+            <tr><td><strong>AdLib / OPL FM</strong></td><td>id IMF, ROL, CMF, D00, RAD, LAA, SCI, DRO, HSC, RIX, A2M, ADL, BAM, KSM, AMD, and the rest of AdPlug's formats (below)</td><td>AdPlug (<code>oplvoices</code>, else <code>adplay</code>; Nuked OPL3)</td></tr>
           </tbody>
         </table>
         <h4>Exceptions to the table</h4>

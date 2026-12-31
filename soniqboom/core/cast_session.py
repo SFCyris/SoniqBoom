@@ -59,6 +59,11 @@ log = logging.getLogger(__name__)
 # Session idle timeout — 10 min covers a long pause without forcing a
 # manual reconnect, while still freeing dead sessions promptly.
 _IDLE_TIMEOUT_S = 10 * 60
+# A queued AirPlay track that ended before half its length, within this many
+# seconds, was not played (an AirPlay 1 receiver that never starts: ~6 s);
+# after so many of them, or failed starts, in a row the queue stops.
+_QUICK_END_S, _QUICK_ENDS_MAX = 8.0, 3
+_PAUSED_TIMEOUT_S = 2 * 3600       # a paused AirPlay track keeps its session this long
 
 # Time-to-live for the local LAN URL cache (see _server_base_url).
 _BASE_URL_TTL_S = 60
@@ -284,6 +289,17 @@ class CastSession:
         # finishes — Audio-2 P1.  Add to the set on schedule, discard
         # via done-callback on completion.
         self._prewarm_tasks: set[asyncio.Task] = set()
+        # AirPlay: what was started last (``_play_track_locked``'s arguments),
+        # for a resume and the next queue entry, and a count of starts and
+        # stops — a stream that ended before the newest one moves nothing on.
+        self._now: dict | None = None
+        self._play_gen = 0
+        self._started_at = 0.0
+        self._length_s = 0.0            # what was left to play at that start (0: not known)
+        self._quick_ends = 0            # tracks in a row that did not play
+        self._ended_gen = 0             # the start whose end waits for ``_advance``
+        self._resume_next = False       # paused as a track ended: a resume starts the next
+        self._queue_error: str | None = None    # why the queue stopped (``position``)
 
     # ── Controller lazy-init ───────────────────────────────────────────
 
@@ -374,10 +390,18 @@ class CastSession:
         user_id: str | int | None = None,
         base_url: str | None = None,
         subsong: int = 0,
+        from_queue: bool = False,
+        start_s: float = 0.0,
     ) -> dict:
         """Lock-already-held variant of play_track.  Callers that already
         hold ``self._lock`` (e.g. queue_next) must use this — re-entering
-        play_track would deadlock since asyncio.Lock isn't reentrant."""
+        play_track would deadlock since asyncio.Lock isn't reentrant.
+
+        AirPlay only: ``from_queue`` — the queue moves on when the track has
+        ended; ``start_s`` — where in the track to start (a resume)."""
+        self._play_gen += 1
+        gen = self._play_gen
+        self._resume_next, self._queue_error = False, None
         ctrl = await self._ensure_controller()
         track = await get_track(track_id)
         if not track:
@@ -393,6 +417,13 @@ class CastSession:
             user_pref      = self.state.user_pref,
         )
 
+        # AirPlay 2: always a FLAC encoded for it, from ``start_s`` on
+        # (``cast_airplay.capabilities`` / ``needs_start_url``).
+        piped = (self.target.protocol == "airplay"
+                 and getattr(ctrl, "needs_start_url", False) is True)
+        if piped:
+            target_codec, needs_transcode = "flac", True
+
         forced_sr = _dsd_forced_sr(src_codec)
 
         url = cast_tokens.build_stream_url(
@@ -405,6 +436,7 @@ class CastSession:
             user_id      = user_id,
             target_id    = self.target.id,
             ttl_seconds  = cast_tokens.ttl_for_playback(getattr(track, "duration", 0)),
+            start_s      = start_s if piped else None,
         )
         spec = cast_codecs.CODECS.get(target_codec)
         content_type = spec.content_type if spec else "audio/mpeg"
@@ -439,14 +471,28 @@ class CastSession:
                 duration_s    = float(getattr(track, "duration", 0) or 0),
             )
         elif self.target.protocol == "airplay":
-            await ctrl.play(
-                stream_url    = url,
-                content_type  = content_type,
-                title         = getattr(track, "title", "") or "",
-                artist        = getattr(track, "artist", "") or "",
-                album         = getattr(track, "album", "") or "",
-                album_art     = await _airplay_artwork_bytes(track_id),
-            )
+            # (before the play: a stream can end while it is being started)
+            before = self._now
+            length = float(getattr(track, "duration", 0) or 0)
+            self._length_s = max(0.01, length - start_s) if length > 0 else 0.0
+            self._now = {"track_id": track_id, "user_id": user_id, "base_url": base_url,
+                         "subsong": subsong, "from_queue": from_queue}
+            self._started_at = time.monotonic()
+            try:
+                await ctrl.play(
+                    stream_url    = url,
+                    content_type  = content_type,
+                    title         = getattr(track, "title", "") or "",
+                    artist        = getattr(track, "artist", "") or "",
+                    album         = getattr(track, "album", "") or "",
+                    album_art     = await _airplay_artwork_bytes(track_id),
+                    start_s       = start_s,
+                    on_ended      = lambda: self._track_ended(gen),
+                )
+            except BaseException:
+                if self._paused_at() is not None:
+                    self._now = before      # (still paused: a resume plays that one)
+                raise
 
         self.state.delivered_codec = target_codec
         self.state.source_codec    = src_codec
@@ -570,8 +616,11 @@ class CastSession:
                 )
                 if not needs_transcode and src_ext in NATIVE:
                     continue
-                if not render_ok and _is_rendered_ext(*_render_ident(track.path, track)):
+                rendered = _is_rendered_ext(*_render_ident(track.path, track))
+                if rendered and not render_ok:
                     continue
+                if not rendered and getattr(self._controller, "needs_start_url", False) is True:
+                    continue            # (AirPlay 2: encoded as it plays, no copy is used)
 
                 # NOTE: each branch below resolves the source to a LOCAL path via
                 # ``_local_src()`` ONLY after its ``is_cache_ready`` check passes
@@ -830,21 +879,97 @@ class CastSession:
                     item.track_id,
                 )
 
+    def _track_ended(self, gen: int) -> None:
+        """An AirPlay stream ended by itself (on the event loop): start the
+        next queue entry, when the track was one."""
+        if gen != self._play_gen or not (self._now or {}).get("from_queue"):
+            return
+        self.state.touch()              # (nobody may have asked for minutes: not idle)
+        played = time.monotonic() - self._started_at
+        limit = min(_QUICK_END_S, self._length_s / 2) if self._length_s else _QUICK_END_S
+        self._quick_ends = self._quick_ends + 1 if played < limit else 0
+        if self._quick_ends >= _QUICK_ENDS_MAX:
+            self._stop_queue("The receiver ended the stream at once.")
+            return
+        self._ended_gen = gen
+        t = asyncio.create_task(self._advance(gen))
+        self._prewarm_tasks.add(t)                  # (a strong reference)
+        t.add_done_callback(self._prewarm_tasks.discard)
+
+    def _stop_queue(self, why: str) -> None:
+        """The queue goes no further by itself; ``position`` says why."""
+        log.warning("cast: the queue on %s stopped (%d tracks in a row did not play): %s",
+                    self.target.id, self._quick_ends, why)
+        self._quick_ends = 0
+        self._queue_error = why
+
+    async def _advance(self, gen: int) -> None:
+        """Start the queue entry after the one that ended.  One that does not
+        start is passed by, up to ``_QUICK_ENDS_MAX`` in a row; a receiver
+        that wants a PIN ends the queue at once."""
+        async with self._lock:
+            if (gen != self._play_gen or self._controller is None or not self._now
+                    or self._resume_next):
+                return                  # (something else was started, stopped or paused)
+            now = dict(self._now)
+            while True:
+                try:
+                    got = await self._queue_step_locked(
+                        user_id=now["user_id"], base_url=now["base_url"])
+                    if got is None:
+                        log.info("cast: the queue of %s has ended", self.target.id)
+                    return
+                except LookupError:
+                    continue            # (gone from the library: the one after it)
+                except Exception as exc:
+                    log.exception("cast: the next track did not start on %s", self.target.id)
+                    from soniqboom.core.cast_airplay import PairingRequiredError
+                    self._quick_ends += 1
+                    if (isinstance(exc, PairingRequiredError)
+                            or self._quick_ends >= _QUICK_ENDS_MAX):
+                        self._stop_queue(str(exc) or type(exc).__name__)
+                        return
+
     async def pause(self) -> None:
         async with self._lock:
             ctrl = await self._ensure_controller()
-            await ctrl.pause()
+            if not self._between_tracks():
+                await ctrl.pause()
+            # (the track can end while the receiver is asked)
+            self._resume_next = self._between_tracks()
             self.state.touch()
 
     async def resume(self) -> None:
         async with self._lock:
             ctrl = await self._ensure_controller()
-            await ctrl.resume()
+            at = self._paused_at()
+            if self._resume_next and self._now:
+                # Paused just as a queued track ended: the next one.
+                self._resume_next = False
+                if await self._queue_step_locked(
+                        user_id=self._now["user_id"],
+                        base_url=self._now["base_url"]) is None and at is not None:
+                    await ctrl.stop()           # (the queue's end: nothing is paused)
+            elif at is not None and self._now:
+                # AirPlay: the pause ended the stream — play on from there.
+                await self._play_track_locked(**self._now, start_s=at)
+            else:
+                await ctrl.resume()
             self.state.touch()
+
+    def _between_tracks(self) -> bool:
+        """Has a queued AirPlay track ended and the next one not begun?"""
+        return self._ended_gen == self._play_gen > 0
+
+    def _paused_at(self) -> float | None:
+        at = getattr(self._controller, "paused_at", None)
+        return float(at) if isinstance(at, (int, float)) else None
 
     async def stop(self) -> None:
         async with self._lock:
             ctrl = await self._ensure_controller()
+            self._play_gen += 1
+            self._resume_next, self._queue_error = False, None
             await ctrl.stop()
             self.state.touch()
 
@@ -859,9 +984,14 @@ class CastSession:
             ctrl = await self._ensure_controller()
             self.state.touch()
             try:
-                return await ctrl.position()
+                pos = await ctrl.position()
             except Exception:
                 return {}
+            if self._resume_next:
+                pos = {**pos, "device_state": "paused"}
+            if self._queue_error:
+                pos = {**pos, "error": self._queue_error}
+            return pos
 
     async def queue_load(
         self,
@@ -963,14 +1093,9 @@ class CastSession:
                     )
                     await ctrl.play(stream_url=first["stream_url"], didl_metadata=didl)
                 elif self.target.protocol == "airplay":
-                    await ctrl.play(
-                        stream_url   = first["stream_url"],
-                        content_type = first["content_type"],
-                        title        = first["title"],
-                        artist       = first["artist"],
-                        album        = first["album"],
-                        album_art    = await _airplay_artwork_bytes(items[0].track_id),
-                    )
+                    await self._play_track_locked(
+                        track_id=items[0].track_id, user_id=user_id, base_url=base,
+                        subsong=int(items[0].subsong or 0), from_queue=True)
 
             self.state.touch()
 
@@ -996,22 +1121,27 @@ class CastSession:
             if self.target.protocol == "cast":
                 await ctrl.queue_next()
                 return None
-            if not self.state.queue:
-                return None
-            # Pass what became skippable since the queue was loaded (a new
-            # report, the setting turned on) by, as at load.  Nothing playable
-            # left: the index stays where it is (so a "prev" still works).
-            i = self.state.queue_index + 1
-            while i < len(self.state.queue) and self._entry_skipped(i):
-                i += 1
-            if i >= len(self.state.queue):
-                return None
-            self.state.queue_index = i
-            item = self.state.queue[i]
-            return await self._play_track_locked(
-                track_id=item.track_id, user_id=user_id, base_url=base_url,
-                subsong=int(item.subsong or 0),
-            )
+            return await self._queue_step_locked(user_id=user_id, base_url=base_url)
+
+    async def _queue_step_locked(self, *, user_id, base_url) -> dict | None:
+        """Start the queue entry after the current one (lock held); None when
+        there is none."""
+        if not self.state.queue:
+            return None
+        # Pass what became skippable since the queue was loaded (a new
+        # report, the setting turned on) by, as at load.  Nothing playable
+        # left: the index stays where it is (so a "prev" still works).
+        i = self.state.queue_index + 1
+        while i < len(self.state.queue) and self._entry_skipped(i):
+            i += 1
+        if i >= len(self.state.queue):
+            return None
+        self.state.queue_index = i
+        item = self.state.queue[i]
+        return await self._play_track_locked(
+            track_id=item.track_id, user_id=user_id, base_url=base_url,
+            subsong=int(item.subsong or 0), from_queue=True,
+        )
 
     def _entry_skipped(self, i: int) -> bool:
         """Does the skip-rules contract pass queue entry ``i`` by?"""
@@ -1053,7 +1183,7 @@ class CastSession:
             item = self.state.queue[self.state.queue_index]
             return await self._play_track_locked(
                 track_id=item.track_id, user_id=user_id, base_url=base_url,
-                subsong=int(item.subsong or 0),
+                subsong=int(item.subsong or 0), from_queue=True,
             )
 
     async def set_user_pref(self, pref: str) -> None:
@@ -1130,6 +1260,9 @@ async def reap_idle_sessions() -> int:
             if now - s.state.last_activity > _IDLE_TIMEOUT_S:
                 if _streams_itself(s):
                     continue        # (an AirPlay track still playing)
+                if ((s._paused_at() is not None or s._resume_next)
+                        and now - s.state.last_activity <= _PAUSED_TIMEOUT_S):
+                    continue        # (paused: its place lives in the session)
                 dead.append(_sessions.pop(tid))
     for s in dead:
         try:

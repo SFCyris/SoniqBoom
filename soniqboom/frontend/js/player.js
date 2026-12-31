@@ -7,7 +7,7 @@
  */
 // version bump needed in index.html for player.js (queue/race/EQ chain fixes)
 import { TRACKER_FORMAT_NAMES, CHIP_FORMAT_NAMES, XMP_FORMAT_NAMES, ZX_FORMAT_NAMES, MIDI_FORMAT_NAMES, Toast, subsongWireToTune, subsongStartOf, staticArtUrl,
-         levelingGain, loudnessTuneKey, measuredLoudness, soundCheck } from './utils.js';
+         levelingGain, loudnessTuneKey, measuredLoudness, soundCheck, isRenderOnlyDuration } from './utils.js';
 import { fmtDur } from './utils.js';
 // Experimental, flag-gated in-browser SID playback (see sid-wasm-player.js).
 // Remove the feature by deleting this import + the one branch it guards below.
@@ -5924,8 +5924,18 @@ export const Player = (() => {
     // a picked tune's (any explicit wire, 0 included) must not land on it.
     const known = _knownLength();
     if (trackId && known > 0) {
-      emit('durationknown', { id: trackId, seconds: known,
-                              subsong: Number.isInteger(_track && _track.subsong) ? _track.subsong : null });
+      const bare = !Number.isInteger(_track && _track.subsong);
+      // (compared before the library takes it: its row may be this very object)
+      const off = bare && isRenderOnlyDuration(_track)
+        && Math.abs(known - (Number(_track.duration) || 0)) >= 0.5;
+      emit('durationknown', { id: trackId, seconds: known, subsong: bare ? null : _track.subsong });
+      // The queue, an open Track Info and a playlist take it too (as a length
+      // the duration probe measured): the server stored it before this page
+      // could hear of it, or never needed to.
+      if (off) {
+        document.dispatchEvent(new CustomEvent('soniqboom:durations-probed',
+          { detail: { durations: { [trackId]: Math.round(known * 100) / 100 } } }));
+      }
     }
     const dur     = _duration();
     const current = _currentTime();
@@ -6740,7 +6750,7 @@ export const Player = (() => {
   // track and its queue entries take the stored fields.  A picked tune keeps
   // what makes it that tune (``subsong`` …, and its own length).
   const _TUNE_KEYS = ['subsong', 'subsongTotal', 'subsongStart', 'subsongLabel'];
-  // Returns the fields that differed on the first entry found (null: the
+  // Returns the fields that differed on any of its entries (null: the
   // track isn't in the player).
   // Tracks that left the library (``ids``: a package of an online collection
   // with no tune in it — the play's 410, or the library socket's
@@ -6773,6 +6783,29 @@ export const Player = (() => {
   }
   _onUnplayable = (id, fields) => markUnplayable(id, fields);
 
+  // Measured lengths (``map``: id → seconds) of render-only tunes, whose rows
+  // carry a placeholder until they are rendered: the loaded track and the queue
+  // entries take them.  A picked tune keeps its own.
+  function takeMeasuredLengths(map) {
+    let hit = false;
+    const apply = (t) => {
+      if (!t || typeof t !== 'object' || Number.isInteger(t.subsong)) return;
+      const sec = Number(map[t.id]);
+      if (!(sec > 0) || !isRenderOnlyDuration(t)) return;
+      if (Math.abs(sec - (Number(t.duration) || 0)) < 0.5) return;
+      t.duration = sec;
+      hit = true;
+    };
+    queue.forEach(apply);
+    if (_track && !queue.includes(_track)) apply(_track);
+    if (hit) { emit('queuechange', { queue, queueIdx }); _saveQueueSoon(); }
+    return hit;
+  }
+  document.addEventListener('soniqboom:durations-probed', (e) => {
+    const map = e && e.detail && e.detail.durations;
+    if (map && typeof map === 'object') takeMeasuredLengths(map);
+  });
+
   function patchTrackFields(id, fields) {
     if (!id || !fields || typeof fields !== 'object') return null;
     let changed = null;
@@ -6781,11 +6814,9 @@ export const Player = (() => {
       const keep = {};
       for (const k of _TUNE_KEYS) if (k in t) keep[k] = t[k];
       if (Number.isInteger(t.subsong)) keep.duration = t.duration;
-      if (changed === null) {
-        changed = {};
-        for (const [k, v] of Object.entries(fields)) {
-          if (!(k in keep) && JSON.stringify(t[k]) !== JSON.stringify(v)) changed[k] = v;
-        }
+      changed = changed || {};
+      for (const [k, v] of Object.entries(fields)) {
+        if (!(k in keep) && !(k in changed) && JSON.stringify(t[k]) !== JSON.stringify(v)) changed[k] = v;
       }
       Object.assign(t, fields, keep);
     };

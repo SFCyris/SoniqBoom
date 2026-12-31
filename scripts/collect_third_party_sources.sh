@@ -252,7 +252,7 @@ fetch "https://lib.openmpt.org/files/libopenmpt/src/libopenmpt-${OMPTVER}+releas
       "libopenmpt-${OMPTVER}+release.autotools.tar.gz" libopenmpt "$OMPTVER" "$(arg LIBOPENMPT_SHA256)"
 
 # AdPlug (libadplug) and adplay — the release tarballs the image builds
-# (oplvoices links that libadplug too); AdPlug's without its test/ folder of
+# (oplvoices contains that AdPlug, with its patches/); AdPlug's without its test/ folder of
 # game-music test files, which no build uses (Debian's 2.4+dfsg leaves it out)
 ADPLUG_VERSION="$(arg ADPLUG_VERSION)"
 fetch_pruned "https://github.com/adplug/adplug/releases/download/adplug-${ADPLUG_VERSION}/adplug-${ADPLUG_VERSION}.tar.bz2" \

@@ -530,3 +530,57 @@ def test_stations_on_a_500k_library(big500, monkeypatch, tmp_path):
     assert med["station"] <= STATION_MS * FACTOR
     assert p90["station"] <= STATION_MS * FACTOR    # (warm list: median only — one CPU
     #  stall under a parallel suite lifts a 2 ms read's 90th percentile past 15 ms)
+
+
+def test_deep_cuts_know_one_musician_by_all_spellings(home):
+    """Own tunes are tagged "Rob Hubbard", HVSC's file him as "Hubbard Rob":
+    one composer — his catalogue tunes are deep cuts too, named once."""
+    for tid in home.ids["sid"][:3]:
+        home.play("lis", tid)
+    assert home.store.composer_index() is not None
+    monty = next(i for i in home.ids["hvsc"]
+                 if home.store.get_track(i)["title"] == "Monty on the Run")
+    deep = next(s for s in _stations(home, "lis", scope="all")["stations"] if s["kind"] == "deep")
+    assert deep["names"] == ["Rob Hubbard"] and deep["total"] == 27 + 1, deep
+    got = _deal(home, "lis", kind="deep", scope="all", limit=60)["tracks"]
+    assert monty in {t["id"] for t in got}
+    # played under both spellings: still one name
+    home.play("lis", monty)
+    deep = next(s for s in _stations(home, "lis", scope="all")["stations"] if s["kind"] == "deep")
+    assert deep["names"] == ["Rob Hubbard"] and deep["total"] == 27, deep
+    # an account that doesn't see HVSC gets none of it
+    home.play("res", home.ids["sid"][0])
+    got = _deal(home, "res", kind="deep", scope="all", limit=60)["tracks"]
+    assert got and monty not in {t["id"] for t in got}
+
+
+def test_deep_cuts_without_built_identities_keep_the_tags(home, monkeypatch):
+    monkeypatch.setattr(type(home.store), "composer_index_built", lambda self: None)
+    for tid in home.ids["sid"][:3]:
+        home.play("lis", tid)
+    deep = next(s for s in _stations(home, "lis", scope="all")["stations"] if s["kind"] == "deep")
+    assert deep["names"] == ["Rob Hubbard"] and deep["total"] == 27, deep
+
+
+def test_deep_cuts_leave_a_band_that_shares_a_musicians_name_alone(monkeypatch):
+    """"Drax" the band and Thomas Mogensen (DRAX), the C64 composer."""
+    from test_composer_identity import ROWS, _row
+    from soniqboom.core import radio
+    from soniqboom.core.store import TrackStore
+    store = TrackStore()
+    band = [_row(f"/m/pop/drax/{i}.flac", "FLAC", "Drax", title=f"Band {i}") for i in range(4)]
+    for r in ROWS + band:
+        store.upsert_track(dict(r))
+    drax = store.composer_index().find("Drax")
+    assert drax is not None and band[0]["id"] not in drax.ids
+    titles = {}
+    for played in (band[0]["id"], sorted(drax.ids)[0]):
+        monkeypatch.setattr(store, "play_stats_view", lambda u, p=played: {p: {"count": 9}})
+        radio._DEEP.clear()
+        pool, _names = radio.deep_pool(store, "u", "all")
+        titles[played] = set(pool.ids())
+    by_band, by_drax = titles.values()
+    assert {b["id"] for b in band[1:]} <= by_band
+    others = {i for i in drax.ids if store.get_track(i)["artist"] != "Drax"}
+    assert others and not others & by_band and others & by_drax
+    assert not {b["id"] for b in band} & by_drax

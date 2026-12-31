@@ -215,6 +215,9 @@ class SyncEngine extends EventTarget {
       this.ws = ws;
 
       ws.addEventListener('open', () => {
+        // Left (or replaced by a newer socket) while this one was connecting:
+        // no hello, or the tab would be back in the room with dead controls.
+        if (this._intentionalClose || this.ws !== ws) { ws.close(); return; }
         this._reconnectDelay = 1000;
         ws.send(JSON.stringify({
           type:        'hello',
@@ -233,13 +236,14 @@ class SyncEngine extends EventTarget {
         resolve();
       });
 
-      ws.addEventListener('message', (ev) => this._onMessage(ev));
+      ws.addEventListener('message', (ev) => { if (this.ws === ws) this._onMessage(ev); });
 
       ws.addEventListener('close', (ev) => {
         // A socket this engine already replaced with a newer one must not tear
         // the live one down or reconnect (the server closes the older of two
         // sockets that share an id: reconnecting it would close the newer).
-        if (this.ws && this.ws !== ws) return;
+        // Nor may the one close() dropped, arriving after a new connect().
+        if (this.ws !== ws && (this.ws || !this._intentionalClose)) return;
         this._stopPings();
         if (ev && ev.code === CLOSE_REPLACED && !this._intentionalClose) {
           this.clientId = renewClientId();
@@ -276,6 +280,8 @@ class SyncEngine extends EventTarget {
     if (this.ws && this.ws.readyState === WebSocket.OPEN) {
       try { this.ws.send(JSON.stringify({ type: 'bye', ts: nowMs() })); } catch { /* ignore */ }
       this.ws.close();
+    } else if (this.ws && this.ws.readyState === WebSocket.CONNECTING) {
+      try { this.ws.close(); } catch { /* ignore */ }   // (a reconnect under way)
     }
     this.ws = null;
     // Reset drift-correction state so a later rejoin doesn't inherit stale values.

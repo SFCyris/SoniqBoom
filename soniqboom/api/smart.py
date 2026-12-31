@@ -354,7 +354,9 @@ async def list_stations(scope: str | None = Query(None, pattern=_SCOPE_RE),
     """The stations ``scope`` holds for the account (``radio.station_list``)."""
     from soniqboom.core.radio import station_list
     sc = _scope_of(scope, user)
-    return {"stations": station_list(get_store(), uid, sc), "scope": sc}
+    store = get_store()
+    await store.composer_index_async(cold=False)      # (Deep cuts: one musician, one composer)
+    return {"stations": station_list(store, uid, sc), "scope": sc}
 
 
 async def _q_ids(store, q: str, uid: str):
@@ -399,6 +401,8 @@ async def deal_station(
     sc = _scope_of(scope, user)
     q_ids = await _q_ids(store, q, uid) if q is not None else None
     excl = _exclude_ids(exclude)
+    if kind == "deep":
+        await store.composer_index_async(cold=False)
     vkey = radio.view_key(store)
     pop = radio.population(store, sc, vkey)
     if kind == "seed":

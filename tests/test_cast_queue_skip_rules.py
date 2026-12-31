@@ -7,6 +7,8 @@ known to be short is passed by, at load and on "next" (DLNA / AirPlay step the
 queue server-side)."""
 from __future__ import annotations
 
+import asyncio
+
 import pytest
 
 from soniqboom.core import cast_session, skip_rules
@@ -105,7 +107,7 @@ async def test_server_side_next_passes_entries_that_became_skippable(wired, monk
     assert [q.track_id for q in s.state.queue] == ["ok1", "ok2"]
     wired["ok2"]["health"] = "broken"                    # reported after the load
     assert await s.queue_next() is None                  # passed by → end of queue
-    assert played == []
+    assert played == ["ok1"]                             # (the load's own first one)
 
 
 async def _none():
@@ -138,6 +140,7 @@ async def test_next_and_prev_on_the_server_side_queue(wired, monkeypatch):
     wired["c"] = {"id": "c"}
     await s.queue_load([QueueItem(track_id=t) for t in ("ok1", "ok2", "c")])
     wired["ok2"]["health"] = "broken"
+    assert played.pop() == "ok1"
     await s.queue_next()
     assert played == ["c"] and s.state.queue_index == 2
     wired["c"]["defect"] = "corrupt"
@@ -160,3 +163,135 @@ def test_entry_skipped_uses_the_tune_asked_for(monkeypatch):
     results = {w: skip_rules.entry_skipped("sid", w, store) for w in (0, 1, 2, 3)}
     assert results[0] is True                          # bare play = start tune (3 s)
     assert results[1] is False and results[3] is False
+
+
+# ── AirPlay: the queue moves on by itself, a pause keeps its place ─────────
+
+class _AirCtrl(_Ctrl):
+    """An AirPlay 2 controller whose streams the test ends."""
+    needs_start_url = True
+
+    def __init__(self):
+        super().__init__()
+        self.starts, self.on_ended, self.paused_at = [], None, None
+
+    async def play(self, stream_url, *, start_s=0.0, on_ended=None, **kw):
+        self.played.append(stream_url)
+        self.starts.append(start_s)
+        self.on_ended, self.paused_at = on_ended, None
+
+    async def pause(self):
+        self.paused_at = 42.5
+
+    async def resume(self):
+        raise AssertionError("a stream that was ended has nothing to resume")
+
+    async def stop(self):
+        self.on_ended = self.paused_at = None
+
+    async def close(self):
+        pass
+
+
+def _air(monkeypatch):
+    urls = []
+    monkeypatch.setattr(cast_session, "_airplay_artwork_bytes", lambda tid: _none())
+    monkeypatch.setattr(cast_session.cast_tokens, "build_stream_url",
+                        lambda **kw: urls.append(kw) or f"u:{kw['track_id']}")
+    monkeypatch.setattr(cast_session, "_QUICK_END_S", -1.0)
+    ctrl = _AirCtrl()
+    s = _session("airplay", ctrl)
+    s._controller, s._caps = ctrl, {"flac"}
+    return ctrl, s, urls
+
+
+async def _settle():
+    for _ in range(20):
+        await asyncio.sleep(0)
+
+
+@pytest.mark.asyncio
+async def test_airplay_queue_moves_on_when_a_track_ends(wired, monkeypatch):
+    ctrl, s, urls = _air(monkeypatch)
+    wired["c"] = {"id": "c"}
+    await s.queue_load([QueueItem(track_id=t) for t in ("ok1", "ok2", "c")],
+                       user_id="u1", base_url="http://b")
+    assert ctrl.played == ["u:ok1"]
+    ctrl.on_ended()
+    await _settle()
+    assert ctrl.played == ["u:ok1", "u:ok2"] and s.state.queue_index == 1
+    assert (urls[-1]["user_id"], urls[-1]["base_url"]) == ("u1", "http://b")
+    wired["c"]["health"] = "broken"                       # passed by: the end
+    ctrl.on_ended()
+    await _settle()
+    assert ctrl.played == ["u:ok1", "u:ok2"]
+
+
+@pytest.mark.asyncio
+async def test_airplay_a_single_play_or_a_stop_does_not_go_on_with_a_queue(wired, monkeypatch):
+    ctrl, s, _ = _air(monkeypatch)
+    await s.queue_load([QueueItem(track_id=t) for t in ("ok1", "ok2")])
+    stale = ctrl.on_ended
+    await s.play_track(track_id="short")                  # one track, not the queue's
+    ctrl.on_ended()
+    stale()
+    await _settle()
+    assert ctrl.played == ["u:ok1", "u:short"]
+    await s.queue_next()
+    late = ctrl.on_ended
+    await s.stop()
+    late()
+    await _settle()
+    assert ctrl.played == ["u:ok1", "u:short", "u:ok2"]
+
+
+@pytest.mark.asyncio
+async def test_airplay_a_receiver_that_takes_no_stream_does_not_empty_the_queue(
+        wired, monkeypatch):
+    ctrl, s, _ = _air(monkeypatch)
+    monkeypatch.setattr(cast_session, "_QUICK_END_S", 60.0)
+    for i in range(8):
+        wired[f"q{i}"] = {"id": f"q{i}"}
+    await s.queue_load([QueueItem(track_id=f"q{i}") for i in range(8)])
+    for _ in range(8):
+        if ctrl.on_ended:
+            cb, ctrl.on_ended = ctrl.on_ended, None
+            cb()
+            await _settle()
+    assert ctrl.played == ["u:q0", "u:q1", "u:q2"]
+
+
+@pytest.mark.asyncio
+async def test_airplay_resume_plays_on_from_the_pause(wired, monkeypatch):
+    ctrl, s, urls = _air(monkeypatch)
+    await s.queue_load([QueueItem(track_id=t, subsong=2) for t in ("ok1", "ok2")],
+                       user_id="u1")
+    # the link itself starts there, as a FLAC of ours (pyatv reads only that)
+    assert (urls[-1]["start_s"], urls[-1]["codec"]) == (0.0, "flac")
+    await s.pause()
+    await s.resume()
+    assert ctrl.played == ["u:ok1", "u:ok1"] and ctrl.starts == [0.0, 42.5]
+    assert (urls[-1]["start_s"], urls[-1]["subsong"], urls[-1]["user_id"]) == (42.5, 2, "u1")
+    ctrl.on_ended()                                       # … and the queue goes on
+    await _settle()
+    assert ctrl.played[-1] == "u:ok2" and ctrl.starts[-1] == 0.0
+
+
+@pytest.mark.asyncio
+async def test_a_paused_airplay_session_outlives_the_idle_limit(wired, monkeypatch):
+    ctrl, s, _ = _air(monkeypatch)
+    monkeypatch.setattr(cast_session, "_sessions", {"t": s})
+    await s.play_track(track_id="ok1")
+    await s.pause()
+    s.state.last_activity -= cast_session._IDLE_TIMEOUT_S + 60
+    await cast_session.reap_idle_sessions()
+    assert "t" in cast_session._sessions
+    s.state.last_activity -= cast_session._PAUSED_TIMEOUT_S
+    await cast_session.reap_idle_sessions()
+    assert "t" not in cast_session._sessions
+
+
+def test_prewarm_makes_no_copy_an_airplay2_play_would_not_use():
+    import inspect
+    src = inspect.getsource(CastSession._prewarm_lookahead)
+    assert src.index('"needs_start_url"') < src.index("_render_to_transcoded_flac(")

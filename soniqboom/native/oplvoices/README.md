@@ -1,10 +1,11 @@
 # oplvoices
 
-The per-channel side of an AdLib / OPL tune, for SoniqBoom's per-channel VU
-meters and its voice mixer (mute / solo, per-channel scopes).  The tune is
-played by AdPlug's player through the Nuked OPL3 core that libadplug carries
-— the same player and emulator as `adplay -e nuked --stereo -O disk`,
-SoniqBoom's AdLib renderer.
+SoniqBoom's AdLib / OPL renderer, and the per-channel side of a tune for its
+per-channel VU meters and its voice mixer (mute / solo, per-channel scopes).
+The tune is played by AdPlug's player through the Nuked OPL3 core that
+libadplug carries — the same player and emulator as `adplay -e nuked
+--stereo -O disk`, which renders AdLib tunes where oplvoices 1.3 is missing
+or Settings → Renderers names an adplay.
 
 ```
 oplvoices [-s N] [-r RATE] [-m MASK] [-t MAXSECS] [-w OUT.wav] [-v OUT.vu] [-c OUT.raw]
@@ -88,7 +89,8 @@ blocks of at most 512 samples, rounded to 4 samples per tick; the song ends
 with the 512-sample block in which the player reports its end.  With every
 channel heard the WAV is adplay's (`adplay -q -O disk -e nuked --stereo -f
 RATE`), byte for byte — checked against adplay 1.9 / AdPlug 2.4 on three
-AdLib Tracker 2 tunes (`tests/test_voices_mixer.py` checks one of them).  At
+AdLib Tracker 2 tunes (`tests/test_voices_mixer.py` checks one of them) and
+on 82 of the tunes in AdPlug's own `test/testmus`, over its formats.  At
 a rate other than the chip's, Nuked OPL3 may run two chip samples for one
 output sample, and a channel's output enables a register write restores in
 the first are cleared only before the next: a muted channel can sound for
@@ -117,18 +119,23 @@ magnitudes (left / right when one is 1.5 times the other).
 sh soniqboom/native/oplvoices/build.sh DEST_DIR
 ```
 
-One C++11 file linked against libadplug and libbinio, found with
-`pkg-config adplug` (or `ADPLUG_CFLAGS` / `ADPLUG_LIBS`): Homebrew `adplug`,
-Debian / Ubuntu `libadplug-dev`.  Nothing is downloaded.  `install.sh` and
-the Docker build run it (the Docker build against the AdPlug 2.4 it builds
-from source — the libadplug its adplay uses).  (libadplug's Nuked OPL3
-functions are C; AdPlug 2.4's `nukedopl.h` says so, Debian's 2.3.3 doesn't —
-`oplvoices.cpp` includes it inside `extern "C"`, without which the Debian
-build fails to link.)
+One C++11 file linked against its own static copy of libadplug: the AdPlug
+2.4 release (downloaded, SHA-256 checked — or taken from a `SOURCE_DIR` given
+as the second argument) with the patches in `patches/`.  libbinio is found
+with `pkg-config libbinio` (Homebrew `libbinio`, Debian / Ubuntu
+`libbinio-dev`).  `install.sh`, SoniqBoom's own player updates and the Docker
+build run it.
+
+- `patches/0001-a2m-v2-unset-instrument.patch` — AdPlug's commit
+  [8b77c648](https://github.com/adplug/adplug/commit/8b77c64862f528f49e4c0d454b72135a81de77c0)
+  (Dmitry Smagin) and a modification notice: an AdLib Tracker 2 tune that sets the volume of
+  a channel with no instrument on it reads a null pointer in 2.4 and crashes
+  the player, at once or part-way.
 
 ## Licence
 
 `oplvoices.cpp` and `build.sh`: AGPL-3.0-or-later, as SoniqBoom.  It links
 libadplug (AdPlug, LGPL-2.1-or-later), which contains Nuked OPL3
-(LGPL-2.1-or-later), and libbinio (LGPL-2.1-or-later), dynamically — see
-`THIRD-PARTY-LICENSES.md`.
+(LGPL-2.1-or-later), statically, and libbinio (LGPL-2.1-or-later),
+dynamically — see `THIRD-PARTY-LICENSES.md`.  The patch is AdPlug's, under
+AdPlug's licence.

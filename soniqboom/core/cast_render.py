@@ -625,8 +625,14 @@ async def prepare_source_for_stream(
     if fam is not None:
         idx = (_st.tune_index(track_id, track, wire or None)
                if src_ext in _SID_EXTS else subsong)       # (a SidMon .sid: by its tune)
-        cached_path, key = await _st.render_chip_family(
-            fam, track_id, path_obj, ident, idx, track=track)
+        # (what the render finds out about the file — a player that crashes in
+        # it — is the track's, as after a play in the browser)
+        from soniqboom.core import unplayable
+        with unplayable.playing(
+                track_id, path_obj, bare=idx == _st.tune_index(track_id, track, None),
+                remote=is_remote_path(str(getattr(track, "path", None) or track_path))):
+            cached_path, key = await _st.render_chip_family(
+                fam, track_id, path_obj, ident, idx, track=track)
         if len(_CHIP_KEYS) >= _CHIP_KEYS_MAX:
             _CHIP_KEYS.clear()
         _CHIP_KEYS[(track_id, wire)] = key

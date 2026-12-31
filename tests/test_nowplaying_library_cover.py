@@ -9,7 +9,7 @@ from __future__ import annotations
 import pytest
 
 from soniqboom.api import art as A
-from soniqboom.core import netpolicy, nowplaying_art as N
+from soniqboom.core import artistinfo as AI, netpolicy, nowplaying_art as N
 from soniqboom.core import store as store_mod
 
 
@@ -146,3 +146,83 @@ async def test_a_cover_that_cannot_be_read_is_no_cover(world, monkeypatch):
     monkeypatch.setattr(A, "cover_thumb", boom)
     world.store.rows = [_row("t1", cover_art="x")]
     assert await N.lookup("The Artist", "A Song") is None
+
+
+# ── a busy or unreachable source is no "there is none" ─────────────────────
+
+class _Resp:
+    def __init__(self, status, body=None):
+        self.status_code, self._b = status, body or {}
+
+    def json(self):
+        return self._b
+
+
+def _answers(monkeypatch, *statuses, body=None):
+    """``httpx.AsyncClient`` answers ``statuses`` in turn (the last repeats)."""
+    import httpx
+    asked, slept = [], []
+
+    class C:
+        def __init__(self, **kw): pass
+        async def __aenter__(self): return self
+        async def __aexit__(self, *a): return False
+
+        async def get(self, url, **kw):
+            st = statuses[min(len(asked), len(statuses) - 1)]
+            asked.append(url)
+            return _Resp(st, body)
+
+    async def sleep(s):
+        slept.append(s)
+
+    async def pace():
+        return None
+    monkeypatch.setattr(httpx, "AsyncClient", C)
+    monkeypatch.setattr(netpolicy, "blocked", lambda *a: False)
+    monkeypatch.setattr(netpolicy, "check", lambda *a, **k: None, raising=False)
+    monkeypatch.setattr(AI, "mb_pace", pace)
+    monkeypatch.setattr(AI.asyncio, "sleep", sleep)
+    return asked, slept
+
+
+async def test_musicbrainz_busy_is_asked_again_then_left_unanswered(monkeypatch):
+    asked, slept = _answers(monkeypatch, 503, 200, body={"a": 1})
+    assert await AI._get_json("http://mb/x", mb=True) == {"a": 1}
+    assert len(asked) == 2 and slept == [2.0]
+    asked, slept = _answers(monkeypatch, 503)
+    with pytest.raises(AI._Unreachable):
+        await AI._get_json("http://mb/x", mb=True)
+    assert len(asked) == 3 and slept == [2.0, 5.0]
+    asked, _ = _answers(monkeypatch, 404)                       # an answer
+    assert await AI._get_json("http://mb/x", mb=True) is None and len(asked) == 1
+
+
+async def test_a_busy_source_is_not_stored_as_a_miss(world, monkeypatch, tmp_path):
+    monkeypatch.setattr(N, "_later", {})
+
+    async def busy(*_a):
+        world.external_asked += 1
+        raise N._Unreachable("status 503")
+    monkeypatch.setattr(N, "_musicbrainz_cover", busy)
+    assert await N.lookup("The Artist", "A Song") is None
+    assert N._mem == {} and list(tmp_path.iterdir()) == []       # nothing remembered
+    assert await N.lookup("The Artist", "A Song") is None
+    assert world.external_asked == 1                             # (left alone a while)
+
+    async def brainz(*_a):
+        world.external_asked += 1
+        return FOUND
+    monkeypatch.setattr(N, "_musicbrainz_cover", brainz)
+    for k in N._later:
+        N._later[k] = 0.0                                        # the while is over
+    res = await N.lookup("The Artist", "A Song")
+    assert res and res["album"] == "Alb" and world.external_asked == 2
+
+
+async def test_a_real_miss_is_still_stored(world, monkeypatch, tmp_path):
+    monkeypatch.setattr(N, "_later", {})
+    assert await N.lookup("The Artist", "Another Song") is None
+    assert await N.lookup("The Artist", "Another Song") is None
+    assert world.external_asked == 1 and N._later == {}
+    assert len(N._mem) == 1 and list(tmp_path.iterdir())

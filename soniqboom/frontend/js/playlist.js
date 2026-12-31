@@ -950,17 +950,26 @@ tracksEl.addEventListener('drop', async (e) => {
 // Background-fill AdLib/IMF durations for the rendered rows (one-time per track;
 // shared dedup with the library + mobile via probeAdlibDurations).
 async function _probePlaylistDurations() {
-  const map = await probeAdlibDurations(_activeTracks);
-  for (const id in map) {
-    const sec = map[id];
-    if (!(sec > 0)) continue;
-    const idx = _activeTracks.findIndex(t => t && t.id === id);
-    if (idx < 0) continue;
-    _activeTracks[idx].duration = sec;
+  _takeLengths(await probeAdlibDurations(_activeTracks));
+}
+// Lengths (id → seconds) for the open playlist's rows; a picked tune keeps its own.
+function _takeLengths(map) {
+  _activeTracks.forEach((t, idx) => {
+    const sec = t && !Number.isInteger(t.subsong) ? map[t.id] : 0;
+    if (!(sec > 0)) return;
+    t.duration = sec;
     const span = _plVL.rowFor(idx)?.querySelector('.queue-track-dur');
     if (span) span.textContent = fmtDur(sec);
-  }
+  });
 }
+// A tune rendered since: the player measured its length, or the server stored it.
+document.addEventListener('soniqboom:durations-probed', (e) => {
+  _takeLengths((e && e.detail && e.detail.durations) || {});
+});
+document.addEventListener('soniqboom:track-refreshed', (e) => {
+  const d = (e && e.detail) || {};
+  if (d.id && d.fields && d.fields.duration > 0) _takeLengths({ [d.id]: d.fields.duration });
+});
 
 // ── Header (hero) ─────────────────────────────────────────────────────────────
 // Who shares it: an imported one names its owner; the owner's own shared one

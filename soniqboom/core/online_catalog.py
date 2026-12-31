@@ -2520,7 +2520,7 @@ class OnlineCatalogue:
 
     async def _merge(self, track_id: str, local: Path) -> None:
         try:
-            from soniqboom.core.modland_catalog import _extract_copy, _good_title
+            from soniqboom.core.modland_catalog import _extract_copy, _good_title, unmeasured
             store = _store()
             t = store.get_track(track_id)
             if not t or is_merged(t):
@@ -2586,6 +2586,15 @@ class OnlineCatalogue:
             if not d.get("artist") and cur.get("artist"):
                 d["artist"] = cur["artist"]
             d.setdefault("is_duplicate_primary", True)
+            # A length this play's render measured while the file was read
+            # stays over the extractor's default one (as ``merged_track``).
+            live = store.get_track(track_id) or cur
+            if ((live.get("duration") or 0) > 0 and unmeasured(d.get("duration"))
+                    and not (live.get("file_md5") and d.get("file_md5")
+                             and live["file_md5"] != d["file_md5"])):
+                d["duration"] = live["duration"]
+                if live.get("duration_rev") is not None:
+                    d["duration_rev"] = live["duration_rev"]
             d = self.merged_fields(d, cur, self.rel_of(cur["path"]))
             # What the build set that still stands (``_withdrawals``), and the
             # fields taken from the index rather than the file: other build

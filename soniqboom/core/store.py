@@ -6734,6 +6734,14 @@ class TrackStore:
         self._composer_install(stamp, idx)
         return idx
 
+    def composer_index_built(self):
+        """The newest identities built, however old — None when there are
+        none yet.  Never builds."""
+        if self._sx_todo is not None:
+            return None
+        memo = self._facet_memo.get("composer:index")
+        return memo[1] if memo is not None else None
+
     def _composer_install(self, stamp: tuple, idx) -> None:
         if self._memo_ok():
             self._facet_memo["composer:index"] = (stamp, idx)

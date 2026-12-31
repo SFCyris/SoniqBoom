@@ -207,9 +207,10 @@ def test_adlib_renders_at_the_chip_rate_into_a_resampler(monkeypatch):
     assert cmd[:2] == ["/bin/sh", "-c"]
     head, _, enc = cmd[2].partition(" | exec ")
     play, _, tail_filter = head.partition(" | ")
-    assert shlex.split(play) == ["/opt/adplay", "-q", "-O", "disk", "-e", "nuked", "--stereo",
+    assert shlex.split(play) == ["{", "/opt/adplay", "-q", "-O", "disk", "-e", "nuked", "--stereo",
                                  "-s", "3", "-d", "/dev/fd/3", "-f", "49716",
-                                 "/m/it's a \"tune\".rad", "3>&1", ">/dev/null", "2>&1"]
+                                 "/m/it's a \"tune\".rad", "3>&1", ">/dev/null", "2>&1;",
+                                 "echo", "$?", ">/tmp/o.wav.status;", "}"]
     import sys
     assert shlex.split(tail_filter) == [sys.executable, "-I", "-c", stream.ADPLAY_TAIL_FILTER]
     enc = shlex.split(enc)
@@ -224,8 +225,8 @@ def test_without_ffmpeg_adlib_renders_at_44100_as_before(monkeypatch):
     from soniqboom.api import stream
     monkeypatch.setattr("shutil.which", lambda name: None)
     cmd = stream._adlib_cmd("/opt/adplay", Path("/m/a.rad"), 0, "/tmp/o.wav")
-    assert cmd == ["/opt/adplay", "-q", "-O", "disk", "-e", "nuked", "--stereo",
-                   "-d", "/tmp/o.wav", "-f", "44100", "/m/a.rad"]
+    assert cmd == ["/bin/sh", "-c", "/opt/adplay -q -O disk -e nuked --stereo "
+                   "-d /tmp/o.wav -f 44100 /m/a.rad; echo $? >/tmp/o.wav.status"]
 
 
 _ADLIB_SAMPLE = Path(__file__).resolve().parents[1] / "internal/testdata/adlib/ALLOYRUN.A2M"
@@ -400,10 +401,11 @@ def test_the_build_self_test_runs_the_servers_adlib_command(monkeypatch):
     monkeypatch.setattr(stream.shutil, "which", lambda name: "/opt/ffmpeg")
     for soxr in (True, False):
         monkeypatch.setattr(stream, "_SOXR_OK", soxr)
-        server = stream._adlib_cmd("/opt/adplay", Path("/m/a b.imf"), 2, "/t/o.wav")
-        assert server == st.adlib_pipeline("/opt/adplay", "/opt/ffmpeg", "/m/a b.imf",
-                                           "/t/o.wav", soxr=soxr, subsong=2,
-                                           emulator=stream._ADLIB_OPL_EMULATOR)
+        for player in ("/opt/adplay", "/opt/oplvoices"):
+            server = stream._adlib_cmd(player, Path("/m/a b.imf"), 2, "/t/o.wav")
+            assert server == st.adlib_pipeline(player, "/opt/ffmpeg", "/m/a b.imf",
+                                               "/t/o.wav", soxr=soxr, subsong=2,
+                                               emulator=stream._ADLIB_OPL_EMULATOR)
 
 
 def test_the_macos_app_renders_adlib_without_the_pipeline(monkeypatch):
@@ -414,5 +416,5 @@ def test_the_macos_app_renders_adlib_without_the_pipeline(monkeypatch):
     monkeypatch.setattr("shutil.which", lambda name: "/usr/bin/ffmpeg")
     monkeypatch.setattr(merger, "_is_bundled", lambda: True)
     cmd = stream._adlib_cmd("/opt/adplay", Path("/m/a.rad"), 0, "/tmp/o.wav")
-    assert cmd == ["/opt/adplay", "-q", "-O", "disk", "-e", "nuked", "--stereo",
-                   "-d", "/tmp/o.wav", "-f", "44100", "/m/a.rad"]
+    assert cmd == ["/bin/sh", "-c", "/opt/adplay -q -O disk -e nuked --stereo "
+                   "-d /tmp/o.wav -f 44100 /m/a.rad; echo $? >/tmp/o.wav.status"]

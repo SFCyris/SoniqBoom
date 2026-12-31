@@ -39,7 +39,7 @@ from fastapi.responses import StreamingResponse
 from soniqboom.core import cast_telemetry, cast_tokens
 from soniqboom.core.filesource import is_remote_path
 from soniqboom.core.cast_codecs import CODECS, dlna_response_headers
-from soniqboom.core.cast_pipe import render_stream
+from soniqboom.core.cast_pipe import bare_flac, render_stream
 from soniqboom.core.conversion_cache import (
     _cache_key as _ck,
     _cache_path as _ccp,
@@ -355,12 +355,17 @@ async def cast_stream(
     src_codec = src_ext.lstrip(".") if src_ext else "?"
     proto = claims.get("proto") or "http"  # used only for telemetry tagging
     target_for_tel = target_codec or src_codec
+    # An AirPlay 2 link names where it starts (0: the beginning): encoded anew
+    # from there with a bare FLAC header (``cast_pipe.bare_flac``), never the
+    # file as is nor a cached copy — pyatv's reader waits 10 s on a FLAC with
+    # tags and decodes nothing of one with a large picture in front.
+    start_s = float(claims["st"]) if claims.get("st") is not None else None
 
     # ── Cached / native fast-path ────────────────────────────────────────
     # If the target codec is None (native delivery) OR matches the source,
     # OR a cached transcode already exists, defer to stream_track which
     # handles Range serving + the existing in-flight WAV cache.
-    use_native_fastpath = (
+    use_native_fastpath = start_s is None and (
         _from_dlna_server(claims)
         or target_codec is None
         or target_codec == src_codec
@@ -368,7 +373,7 @@ async def cast_stream(
     )
 
     cached_path: Path | None = None
-    if not use_native_fastpath and target_codec:
+    if not use_native_fastpath and target_codec and start_s is None:
         try:
             # An overloaded tracker render already cached: its transcode is
             # keyed with the gain that brings it to full scale.
@@ -699,7 +704,7 @@ async def cast_stream(
                     codec=target_codec, target_rate=target_sample_rate,
                     variant=(_gain_variant(render_gain_) + _width_variant(width_)) or None,
                 )
-                cache_sink = _ccp(ck, "transcoded")
+                cache_sink = _ccp(ck, "transcoded") if start_s is None else None
             except Exception:
                 cache_sink = None
                 ck = None
@@ -754,7 +759,10 @@ async def cast_stream(
                 src_feed=live_feed,
                 gain=render_gain_,
                 width=width_ if ck is not None else 100,
+                start_s=start_s or 0.0,
             )
+            if start_s is not None and target_codec == "flac":
+                body_gen = bare_flac(body_gen)
 
             # Count bytes for telemetry without buffering — wrap the generator.
             bytes_sent_box = {"n": 0}

@@ -1635,10 +1635,13 @@ async def _about_render(exp: _Export, track, ref: _Ref) -> "list[tuple[str, str]
         rows.append(("Ending", f"fades out over the last {exp.gme_fade_ms / 1000:g} s"
                      if exp.gme_fade_ms > 0 else "no fade"))
     elif fam == "adlib":
-        v, _lib = await _tool_version("adplay", _s._find_renderer(
-            getattr(_s.settings, "adplay_path", "") or "", "adplay"))
+        player = await asyncio.to_thread(_s._adlib_player)
         ov, ol = await _tool_version("oplvoices", _v._oplvoices_binary())
-        rows.append(("Engine", f"{_named('adplay', v)} (AdPlug) — the full mix"))
+        if _s._is_oplvoices(player or ""):
+            rows.append(("Engine", f"{_named('oplvoices', ov, ol)} — the full mix"))
+        else:
+            v, _lib = await _tool_version("adplay", player)
+            rows.append(("Engine", f"{_named('adplay', v)} (AdPlug) — the full mix"))
         rows.append(("Stems engine", (_named("oplvoices", ov, ol) if ol
                                       else f"{_named('oplvoices', ov)} (AdPlug)")
                      + " — the same player, "
@@ -2053,7 +2056,7 @@ async def _engine_rows(exp: _Export, track_id: str, track) -> "list[tuple[str, s
     try:
         from soniqboom.core.store import get_store
         row = get_store().get_track(track_id) or track.model_dump()
-        key = _s.renderer_key_for(row)
+        key = await asyncio.to_thread(_s.renderer_key_for, row)
     except Exception:                                   # noqa: BLE001 — a nicety
         key = None
     if key:

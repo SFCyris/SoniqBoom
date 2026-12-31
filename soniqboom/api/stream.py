@@ -91,6 +91,10 @@ def estimated_content_length(duration_s: float | None):
 # owner's plays for a slot or evicts the owner's mixer source.
 _SHARE_PLAYER: "contextvars.ContextVar[bool]" = contextvars.ContextVar(
     "soniqboom_share_player", default=False)
+# ... whose player asked for the finished file (``?whole=1``: a seek, or a
+# stream that broke off): never a render that is still running.
+_SHARE_WHOLE: "contextvars.ContextVar[bool]" = contextvars.ContextVar(
+    "share_whole", default=False)
 # A channel's player (core/channel_stream.py sets it, with ``_SHARE_PLAYER``,
 # in its feeder's context): everything a share visitor's play is, except that
 # it is live listening, already capped by ``channels.MAX_RUNNING`` /
@@ -5255,56 +5259,120 @@ ADPLAY_TAIL_FILTER = (
     "struct.pack('<II',d+36,d))): w(h)\n")
 
 
+# The oplvoices that renders AdLib tunes (soniqboom/native/oplvoices): 1.3 has
+# an AdPlug of its own, with the fixes of its ``patches/`` folder.
+_OPLVOICES_RENDERS = (1, 3)
+
+
+def _is_oplvoices(binary: str) -> bool:
+    return Path(binary).name == "oplvoices"
+
+
+def _adlib_player() -> "str | None":
+    """The program AdLib tunes are rendered with: the adplay Settings names,
+    else oplvoices 1.3 or later — adplay's player and output, sample for
+    sample, without AdPlug 2.4's crashes — else adplay.  Blocking the first
+    time (oplvoices' ``--version``)."""
+    named = settings.adplay_path
+    if not (named and Path(named).is_file()):
+        from soniqboom.api import voices
+        own = voices._oplvoices_binary()
+        if own and voices._oplvoices_version(own) >= _OPLVOICES_RENDERS:
+            return own
+    return _find_renderer(named, "adplay")
+
+
+def _adlib_status_file(out: "str | Path") -> Path:
+    return Path(f"{out}.status")
+
+
+# The signals that say a player crashed: ILL, ABRT, BUS (7 on Linux, 10 on
+# macOS), FPE, SEGV.
+_CRASH_SIGNUMS = frozenset((4, 6, 7, 8, 10, 11))
+
+
+def _adlib_crash(out: "str | Path") -> int:
+    """The signal the player of an ``_adlib_cmd`` pipeline to ``out`` crashed
+    with (0: it didn't): the pipeline's own exit status is ffmpeg's, so the
+    shell writes the player's beside ``out`` — 128 + the signal.  Removes that
+    file.  Blocking."""
+    f = _adlib_status_file(out)
+    try:
+        code = int(f.read_text().strip() or 0)
+    except (OSError, ValueError):
+        code = 0
+    f.unlink(missing_ok=True)
+    return code - 128 if code - 128 in _CRASH_SIGNUMS else 0
+
+
 def _adlib_cmd(binary: str, path: Path, subsong: int, out: str) -> list[str]:
-    """The command that renders one AdLib subsong to the 44.1 kHz WAV ``out``:
-    adplay at the OPL chip's own rate, through ``ADPLAY_TAIL_FILTER``, into
-    ffmpeg's resampler (run as a process group of its own — ``new_session`` —
+    """The command that renders one AdLib subsong to the 44.1 kHz WAV ``out``
+    with ``_adlib_player``'s program, whose exit status it writes to
+    ``_adlib_status_file(out)``.  oplvoices: its WAV on stdout, at the OPL
+    chip's own rate, into ffmpeg's resampler.  adplay: the same through
+    ``ADPLAY_TAIL_FILTER``, into
+    that resampler (run as a process group of its own — ``new_session`` —
     so stopping the render kills them all; killing the shell alone would leave
     them running.  adplay ending — a tune it can't read included — ends
     ffmpeg's input).  adplay writes the WAV to ``/dev/fd/3`` — the pipe — and its own
     stdout goes nowhere: Debian's adplay 1.8 prints blank lines to stdout even
     with ``-q``, which would land in the WAV.  With no ffmpeg found, or in the
-    macOS app (no interpreter for the filter), adplay alone at 44.1 kHz."""
+    macOS app (no interpreter for the filter), the player alone at 44.1 kHz,
+    in a shell that writes its status all the same."""
     import shlex
     import shutil
     import sys
-    play = [binary, "-q", "-O", "disk", "-e", _ADLIB_OPL_EMULATOR, "--stereo"]
+    own = _is_oplvoices(binary)
+    if own:                              # (its -t past the cap: _tail_render ends it there, faded)
+        play = [binary, "-t", str(int(_ADLIB_MAX_S) + 10)]
+    else:
+        play = [binary, "-q", "-O", "disk", "-e", _ADLIB_OPL_EMULATOR, "--stereo"]
     if subsong > 0:
         play += ["-s", str(subsong)]     # multi-song AdLib formats (RAD, .adl, …)
+    q = shlex.quote
+    status = "echo $? >" + q(str(_adlib_status_file(out)))
     ffmpeg = shutil.which(settings.ffmpeg_path or "ffmpeg")
     from soniqboom.core.merger import _is_bundled
     if not ffmpeg or _is_bundled():
         # (the macOS app has no Python interpreter to run the tail filter:
         # ``sys.executable`` is the app itself)
-        return play + ["-d", out, "-f", "44100", str(path)]
+        play += ["-r", "44100", "-w", out] if own else ["-d", out, "-f", "44100"]
+        return ["/bin/sh", "-c", " ".join(q(a) for a in play + [str(path)]) + "; " + status]
     resample = [ffmpeg, "-hide_banner", "-loglevel", "error", "-nostdin", "-y",
                 "-f", "wav", "-ignore_length", "1", "-i", "pipe:0",
                 "-af", _opl_resample_filter(), "-c:a", "pcm_s16le", "-map_metadata", "-1",
                 "-fflags", "+bitexact", "-flags:a", "+bitexact", "-f", "wav", out]
-    q = shlex.quote
-    script = (" ".join(q(a) for a in
-                       play + ["-d", "/dev/fd/3", "-f", str(_OPL_NATIVE_RATE), str(path)])
-              + " 3>&1 >/dev/null 2>&1 | " + q(sys.executable) + " -I -c "
-              + q(ADPLAY_TAIL_FILTER) + " | exec " + " ".join(q(a) for a in resample))
+    if own:
+        play += ["-r", str(_OPL_NATIVE_RATE), "-w", "-", str(path)]
+        redir, tail = "2>/dev/null", ""
+    else:
+        play += ["-d", "/dev/fd/3", "-f", str(_OPL_NATIVE_RATE), str(path)]
+        redir = "3>&1 >/dev/null 2>&1"
+        tail = " | " + q(sys.executable) + " -I -c " + q(ADPLAY_TAIL_FILTER)
+    # (the group ends — ffmpeg's input with it — once the status is written)
+    script = ("{ " + " ".join(q(a) for a in play) + f" {redir}; {status}; }}" + tail
+              + " | exec " + " ".join(q(a) for a in resample))
     return ["/bin/sh", "-c", script]
 
 
 async def _render_adlib_one(binary: str, path: Path, subsong: int,
                             live_key: str | None = None, *,
                             expected_seconds: float = 0.0,
-                            min_audible_seconds: float = 0.0) -> Path:
+                            min_audible_seconds: float = 0.0,
+                            ended: "dict | None" = None) -> Path:
     """Render a single AdLib/OPL subsong to a fresh temp WAV (no audio check),
     at the chip's own rate resampled to 44.1 kHz (``_adlib_cmd``), through
     ``_tail_render`` whether or not anyone listens: a tune still playing at
     ``_ADLIB_MAX_S`` is stopped there, its last ``_ADLIB_CAP_FADE_S`` faded.
     ``live_key``: as a live render, copied into a live WAV as it is written
-    (``expected_seconds`` / ``min_audible_seconds`` as ``_tail_render``'s)."""
+    (``expected_seconds`` / ``min_audible_seconds`` as ``_tail_render``'s).
+    ``ended["crash"]``: the signal the player crashed with, 0 when it ended
+    by itself — the WAV then holds what it played up to there."""
     tmp_wav = tempfile.NamedTemporaryFile(dir=_rtmp(), suffix=".wav", delete=False)
     tmp_wav.close()
     if _SOXR_OK is None:
         await asyncio.to_thread(_ffmpeg_has_soxr)
     cmd = _adlib_cmd(binary, path, subsong, tmp_wav.name)
-    piped = cmd[0] == "/bin/sh"
     try:
         return await _tail_render(cmd, Path(tmp_wav.name), live_key or None, kind="adlib",
                                   timeout=_ADLIB_DEFAULT_TIMEOUT_S,
@@ -5313,17 +5381,21 @@ async def _render_adlib_one(binary: str, path: Path, subsong: int,
                                   expected_seconds=expected_seconds if live_key else 0.0,
                                   min_audible_seconds=min_audible_seconds if live_key else 0.0,
                                   stop_after_s=_ADLIB_MAX_S, fade_s=_ADLIB_CAP_FADE_S,
-                                  new_session=piped)
+                                  new_session=True)
     except HTTPException as exc:
-        # Through the resampler, a tune adplay decoded nothing of (a missing
-        # bank, an unsupported variant) fails in ffmpeg instead of leaving a
-        # header-only WAV: answer that WAV, so ``_render_adlib`` says why as
-        # it does for adplay alone.  A timeout stays a timeout.
-        if not piped or exc.status_code == 504:
+        # A tune the player decoded nothing of (a missing bank, an unsupported
+        # variant) or crashed on at once fails in ffmpeg, or leaves no WAV that
+        # can be followed: answer a header-only one, so ``_render_adlib`` says
+        # why.  A timeout stays a timeout.
+        if exc.status_code == 504:
             raise
         empty = Path(tmp_wav.name)
         empty.write_bytes(_build_wav_header(44100, 2, 0, bits_per_sample=16))
         return empty
+    finally:
+        crash = await asyncio.to_thread(_adlib_crash, tmp_wav.name)
+        if ended is not None:
+            ended["crash"] = crash
 
 
 def _wav_audio_seconds(wav_path: Path) -> float:
@@ -5511,7 +5583,13 @@ def _dro_v1_to_v2(data: bytes) -> bytes:
 async def _render_adlib(path: Path, subsong: int = 0, *,
                         live_key: str | None = None,
                         expected_seconds: float = 0.0) -> Path:
-    """Render an AdLib / OPL2 FM tune to WAV via AdPlug's ``adplay`` disk writer.
+    """Render an AdLib / OPL2 FM tune to WAV with AdPlug (``_adlib_player``:
+    oplvoices, or ``adplay``'s disk writer).
+
+    A player that crashes ends the render: with music up to there, that is
+    the render and the track is marked partial (``unplayable.note_cut``);
+    without, a 422 says the player crashed on the tune — no other subsong is
+    tried.
 
     Output: 44.1 kHz / stereo / 16-bit signed LE — matches the other rendered
     formats so the cache + cast pipeline treat them uniformly.  adplay renders
@@ -5531,7 +5609,7 @@ async def _render_adlib(path: Path, subsong: int = 0, *,
     listener is attached to silence).  ``expected_seconds``: the tune's
     stored length, when known (the header is then exact from byte 0).
     """
-    binary = _find_renderer(settings.adplay_path, "adplay")
+    binary = await asyncio.to_thread(_adlib_player)
     if not binary:
         raise HTTPException(
             501,
@@ -5574,11 +5652,25 @@ async def _render_adlib(path: Path, subsong: int = 0, *,
         # real audio LENGTH + amplitude instead.
         # Unpinned (subsong 0), a split-second stub is not the music: no
         # listener before ``_ADLIB_MIN_AUDIO_S`` of sound (``_wav_is_audible``).
+        kind = "oplvoices" if _is_oplvoices(binary) else "adlib"
+        fmt = "imf" if path.suffix.lower() == ".imf" else "adlib"
+        if kind == "oplvoices":
+            _unplayable.renderer_ran(kind, fmt)
+        ended: dict = {}
+
+        async def played(wav: Path) -> Path:
+            """``wav`` is the render: a cut one is noted, a whole one ends the note."""
+            if ended.get("crash"):
+                await _unplayable.note_cut(kind, _wav_audio_seconds(wav), fmt)
+            else:
+                _unplayable.clear_cut()
+            return wav
+
         out = await _render_adlib_one(
             binary, render_path, subsong, live_key, expected_seconds=expected_seconds,
-            min_audible_seconds=_ADLIB_MIN_AUDIO_S if subsong == 0 else 0.0)
+            min_audible_seconds=_ADLIB_MIN_AUDIO_S if subsong == 0 else 0.0, ended=ended)
         if _wav_is_audible(out):
-            return out
+            return await played(out)
 
         size0 = 0
         try:
@@ -5590,12 +5682,19 @@ async def _render_adlib(path: Path, subsong: int = 0, *,
         # Header-only (< 1 KB) ⇒ AdPlug decoded nothing at all (missing bank /
         # unsupported) — probing other subsongs won't help.  A tiny non-header
         # clip ⇒ an empty subsong of a multi-song file — probe the next few.
-        if subsong == 0 and size0 >= 1024:
+        if subsong == 0 and size0 >= 1024 and not ended.get("crash"):
             for ss in range(1, _ADLIB_MAX_SUBSONG_PROBE + 1):
-                cand = await _render_adlib_one(binary, render_path, ss)
+                cand = await _render_adlib_one(binary, render_path, ss, ended=ended)
                 if _wav_is_audible(cand):
-                    return cand
+                    return await played(cand)
                 cand.unlink(missing_ok=True)
+                if ended.get("crash"):
+                    break
+        if ended.get("crash"):
+            log.warning("%s crashed (signal %d) on %s", Path(binary).name, ended["crash"], path)
+            raise _unplayable.refusal(
+                kind, 422, "The AdLib player (AdPlug) crashed on this tune, so it can’t be "
+                "played here. The file itself may be fine.", -ended["crash"])
 
         # Human-readable reason, distinguished by what adplay produced:
         #   size0 < 1 KB  → adplay decoded NOTHING (header-only WAV): a missing
@@ -5652,6 +5751,18 @@ async def _render_imf(path: Path, subsong: int = 0, *,
                                live_key=live_key, expected_seconds=expected_seconds)
 
 
+def _tell_track_updated(track_id: str) -> None:
+    """Open pages re-read the track (``track_updated``), in the background: a
+    render stored its length after they took the placeholder — their queue,
+    playlist and Track Info would keep it.  Best-effort; needs the loop."""
+    try:
+        from soniqboom.api import library
+        _bg_keep(asyncio.get_running_loop().create_task(
+            library.broadcast_track_updated(track_id), name=f"track-updated[{track_id}]"))
+    except Exception:                                       # noqa: BLE001
+        log.debug("track-updated broadcast failed", exc_info=True)
+
+
 async def _backfill_rendered_duration(track_id: str, track, wav_path,
                                       placeholder: float | None = None, *,
                                       subsong: int = 0,
@@ -5680,7 +5791,8 @@ async def _backfill_rendered_duration(track_id: str, track, wav_path,
     that is off by ≥ 0.5 s.  ``sink``: collect ``(track_id, fields)`` instead of
     writing, so a batch caller can write them in one store update.  ``rev``
     (uade: its render revision): stored with the length as ``duration_rev``,
-    also when the length itself is unchanged.
+    also when the length itself is unchanged.  A changed length written here
+    (no ``sink``) is told to the open pages (``_tell_track_updated``).
     Returns the real length in seconds, or None.  Best-effort — a duration
     cosmetic must never break playback.
     """
@@ -5712,6 +5824,8 @@ async def _backfill_rendered_duration(track_id: str, track, wav_path,
                 if "duration" in fields and stored > 0:
                     # (a stored scrubber waveform is that of the old length)
                     get_store().forget_waveforms([track_id])
+                if "duration" in fields:
+                    _tell_track_updated(track_id)
             if "duration" in fields:
                 log.debug("Rendered duration backfilled: %s -> %.2fs", track_id, real)
         return real
@@ -7620,12 +7734,13 @@ async def _tail_render(cmd: list[str], src: Path, live_key: "str | None", *, kin
                        max_expected_s: "float | None" = None,
                        float_out: bool = False, rate: int = 44100,
                        new_session: bool = False, stop_on_silence_s: float = 0.0,
-                       align_s: float = 1.0) -> Path:
+                       align_s: float = 1.0, planned: bool = False) -> Path:
     """Run renderer ``cmd``, which writes a WAV (16-bit PCM, or 32-bit float
     with ``float_out``) to ``src`` as it
     renders, and copy its audio into a live WAV (``_LiveWav`` registered
     under ``live_key``, made with ``expected_seconds`` / ``exact`` /
-    ``min_audible_seconds``) while it does — polled every ``_TAIL_POLL_S`` —
+    ``min_audible_seconds``; ``planned``: a looping render cut at just that
+    length, which a share link's page may be told) while it does — polled every ``_TAIL_POLL_S`` —
     so a listener can play the render before it ends.
 
     Returns the live WAV's finished file (``src`` is deleted).  A renderer whose
@@ -7770,6 +7885,8 @@ async def _tail_render(cmd: list[str], src: Path, live_key: "str | None", *, kin
                         min_audible_seconds=min_audible_seconds,
                         max_expected_s=max_expected_s, float_=float_out, rate=rate,
                         align_s=align_s)
+        if planned and live.live is not None and live.expected_size > 0:
+            live.live["planned"] = True
         async with _render_sem:
             proc = await _spawn_render(
                 cmd, new_session=new_session,
@@ -9063,6 +9180,12 @@ async def _serve_live_body(request: Request, *, track_id: str, format_type: str,
         (``bytes=0-1`` — any WebKit, including home-screen apps and in-app
         web views whose UA lacks "Safari") waits for it too, then gets a real
         206;
+      • a share link's page (``visitor``): with a length the render keeps
+        (``exact`` / ``planned``) as our web UI; else an open-ended first
+        request streams "to the end" — nothing corrects a stored length that
+        turns out wrong there (Chrome waits for the missing end for good,
+        WebKit asks for it without pause).  Safari, and a request for the
+        whole file (``_SHARE_WHOLE``), wait;
       • any other GET client (Subsonic, DLNA, the cast byte-server) only when
         the length is EXACT (``live["exact"]``: the renderer was told it and
         produces it): they need a true Content-Length, and nothing corrects
@@ -9084,6 +9207,7 @@ async def _serve_live_body(request: Request, *, track_id: str, format_type: str,
     so that read is answered at once (``_WEBKIT_ALIGN``)."""
     from soniqboom.core.conversion_cache import known_silent
     transform = xf is not None and xf.active
+    visitor = _SHARE_PLAYER.get() and not _CHANNEL_PLAYER.get()
 
     def _rname() -> str:
         return rendered() if callable(rendered) else rendered
@@ -9100,10 +9224,16 @@ async def _serve_live_body(request: Request, *, track_id: str, format_type: str,
 
     range_hdr = (request.headers.get("range") or "").strip()
     open_ended = not range_hdr or range_hdr == "bytes=0-"
+    # (the length told: 0 = "to the end")
+    told = live["expected_size"] if live is not None else 0
+    if visitor and live is not None and not (live.get("exact") or live.get("planned")):
+        told = 0
     if (not transform and cached is None and live is not None
             and request.method == "GET"
             and not live["complete"].is_set() and not known_silent(key)
-            and ((web_session and (live["expected_size"] > 0
+            and ((visitor and not _SHARE_WHOLE.get()
+                  and (told > 0 or (open_ended and not _is_safari(request))))
+                 or (web_session and (live["expected_size"] > 0
                                    or (open_ended and not _is_safari(request))))
                  or (not web_session and live.get("exact")
                      and live["expected_size"] > 0))):
@@ -9117,13 +9247,19 @@ async def _serve_live_body(request: Request, *, track_id: str, format_type: str,
                 lambda: _live_attach_task(track_id, format_type, subsong, render_fn,
                                           cache_kw, weak=True))
             headers = {"X-Rendered": _rname(), "X-Cache": "miss-progressive"}
-            if live["expected_size"] <= 0:
+            if told <= 0:
                 headers["X-Render-Length"] = "unknown"
+                # (a file that states a length gets the "to the end" header)
+                own = {} if live["expected_size"] <= 0 else dict(
+                    head=_streaming_wav_header(
+                        live.get("rate", _UADE_RATE), live.get("channels", _UADE_CH),
+                        live.get("bits", 16), float_=bool(live.get("float"))),
+                    data_start=_WAV_HEADER_LEN)
                 return await _chunked_growing_file_response(
-                    request, live["path"], live["expected_size"], live["complete"],
+                    request, live["path"], 0, live["complete"],
                     media_type="audio/wav", headers=headers,
                     data_event=live["data"], inflight=live,
-                    unpin_key=None, background_task=background, fd=handle,
+                    unpin_key=None, background_task=background, fd=handle, **own,
                 )
             # Known length: exact Content-Length (no Range), or a 206 against
             # the final size — a ``bytes=0-1`` probe gets its 2 bytes, not
@@ -10099,7 +10235,7 @@ async def _render_psf(path: Path, subsong: int = 0, *,
         return await _tail_render(
             cmd, out, live_key, kind=_zxtune_kind(path), timeout=600,
             expected_seconds=total if fade > 0 else expected_seconds,
-            stop_after_s=total if fade > 0 or zx else 0.0, fade_s=fade)
+            stop_after_s=total if fade > 0 or zx else 0.0, fade_s=fade, planned=fade > 0)
     if not fade and not zx:
         await _await_renderer(cmd, out, timeout=600, kind=_zxtune_kind(path))
         return out
@@ -10749,7 +10885,7 @@ def renderer_key_for(track: "dict | None") -> "str | None":
     tries them; None for a file the browser plays itself (or through
     ffmpeg).  Best effort, from the routing ``_render_ident`` gives: a
     magic-less ``.sid`` / ``.psf`` that uade plays instead is named by its
-    suffix.  Reads no file."""
+    suffix.  Reads no file; blocking the first time (``_adlib_player``)."""
     if not isinstance(track, dict):
         return None
     played = _RENDERED_BY.get(str(track.get("id") or ""))
@@ -10777,7 +10913,7 @@ def renderer_key_for(track: "dict | None") -> "str | None":
                       (_ADLIB_EXTS | {".imf"}, "adplay"), (_TRACKER_EXTS, "openmpt123"),
                       (_GME_EXTS_STREAM, _gme_renderer_name(ext))):
         if ext in exts:
-            return key
+            return "oplvoices" if key == "adplay" and _is_oplvoices(_adlib_player() or "") else key
     if ext == ".dsf" and str(track.get("format") or "").upper().startswith("DSF (DREAMCAST"):
         return _dsf.RENDERER if _dsf.binary() else "zxtune123"
     return None
@@ -15396,6 +15532,33 @@ async def render_chip_family(family: str, track_id: str, file_path: Path, ext: s
     raise ValueError(f"not a chip family: {family!r}")
 
 
+async def _prewarm_store_length(track_id: str, track, wav, kind: str, ext: str,
+                                subsong: int) -> None:
+    """Store the length a prewarm's render ``wav`` found, by the rules the
+    play of its ``kind`` uses (``stream_track``'s ``after_render``): the
+    queue shows the next tune's real length before it plays.  ``kind``: a
+    ``chip_family``, "midi", "hvl", "tracker" or "gme"; a YM states its own."""
+    if kind == "adlib":
+        kw = {"authoritative": True}
+    elif kind == "gme":
+        kw = {"placeholder": float(settings.sid_default_duration), "authoritative": True}
+    elif kind == "uade":
+        kw = {"placeholder": 0.0, "authoritative": True, "rev": _uade_render_rev()}
+    elif kind == "tracker":
+        kw = {"placeholder": 0.0, "authoritative": True}
+    elif kind == "sndh":
+        kw = {"placeholder": float(_ATARI_DEFAULT_S)}
+    elif kind == "psf":
+        kw = {"placeholder": 0.0, "authoritative": bool((_own_engine(ext) or ("",))[0])}
+    elif kind in ("midi", "hvl", "sc68"):
+        kw = {"placeholder": 0.0}
+    else:
+        return
+    await _backfill_rendered_duration(track_id, track, wav, subsong=subsong, **kw)
+    if kind == "psf" and _psf_tuned(ext, track):
+        await _backfill_tune_length(track_id, max(0, int(subsong or 0)), wav)
+
+
 async def _do_prewarm_render(
     track_id: str, file_path: Path, ext: str, subsong: "int | None",
     *, uade_named: bool = False, track=None, serve: "dict | None" = None,
@@ -15457,42 +15620,48 @@ async def _do_prewarm_render(
             track, _mt, _tuned, _song = await midi_tune_plan(track_id, track, file_path, ext,
                                                              subsong)
             _key = midi_cache_key(track_id, track, _mt, _sfp)
-            await get_or_render(
+            _wav, _hit = await get_or_render(
                 track_id=track_id, format_type="midi", subsong=_mt,
                 soundfont_path=_sfp, tuned=_tuned,
                 render_fn=lambda: _render_midi(file_path, live_key=_key, song_args=_song),
             )
+            await _prewarm_store_length(track_id, track, _wav, "midi", ext, _mt)
         elif ext in _HVL_EXTS:
-            await get_or_render(
+            _wav, _hit = await get_or_render(
                 track_id=track_id, format_type="hvl", subsong=subsong,
                 render_fn=lambda: _render_hvl(file_path, subsong=subsong),
             )
+            await _prewarm_store_length(track_id, track, _wav, "hvl", ext, subsong)
         elif (_fam := await chip_family(ext, file_path, uade_named, track, c64=c64)) is not None:
             # PSF route (+ Dreamcast .dsf), SNDH, YM, SC68, the uade family,
             # AdLib / IMF — the dispatch cast renders through too.
             if _fam == "psf" and not _prewarm_enabled():
                 return      # a Dreamcast rip is a render ("Prepare upcoming" off)
-            await render_chip_family(_fam, track_id, file_path, ext, subsong, track=track)
+            _wav, _rkey = await render_chip_family(_fam, track_id, file_path, ext, subsong,
+                                                   track=track)
+            await _prewarm_store_length(track_id, track, _wav, _fam, ext, subsong)
         elif ext in _TRACKER_EXTS:
             # A live render: a click while it is still running attaches and
             # plays the growing file.
             _key = _ck(track_id, "tracker", subsong=subsong)
-            await get_or_render(
+            _wav, _hit = await get_or_render(
                 track_id=track_id, format_type="tracker", subsong=subsong,
                 render_fn=lambda: _render_tracker(file_path, subsong=subsong,
                                                   live_key=_key),
             )
+            await _prewarm_store_length(track_id, track, _wav, "tracker", ext, subsong)
         elif ext in _GME_EXTS_STREAM:
             _var = _gme_variant(ext)
             _key = _ck(track_id, "gme", subsong=subsong, variant=_var)
             await _gme_rendered_by(track_id, file_path, ext)
             _exp = (0.0 if ext == ".gym" else _stored_render_seconds(
                 track, subsong, track_id, placeholder=float(settings.sid_default_duration)))
-            await get_or_render(
+            _wav, _hit = await get_or_render(
                 track_id=track_id, format_type="gme", subsong=subsong, variant=_var,
                 render_fn=lambda: _render_gme(file_path, subsong=gme_slot(track, subsong),
                                               live_key=_key, expected_seconds=_exp),
             )
+            await _prewarm_store_length(track_id, track, _wav, "gme", ext, subsong)
         elif ext in _DSD_EXTS or ext not in NATIVE:
             # DSD, ALAC, AIFF, WavPack, MPC, … — what ``stream_track`` will
             # serve this client: nothing for a file it plays as is (AAC; ALAC

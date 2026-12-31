@@ -1125,6 +1125,11 @@ def test_the_about_file_of_libgme_and_adlib_and_a_non_ascii_tune(monkeypatch):
     assert re.search(r"Ending: +fades out over the last 8 s", text)
     assert re.search(r"Render gain: +-6\.0 dB \(the render peaks above full scale", text)
     assert re.search(r"Stereo width: +60 %", text) and "don't add up to it exactly" in " ".join(text.split())
+    from soniqboom.api import stream
+    monkeypatch.setattr(stream, "_adlib_player", lambda: "/x/oplvoices")
+    assert re.search(r"\nEngine: +oplvoices 1\.1 — the full mix",
+                     _about_of("adlib", track=t, ref=ref, adlib={"rate": 49716}))
+    monkeypatch.setattr(stream, "_adlib_player", lambda: "/x/adplay")
     text = _about_of("adlib", track=t, ref=ref, adlib={"rate": 49716})
     assert re.search(r"Engine: +adplay 1\.9 \(AdPlug\) — the full mix", text), text
     assert re.search(r"Stems engine: +oplvoices 1\.1 \(AdPlug\)", text)

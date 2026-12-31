@@ -112,13 +112,19 @@ def test_dockerfile_uses_the_pins_it_declares():
     assert '"' + url % "OMPTVER" + '"' in COLLECTOR
     assert "COPY --from=openmpt /out/ /out/" in DOCKERFILE
     # AdPlug and adplay build the release tarballs the collector fetches, and
-    # adplay (and oplvoices) link that libadplug.
+    # adplay links that libadplug; oplvoices has a static copy of the release.
     for url in ("https://github.com/adplug/adplug/releases/download/adplug-${ADPLUG_VERSION}/adplug-${ADPLUG_VERSION}.tar.bz2",
                 "https://github.com/adplug/adplay-unix/releases/download/v${ADPLAY_VERSION}/adplay-${ADPLAY_VERSION}.tar.bz2"):
         assert f'"{url}"' in DOCKERFILE and f'"{url}"' in COLLECTOR, url
     assert "COPY --from=adplug /out/ /out/" in DOCKERFILE
     assert "readelf -d /out/bin/adplay" in DOCKERFILE
-    assert 'readelf -d /out/bin/oplvoices | grep -q "\\[$adplug_so\\]"' in DOCKERFILE
+    assert "readelf -d /out/bin/oplvoices 2>/dev/null | grep -q 'libadplug'" in DOCKERFILE
+    assert "sh /src/native/oplvoices/build.sh /out/bin /tmp/adplug-src" in DOCKERFILE
+    own = (ROOT / "soniqboom/native/oplvoices/build.sh").read_text()
+    assert "https://github.com/adplug/adplug/releases/download/adplug-$ADPLUG_VER/adplug-$ADPLUG_VER.tar.bz2" in own
+    patches = sorted((ROOT / "soniqboom/native/oplvoices/patches").glob("*.patch"))
+    assert patches and all(re.search(r"^\+ \* Modified \d{4}-\d\d-\d\d for SoniqBoom", p.read_text(), re.M)
+                           for p in patches)
     # lhasa and FluidSynth (with the gcem revision FluidSynth itself pins)
     # likewise build what the collector fetches.
     for url in ("https://github.com/fragglet/lhasa/releases/download/v${LHASA_VERSION}/lhasa-${LHASA_VERSION}.tar.gz",
@@ -394,9 +400,9 @@ def test_linux_install_builds_the_images_adplug_fluidsynth_lhasa_libgme():
     main_lists = INSTALL_SH.split('if [ "$PKG" = "apt" ]; then')[1].split("# libopenmpt / openmpt123 (tracker")[0]
     for pkg in ("fluidsynth", "adplay", "lhasa", "libgme", "openmpt123"):
         assert pkg not in main_lists, pkg
-    # oplvoices links the AdPlug built above
-    assert 'PKG_CONFIG_PATH="$SB_LIB_PREFIX/adplug/lib/pkgconfig' in INSTALL_SH
-    assert '"ADPLUG_LIBS=$(pkg-config --libs adplug) -Wl,-rpath,$SB_LIB_PREFIX/adplug/lib"' in INSTALL_SH
+    # oplvoices builds its own AdPlug, at the same pin
+    assert ('ADPLUG_VERSION="$(_dockerfile_arg ADPLUG_VERSION)" ADPLUG_SHA256="$(_dockerfile_arg ADPLUG_SHA256)"'
+            in INSTALL_SH)
 
 
 def _chain(body):

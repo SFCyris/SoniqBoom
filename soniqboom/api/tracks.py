@@ -2263,7 +2263,7 @@ async def set_health(track_id: str, body: _HealthMark, user=_Depends(_require_ed
     renderer = None
     if state:
         try:
-            renderer = await renderer_label(_stream.renderer_key_for(t))
+            renderer = await renderer_label(await asyncio.to_thread(_stream.renderer_key_for, t))
         except Exception:                               # noqa: BLE001 — a label is a nicety
             renderer = None
     by = getattr(user, "display_name", None) or getattr(user, "username", None)
@@ -2399,7 +2399,7 @@ async def get_track_extended(track_id: str, request: Request):
         # The renderer that plays the file (its Settings → Renderers key,
         # ``stream.renderer_key_for``: "sidplayfp", "uade123", …), or None —
         # Track Info's Retro VFD names it.
-        "renderer": _renderer_key(track_id, track),
+        "renderer": await asyncio.to_thread(_renderer_key, track_id, track),
         # Known playback defect ("partial" | "corrupt" at scan, "empty" when a
         # package opened, "unplayable" when its renderer refused it twice —
         # with that renderer and when) + human context — drives the health

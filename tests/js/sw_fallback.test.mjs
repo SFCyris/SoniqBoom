@@ -26,10 +26,11 @@ class Req extends Request {
 const html = (s) => new Response(s, { status: 200, headers: { 'Content-Type': 'text/html' } });
 const offline = async () => { throw new TypeError('Failed to fetch'); };
 
-function loadSW(fetchImpl = offline, { windows = [] } = {}) {
+function loadSW(fetchImpl = offline, { windows = [], hung = [] } = {}) {
   const listeners = {};
   const skips = [];
-  // the browser's windows: { id, url } (clients.get / clients.matchAll)
+  // the browser's windows: { id, url } (clients.get / clients.matchAll);
+  // ``hung``: ids clients.get never answers for (Firefox: a worker still starting)
   const wins = windows;
   const store = new Map();
   const fetched = [];
@@ -59,7 +60,7 @@ function loadSW(fetchImpl = offline, { windows = [] } = {}) {
     skipWaiting() { skips.push(1); return Promise.resolve(); },
     clients: {
       claim: async () => {},
-      get: async (id) => { const w = wins.find((x) => x.id === id); return w ? { id: w.id, url: abs(w.url) } : undefined; },
+      get: async (id) => { if (hung.includes(id)) return new Promise(() => {}); const w = wins.find((x) => x.id === id); return w ? { id: w.id, url: abs(w.url) } : undefined; },
       matchAll: async (o) => {
         assert.ok(o && o.includeUncontrolled && o.type === 'window', 'all windows, controlled or not');
         return wins.map((w) => ({ id: w.id, url: abs(w.url) }));
@@ -174,7 +175,7 @@ test('no /api answer is intercepted or kept', async () => {
   assert.equal(await sw.nav('/api/tracks'), null);
   assert.equal(await sw.nav('/api/auth/me'), null);
   for (const m of sw.store.values()) assert.ok(![...m.keys()].some((k) => k.includes('/api/')));
-  assert.equal(/const SHELL_VERSION = '(v\d+)'/.exec(SRC)[1], 'v344');
+  assert.equal(/const SHELL_VERSION = '(v\d+)'/.exec(SRC)[1], 'v346');
 });
 
 test('offline, a file that isn\'t kept is a failed load (never a null answer); a kept one is served', async () => {
@@ -337,6 +338,23 @@ test('a share page\'s files come from the network, never from or into the cache'
 
 // ── SKIP_WAITING: the phone page asks by itself ────────────────────────────
 const skip = async (sw, from) => sw.extend('message', { data: { type: 'SKIP_WAITING' }, source: { url: abs(from) } });
+
+test('a starting worker\'s files never wait for its client (Firefox answers for it only once it has started)', async () => {
+  const js = async () => new Response('JS', { status: 200, headers: { 'Content-Type': 'text/javascript' } });
+  const within = (p, ms) => Promise.race([p, new Promise((_, no) => { setTimeout(() => no(new Error('hung')), ms).unref(); })]);
+  const sw = loadSW(js, { hung: ['w1', 'w2'] });
+  const a = await within(sw.nav('/assets/js/vu-sid-worker.js?v=7',
+    { clientId: 'w1', referrer: '/assets/js/sid-regs-worker.js?v=2' }), 500);
+  assert.equal(await a.text(), 'JS');
+  // a kept copy too
+  sw.shell().set(abs('/assets/js/vendor/sidwasm.js?v=5'), new Response('KEPT', { status: 200 }));
+  const b = await within(sw.nav('/assets/js/vendor/sidwasm.js?v=5',
+    { clientId: 'w1', referrer: '/assets/js/sid-regs-worker.js?v=2' }), 500);
+  assert.equal(await b.text(), 'KEPT');
+  // no referrer to go by: answered after the limit, not never
+  const c = await within(sw.nav('/assets/js/vu-sid-worker.js?v=7', { clientId: 'w2' }), 4000);
+  assert.equal(await c.text(), 'JS');
+});
 
 test('the idle phone page does not take an update while a desktop or rooms tab is open', async () => {
   for (const other of ['/', '/multiroom', '/library/albums', '/manual/']) {

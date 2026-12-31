@@ -46,7 +46,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from typing import Any
+import time
+from typing import Any, Callable
 
 try:
     import pyatv
@@ -134,6 +135,9 @@ _OP_TIMEOUT_S: float = 10.0
 # raising (an HTTP 4xx on /play raises well inside it).
 _START_POLL_S: float = 0.1
 _START_CONFIRM_S: float = 0.5
+# pyatv's AirPlay 2 position counts the audio sent, which runs this far ahead
+# of what is heard (``StreamContext.latency``: 1 s + 22050 frames).
+_SENT_AHEAD_S = 1.5
 _START_WINDOW_S: float = 2.0
 # Ending a stream (stop / next play / disconnect): ask pyatv to stop first
 # (RAOP leaves its send loop, AirPlay 1 drops its connection) and let it
@@ -213,7 +217,17 @@ class AirPlayController:
         # event loop only keeps weak ones.  ``_play_error`` is the failure
         # of a stream that had started, reported by position().
         self._play_task: asyncio.Task | None = None
+        # The running stream's start (seconds into the track; its clock then
+        # counts from 0) and who to tell when it ends by itself.
+        self._base_s: float = 0.0
+        self._on_ended: "Callable[[], None] | None" = None
+        # Paused at this second (None: not paused).  pyatv can't pause a
+        # stream, only end it: ``pause`` ends it and keeps the place, the
+        # session plays the track again from there (``cast_session.resume``).
+        self._paused_s: float | None = None
+        self._last_duration_s: float = 0.0
         self._play_error: str | None = None
+        self._clock = (0.0, 0.0)        # (place in the track, monotonic time) at the start
         # A stream task that outlived both cancels (pyatv teardown hung):
         # kept referenced until it ends.
         self._stray_tasks: set[asyncio.Task] = set()
@@ -542,7 +556,7 @@ class AirPlayController:
         """Return the codec set we'll consider negotiating to.
 
         AirPlay 2 (Apple TV 4+, HomePod 2nd gen, HomePod mini, licensed
-        speakers) accepts ALAC, AAC, MP3 and WAV/LPCM.  AirPlay 1
+        speakers): FLAC, for pyatv to decode (see below).  AirPlay 1
         (RAOP) practically supports ALAC and PCM-WAV — MP3/AAC are
         possible in spec but pyatv's RAOP path streams ALAC.
 
@@ -556,7 +570,10 @@ class AirPlayController:
             return set(DEFAULT_CAPS.get("airplay", set()))
 
         if self._is_airplay2:
-            return {"alac", "aac", "mp3", "wav"}
+            # Not what the receiver plays but what pyatv can read: it decodes
+            # the URL here and sends its own ALAC.  Of the formats we serve,
+            # its reader (pyatv 0.17, miniaudio 1.71) opens only FLAC.
+            return {"flac"}
 
         # Legacy RAOP path.  Most third-party AirPlay-1 speakers
         # accept ALAC (Apple Lossless) over the RTP stream; WAV/LPCM
@@ -577,8 +594,15 @@ class AirPlayController:
         artist: str = "",
         album: str = "",
         album_art: bytes | None = None,
+        start_s: float = 0.0,
+        on_ended: "Callable[[], None] | None" = None,
     ) -> None:
         """Start playback of ``stream_url`` on the receiver.
+
+        ``start_s``: where in the track it starts — an AirPlay 2 URL already
+        begins there (``needs_start_url``), an AirPlay 1 receiver is told.
+        ``on_ended`` is called (on the event loop) when the stream ends by
+        itself — not on a stop, a pause, a new play or a failure.
 
         Returns once the stream has started (see ``_START_POLL_S``); the
         stream keeps running as ``self._play_task`` until the track ends or
@@ -667,7 +691,10 @@ class AirPlayController:
                         "AirPlay1 play_url target=%s url=%s (metadata dropped — RAOP limitation)",
                         self.target_id, stream_url,
                     )
-                    await stream.play_url(stream_url)
+                    if start_s > 0:
+                        await stream.play_url(stream_url, position=int(start_s))
+                    else:
+                        await stream.play_url(stream_url)
 
             # pyatv returns from stream_file / play_url only when the track
             # has ended, so the stream runs as our task; only its setup is
@@ -724,8 +751,16 @@ class AirPlayController:
                         self.target_id, exc_info=exc,
                     )
                     raise exc
+                self._paused_s = None
+                if on_ended is not None:
+                    asyncio.get_running_loop().call_soon(on_ended)
                 return
 
+            self._base_s = max(0.0, float(start_s)) if ap2 else 0.0
+            self._clock = (max(0.0, float(start_s)), time.monotonic())
+            self._paused_s = None
+            self._last_duration_s = 0.0
+            self._on_ended = on_ended
             task.add_done_callback(self._on_stream_done)
             log.info("AirPlay stream started target=%s airplay2=%s",
                      self.target_id, ap2)
@@ -761,6 +796,13 @@ class AirPlayController:
         exc = task.exception()
         if exc is None:
             log.info("AirPlay stream ended target=%s", self.target_id)
+            # (a stop / pause / next play took ``_play_task`` first)
+            if self._play_task is task and self._on_ended is not None:
+                cb, self._on_ended = self._on_ended, None
+                try:
+                    cb()
+                except Exception:
+                    log.exception("AirPlay on_ended failed target=%s", self.target_id)
             return
         log.warning("AirPlay stream failed after start target=%s: %s",
                     self.target_id, exc, exc_info=exc)
@@ -778,6 +820,7 @@ class AirPlayController:
         """
         task, self._play_task = self._play_task, None
         self._play_error = None
+        self._on_ended = None
         if task is None:
             return
         if not task.done():
@@ -821,9 +864,42 @@ class AirPlayController:
         if not task.cancelled():
             task.exception()
 
+    @property
+    def needs_start_url(self) -> bool:
+        """AirPlay 2: pyatv reads the URL from its first byte and has no
+        seek, so the link itself must begin where the play starts."""
+        return self._is_airplay2
+
+    @property
+    def paused_at(self) -> float | None:
+        """Where ``pause`` ended our stream (seconds), or None."""
+        return self._paused_s
+
     async def pause(self) -> None:
-        """Pause playback via the remote-control interface."""
-        await self._remote_call("pause")
+        """Pause: end our stream and keep its place (``paused_at``) — pyatv's
+        own pause stops an AirPlay 2 stream for good and an AirPlay 1 one has
+        none.  With no stream of ours, the receiver is asked to pause."""
+        if self._atv is None:
+            raise RuntimeError("AirPlay not connected")
+        async with self._lock:
+            if self._paused_s is not None:
+                return
+            if not self.streaming():
+                await self._remote_call_locked("pause")
+                return
+            at = self._elapsed()
+            try:
+                playing = await asyncio.wait_for(self._atv.metadata.playing(),
+                                                 timeout=_OP_TIMEOUT_S)
+                at = self._place(playing)
+                self._note_duration(playing)
+            except Exception:
+                log.warning("AirPlay pause: no position from target=%s",
+                            self.target_id, exc_info=True)
+            if self._is_airplay2:
+                at = max(self._base_s, at - _SENT_AHEAD_S)
+            await self._end_stream()
+            self._paused_s = at
 
     async def resume(self) -> None:
         """Resume after pause.  pyatv uses ``play()`` for resume."""
@@ -837,6 +913,9 @@ class AirPlayController:
         async with self._lock:
             task = self._play_task
             streaming = task is not None and not task.done()
+            if self._paused_s is not None and not streaming:
+                self._paused_s = None       # (nothing runs: only the place goes)
+                return
             stopped = False
             try:
                 await self._remote_call_locked("stop")
@@ -897,19 +976,17 @@ class AirPlayController:
         async with self._lock:
             assert self._atv is not None
             atv = self._atv
+            if self._paused_s is not None:
+                return {"duration_s": self._last_duration_s,
+                        "position_s": self._paused_s, "device_state": "paused"}
 
             async def _do_position() -> dict:
                 playing = await atv.metadata.playing()
                 state = _device_state_name(playing)
 
-                duration = getattr(playing, "total_time", None)
-                if duration is None:
-                    duration = getattr(playing, "duration", None)
-                position = getattr(playing, "position", None)
-
                 return {
-                    "duration_s": float(duration) if duration is not None else 0.0,
-                    "position_s": float(position) if position is not None else 0.0,
+                    "duration_s": self._note_duration(playing),
+                    "position_s": self._place(playing),
                     "device_state": state,
                 }
 
@@ -927,6 +1004,29 @@ class AirPlayController:
                 result = {**result, "error": self._play_error}
                 result.setdefault("device_state", "idle")
             return result
+
+    def _elapsed(self) -> float:
+        """The place in the track by our own clock (since the stream counted
+        as started); where it began when none runs."""
+        if not self.streaming():
+            return self._base_s
+        return self._clock[0] + max(0.0, time.monotonic() - self._clock[1])
+
+    def _place(self, playing: Any) -> float:
+        """The place in the track by ``playing``; pyatv gives none for an
+        AirPlay 1 URL — ``_elapsed`` then."""
+        pos = getattr(playing, "position", None)
+        return self._elapsed() if pos is None else self._base_s + float(pos)
+
+    def _note_duration(self, playing: Any) -> float:
+        """The track's length by ``playing`` (0: not said), kept for a pause.
+        A stream begun part-way states only the rest."""
+        d = getattr(playing, "total_time", None)
+        if d is None:
+            d = getattr(playing, "duration", None)
+        secs = float(d) if d is not None else 0.0
+        self._last_duration_s = secs + self._base_s if secs > 0 else 0.0
+        return self._last_duration_s
 
     async def set_volume(self, *, percent: float) -> None:
         """Set receiver volume.  ``percent`` is 0-100, clamped here.

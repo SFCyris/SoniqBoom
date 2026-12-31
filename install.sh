@@ -660,13 +660,13 @@ elif [ "$PLATFORM" = "linux" ]; then
   _ensure_build_deps() {
     case "$PKG" in
       apt)    run_pkg apt-get install -y --no-install-recommends \
-                build-essential pkg-config libao-dev bzip2 automake zlib1g-dev || true ;;
+                build-essential patch pkg-config libao-dev bzip2 automake zlib1g-dev || true ;;
       dnf)    run_pkg dnf install -y \
-                gcc gcc-c++ make pkgconf-pkg-config libao-devel bzip2 automake zlib-devel which || true ;;
+                gcc gcc-c++ make patch pkgconf-pkg-config libao-devel bzip2 automake zlib-devel which || true ;;
       pacman) run_pkg pacman -S --noconfirm --needed \
-                base-devel libao bzip2 automake zlib which || true ;;
+                base-devel patch libao bzip2 automake zlib which || true ;;
       zypper) run_pkg zypper --non-interactive install \
-                gcc gcc-c++ make pkg-config libao-devel bzip2 automake zlib-devel which || true ;;
+                gcc gcc-c++ make patch pkg-config libao-devel bzip2 automake zlib-devel which || true ;;
     esac
   }
 
@@ -802,7 +802,7 @@ elif [ "$PLATFORM" = "linux" ]; then
       return 0
     fi
     _build_failed "$T"
-    _drop_own "$ADPLUG_PREFIX" adplay     # (oplvoices then builds against the distribution's AdPlug)
+    _drop_own "$ADPLUG_PREFIX" adplay
     return 1
   }
 
@@ -1875,30 +1875,25 @@ SOUNDMON_STAMP="$(sed -n 's/^#define SOUNDMONRENDER_VERSION "\([^"]*\)".*/\1/p' 
 _install_native "SoundMon 1.0 modules" soundmonrender "soundmonrender ${SOUNDMON_STAMP:-1.0}" \
   "$SCRIPT_DIR/soniqboom/native/soundmonrender/build.sh"
 
-# oplvoices — the per-channel meters and the voice mixer (mute / solo, scopes)
-# of AdLib / OPL tunes: AdPlug's player through its Nuked OPL3 core
-# (soniqboom/native/oplvoices), compiled here against libadplug (Homebrew
-# adplug; on Linux the AdPlug built above, else Debian / Ubuntu
-# libadplug-dev).  Without it AdLib tunes still play.
-OPLVOICES_ENV=()
-if [ "$PLATFORM" != "macos" ]; then
-  # (the AdPlug built above first; its library path recorded in oplvoices)
-  export PKG_CONFIG_PATH="$SB_LIB_PREFIX/adplug/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
-  if command -v apt-get &>/dev/null && ! pkg-config --exists adplug 2>/dev/null \
-      && { [ "$(id -u)" = "0" ] || command -v sudo &>/dev/null; }; then
-    run_pkg apt-get install -y --no-install-recommends libadplug-dev libbinio-dev || true
+# oplvoices — AdLib / OPL tunes, their per-channel meters and the voice mixer
+# (mute / solo, scopes): AdPlug's player through its Nuked OPL3 core
+# (soniqboom/native/oplvoices), with its own static copy of AdPlug at the
+# Docker image's pin (SHA-256 checked, with the patch in patches/).  Without
+# it adplay renders AdLib tunes, without the meters and the mixer.
+if [ "$PLATFORM" = "macos" ]; then
+  if command -v brew &>/dev/null && ! pkg-config --exists libbinio 2>/dev/null; then
+    brew install pkgconf libbinio || warn "libbinio install failed — oplvoices (AdLib / OPL) can't be built"
   fi
-  if [ "$(pkg-config --variable=libdir adplug 2>/dev/null)" = "$SB_LIB_PREFIX/adplug/lib" ]; then
-    OPLVOICES_ENV=("ADPLUG_CFLAGS=$(pkg-config --cflags adplug)"
-                   "ADPLUG_LIBS=$(pkg-config --libs adplug) -Wl,-rpath,$SB_LIB_PREFIX/adplug/lib")
-  fi
+elif ! pkg-config --exists libbinio 2>/dev/null || ! command -v patch &>/dev/null; then
+  type _ensure_pin_build_deps &>/dev/null && _ensure_pin_build_deps
 fi
 OPLVOICES_STAMP="$(sed -n 's/^#define OPLVOICES_VERSION "\([^"]*\)".*/\1/p' \
   "$SCRIPT_DIR/soniqboom/native/oplvoices/oplvoices.cpp" | head -1)"
-# (the stamp names the AdPlug it was built against: a new AdPlug rebuilds it)
+# (the stamp names the AdPlug in it: a pin bump rebuilds it)
 _install_native "AdLib / OPL per-channel meters" oplvoices \
-  "oplvoices ${OPLVOICES_STAMP:-1.0} ($(pkg-config --modversion adplug 2>/dev/null))" \
-  "$SCRIPT_DIR/soniqboom/native/oplvoices/build.sh" "${OPLVOICES_ENV[@]+"${OPLVOICES_ENV[@]}"}"
+  "oplvoices ${OPLVOICES_STAMP:-1.3} ($(_dockerfile_arg ADPLUG_VERSION))" \
+  "$SCRIPT_DIR/soniqboom/native/oplvoices/build.sh" \
+  ADPLUG_VERSION="$(_dockerfile_arg ADPLUG_VERSION)" ADPLUG_SHA256="$(_dockerfile_arg ADPLUG_SHA256)"
 
 # sidmix — a C64 SID tune's Mute / Solo mix from where the tune plays, at once
 # (soniqboom/native/sidmix): its own static copy of libresidfp + libsidplayfp at

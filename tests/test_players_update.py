@@ -31,7 +31,7 @@ SYSTEM_ALL = P.SYSTEM
 def test_every_native_player_is_known_and_its_pins_resolve():
     dirs = {p.parent.name for p in (ROOT / "soniqboom" / "native").glob("*/build.sh")}
     assert dirs - {"sidwasm"} == {p.dir for p in P.NATIVE}      # (sidwasm: shipped, for browsers)
-    pin = {**P.pins(ROOT), "adplug": "2.4"}
+    pin = P.pins(ROOT)
     for p in P.NATIVE:
         assert P.wanted_stamp(p, ROOT, pin), p.key
         assert not [a for a in p.args if not pin.get(a)], p.key
@@ -54,7 +54,7 @@ def test_the_stamps_are_what_install_sh_greps_for():
     """install.sh's own stamp of each player, run with its helpers, is a
     prefix of (or equal to) the one looked for here."""
     import subprocess
-    pin = {**P.pins(ROOT), "adplug": "2.4"}
+    pin = P.pins(ROOT)
     helper = re.search(r"^ *_dockerfile_arg\(\) ?\{.*?\n *\}$|^ *_dockerfile_arg\(\) ?\{[^\n]*\}$",
                        INSTALL_SH, re.M | re.S).group(0)
     calls = re.findall(r'^_install_native "[^"]*" (\S+) "((?:[^"\\]|\\.|\$\((?:[^()]|\([^()]*\))*\))*)"',
@@ -477,7 +477,7 @@ def _build_digests():
     """{player: (what --version states, a digest of everything its build
     reads: the pins, build.sh, sources and patches — no README)}."""
     import hashlib
-    pin = {**P.pins(ROOT), "adplug": "2.4"}
+    pin = P.pins(ROOT)
     out = {}
     for p in P.NATIVE:
         h = hashlib.sha256()

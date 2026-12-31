@@ -718,10 +718,14 @@ def deep_pool(store, uid: str, scope: str, vkey=None) -> tuple[_Pop, list[str]]:
     """Deep cuts for ``uid``: the scope's unplayed tunes of the account's
     ``DEEP_COMPOSERS`` most-played composers (by plays of the tracks it
     sees; a tune's composer, else its artist), and those composers' names,
-    most played first.  Memoised per account and play clock."""
+    most played first.  One musician's spellings ("Rob Hubbard", HVSC's
+    "Hubbard Rob") are one composer when the identities are built
+    (``store.composer_index_built``), else each tag is its own.  Memoised per
+    account, play clock and identities."""
     from soniqboom.core.composers import is_placeholder
     vkey = vkey or view_key(store)
-    mkey = (uid, store._play_seq, vkey, scope)
+    people = store.composer_index_built()
+    mkey = (uid, store._play_seq, vkey, scope, people.version if people is not None else 0)
     hit = _lru_get(_DEEP, mkey)
     if hit is not None:
         return hit
@@ -732,6 +736,9 @@ def deep_pool(store, uid: str, scope: str, vkey=None) -> tuple[_Pop, list[str]]:
     hidden = acc.hidden_ids(store) if acc is not None else None
     cnt: Counter = Counter()
     spell: dict = {}
+    who: dict = {}                      # tag → the musician of that name (None: not one we know)
+    persons: dict = {}                  # composer → the musician
+    tags: dict = {}                     # composer → the tags played
     for tid, st in list(stats.items()):
         t = tracks.get(tid)
         if not t or not isinstance(st, dict) or (hidden and tid in hidden):
@@ -739,19 +746,31 @@ def deep_pool(store, uid: str, scope: str, vkey=None) -> tuple[_Pop, list[str]]:
         name = (t.get("composer") or t.get("artist") or "").strip()
         if not name or is_placeholder(name):
             continue
-        k = name.lower()
+        tag = name.lower()
+        if tag not in who:
+            who[tag] = people.find(name) if people is not None else None
+        # (a band can have a musician's name: only a track of theirs counts)
+        person = who[tag] if who[tag] is not None and tid in who[tag].ids else None
+        k = tag if person is None else ("person", person.key)
         cnt[k] += int(st.get("count") or 0) or 1
-        spell.setdefault(k, name)
+        spell.setdefault(k, name if person is None else person.name)
+        if person is None:
+            tags.setdefault(k, set()).add(tag)
+        else:
+            persons[k] = person
     top = [k for k, _n in cnt.most_common(DEEP_COMPOSERS)]
     ids: set = set()
     comp = store._tag_composer if store._sx_todo is None else {}
     for k in top:
-        for idx in (store._tag_artist, comp):
-            s = idx.get(k)
-            if s:
-                ids |= s
+        if k in persons:
+            ids |= persons[k].ids
+        for tag in tags.get(k, ()):
+            for idx in (store._tag_artist, comp):
+                s = idx.get(tag)
+                if s:
+                    ids |= s
     if stats and ids:
-        ids = {i for i in ids if i not in stats}
+        ids = {i for i in ids if i not in stats and i in tracks}
         # (another file of a played song is no deep cut either)
         played = songs_of(store, stats)
         if played:

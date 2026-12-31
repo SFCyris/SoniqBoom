@@ -159,3 +159,15 @@ test('wiring: Track Info, the queue re-check and the player API know the mark', 
   assert.match(pl, /giveUp\(why, state === 'failed' \? last : null\);/);
   assert.equal((pl.match(/_startRenderRecovery\([^)]*\(why, info\) =>/g) || []).length, 2);
 });
+
+test('a tune its player crashes in says it was found when played; a scan’s partial, when scanned', () => {
+  const { healthOf, foundLine } = loadHealth();
+  const cut = { defect: 'partial', defect_at: 1760781600, defect_renderer: 'oplvoices 1.3',
+                defect_detail: 'The AdLib player (AdPlug) crashes part-way through this tune: only the first 1:12 plays' };
+  const h = healthOf(cut);
+  assert.equal(h.key, 'partial');
+  assert.equal(h.skipped, false);
+  assert.match(h.title, /^Partial: .*only the first 1:12 plays\. Found when it was played · .* · oplvoices 1\.3$/);
+  assert.match(healthOf({ defect: 'partial', defect_detail: 'x' }).title, /Detected when scanned$/);
+  assert.equal(foundLine({ defect: 'partial' }), '');
+});

@@ -15,7 +15,7 @@
 
 <p align="center">
   <a href="https://github.com/SFCyris/SoniqBoom/blob/main/LICENSE"><img src="https://img.shields.io/badge/license-AGPL--3.0--or--later-blue.svg" alt="License: AGPL-3.0-or-later"></a>
-  <a href="https://github.com/SFCyris/SoniqBoom/releases/latest"><img src="https://img.shields.io/badge/release-v2.5.5-blue.svg" alt="Latest release: v2.5.5"></a>
+  <a href="https://github.com/SFCyris/SoniqBoom/releases/latest"><img src="https://img.shields.io/badge/release-v2.5.6-blue.svg" alt="Latest release: v2.5.6"></a>
   <a href="https://github.com/SFCyris/SoniqBoom/pkgs/container/soniqboom"><img src="https://img.shields.io/badge/ghcr.io-soniqboom-2496ED?logo=docker&logoColor=white" alt="Docker image on GHCR"></a>
   <a href="https://www.python.org/downloads/"><img src="https://img.shields.io/badge/python-3.11%2B-blue.svg" alt="Python 3.11+"></a>
 </p>

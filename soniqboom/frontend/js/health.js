@@ -73,10 +73,11 @@ export function reportedLine(t) {
   return parts.join(' · ');
 }
 
-/** When and with what an automatic "can't play" mark was found: "Found
- *  when it was played · 18 Oct 2026 · uade123 3.05". */
+/** When and with what an automatic "can't play" mark — or a tune its player
+ *  crashes in (``partial`` with a renderer) — was found: "Found when it was
+ *  played · 18 Oct 2026 · uade123 3.05". */
 export function foundLine(t) {
-  if (!t || t.defect !== 'unplayable') return '';
+  if (!t || !(t.defect === 'unplayable' || (t.defect === 'partial' && t.defect_renderer))) return '';
   const parts = ['Found when it was played'];
   const d = _when(t.defect_at);
   if (d) parts.push(d);
@@ -133,7 +134,7 @@ export function healthOf(t) {
     : key === 'unplayable' ? foundLine(t)
     : key === 'damaged' ? damagedLine(t)
     : (key === 'empty' || OPENED_RE.test(String(t.defect_detail || ''))) ? 'Found when it was opened'
-    : 'Detected when scanned';
+    : (key === 'partial' && foundLine(t)) || 'Detected when scanned';
   const note = (key === 'broken' || key === 'glitched') && t.health_note ? ` — “${t.health_note}”` : '';
   const title = `${word[0].toUpperCase()}${word.slice(1)}: ${what}. ${by}${note}`;
   return { key, glyph, word, skipped, title, sr: `: ${what}. ${by}${note}` };

@@ -9588,7 +9588,19 @@ function patchTrackDuration(id, seconds, subsong = null) {
   });
   const sel = (window.CSS && CSS.escape) ? CSS.escape(id) : id;
   const row = tbody.querySelector(`tr[data-id="${sel}"]`);
-  if (!row) return;                       // only a currently-visible row
+  if (!row) {                             // scrolled away: its loaded copy takes it
+    const list = currentTracks;
+    const take = (k) => {
+      if (k && k.id === id && !Number.isInteger(k.subsong) && isRenderOnlyDuration(k)
+          && Math.abs(seconds - ((+k.duration) || 0)) >= 0.5) {
+        _recordLive(id, { duration: seconds });
+        k.duration = seconds;
+      }
+    };
+    if (list && list._isWindowedStore) { for (const arr of list._chunks.values()) arr.forEach(take); }
+    else if (Array.isArray(list)) list.forEach(take);
+    return;
+  }
   const idx = parseInt(row.dataset.idx, 10);
   const t = (idx >= 0 && idx < currentTracks.length) ? currentTracks[idx] : null;
   // Render-only formats (AdLib/IMF + GME chiptunes: NSF/SPC/GBS/… + UADE/HVL

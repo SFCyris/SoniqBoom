@@ -3068,11 +3068,13 @@ document.addEventListener('soniqboom:track-refreshed', (e) => {
 });
 
 // A length the duration probe measured for a row (utils.js) — the open
-// panel's track among them shows it at once.
+// panel's track among them shows it at once.  (Compared with what the panel
+// shows, not with the track: the queue's copy, the same object, took it first.)
 document.addEventListener('soniqboom:durations-probed', (e) => {
   const map = (e && e.detail && e.detail.durations) || {};
   const t = isOpen() && _queue ? _queue[_idx] : null;
-  if (t && !Number.isInteger(t.subsong) && map[t.id] > 0 && map[t.id] !== t.duration) {
+  if (t && !Number.isInteger(t.subsong) && map[t.id] > 0
+      && map[t.id] !== _panelBase(t).duration) {
     _applyFields(t.id, { duration: map[t.id] });
   }
 });

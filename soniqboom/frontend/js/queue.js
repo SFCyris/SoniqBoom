@@ -80,6 +80,11 @@ if (offerBtn) offerBtn.addEventListener('click', () => { Player.resumeQueueOffer
 Player.on('queueoffer', _paintOffer);
 // A start that failed / one that plays after all: the playing marker follows.
 Player.on('statechange', () => refresh());
+// A queued track was read again (its length once rendered, its title), or its
+// length was measured: the entry was patched in place — by the player, or by
+// the list it shares the object with.
+document.addEventListener('soniqboom:track-refreshed', () => refresh());
+document.addEventListener('soniqboom:durations-probed', () => refresh());
 _paintOffer();
 
 // ── Clear queue with confirmation + undo ──────────────────────────────────────

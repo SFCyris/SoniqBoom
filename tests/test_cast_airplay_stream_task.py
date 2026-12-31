@@ -241,18 +241,59 @@ async def test_second_play_replaces_first(no_creds, small_timeouts):
 
 # ── pause / resume while streaming ────────────────────────────────────────
 
-async def test_pause_resume_reach_pyatv_while_streaming(no_creds, small_timeouts):
-    """The lock is free during the stream, so pause/resume reach pyatv at
-    once.  What the receiver does with them is pyatv's: in 0.17 RAOP's
-    pause ends the stream and RAOP has no resume (see KNOWN-ISSUES)."""
+async def test_pause_ends_our_stream_and_keeps_the_place(no_creds, small_timeouts):
+    """The lock is free during the stream, so a pause gets through at once.
+    pyatv 0.17 cannot pause a stream: it is ended and its place kept."""
     probe = _Probe()
     ctrl, atv = _make_ctrl(probe)
-    await ctrl.play(stream_url=URL, content_type="audio/mp4")
-    await asyncio.wait_for(ctrl.pause(), timeout=0.5)
-    await asyncio.wait_for(ctrl.resume(), timeout=0.5)
+    ended = []
+    await ctrl.play(stream_url=URL, content_type="audio/flac", start_s=40.0,
+                    on_ended=lambda: ended.append(1))
+    pos = await ctrl.position()
+    assert (pos["position_s"], pos["duration_s"], pos["device_state"]) == (43, 240, "playing")
+    await asyncio.wait_for(ctrl.pause(), timeout=2.0)
+    assert probe.playing_url is None and not ctrl.streaming()
+    assert ctrl.paused_at == 41.5            # (sent 1.5 s ahead of what is heard)
+    pos = await ctrl.position()
+    assert (pos["position_s"], pos["duration_s"], pos["device_state"]) == (41.5, 240, "paused")
+    await ctrl.pause()                                  # a second one changes nothing
+    assert ctrl.paused_at == 41.5
+    await ctrl.stop()
+    assert ctrl.paused_at is None and ended == []
+    # with no stream of ours the receiver's own controls are used
+    await ctrl.pause()
+    await ctrl.resume()
     atv.remote_control.pause.assert_awaited_once()
     atv.remote_control.play.assert_awaited_once()
-    assert probe.playing_url == URL
+
+
+async def test_on_ended_only_when_the_track_ends_by_itself(no_creds, small_timeouts):
+    ended = []
+    probe = _Probe()
+    ctrl, _atv = _make_ctrl(probe, track_s=0.3)
+    await ctrl.play(stream_url=URL, content_type="audio/flac", on_ended=lambda: ended.append("a"))
+    await asyncio.sleep(0.6)
+    assert ended == ["a"]
+    # replaced, stopped and failed streams tell nobody
+    probe = _Probe()
+    ctrl, _atv = _make_ctrl(probe)
+    await ctrl.play(stream_url=URL, content_type="audio/flac", on_ended=lambda: ended.append("b"))
+    await ctrl.play(stream_url=URL2, content_type="audio/flac", on_ended=lambda: ended.append("c"))
+    await ctrl.stop()
+    probe = _Probe()
+    ctrl, _atv = _make_ctrl(probe, fail_after_s=0.2)
+    await ctrl.play(stream_url=URL, content_type="audio/flac", on_ended=lambda: ended.append("d"))
+    await asyncio.sleep(0.5)
+    assert ended == ["a"]
+
+
+async def test_airplay1_is_told_where_to_start(no_creds, small_timeouts):
+    probe = _Probe()
+    ctrl, atv = _make_ctrl(probe, ap2=False)
+    await ctrl.play(stream_url=URL, content_type="audio/mpeg", start_s=61.7)
+    assert atv.stream.play_url.await_args.kwargs == {"position": 61}
+    assert (await ctrl.position())["position_s"] == 3      # the receiver's own clock
+    assert ctrl.needs_start_url is False
     await ctrl.stop()
 
 
@@ -339,9 +380,10 @@ async def test_cast_session_play_track_returns_and_close_cancels(
     assert res["stream_url"] == URL
     assert probe.playing_url == URL
     # The session lock is free again: transport controls go through.
-    await asyncio.wait_for(session.pause(), timeout=0.5)
-    await asyncio.sleep(0.5)
-    assert probe.playing_url == URL
+    await asyncio.wait_for(session.pause(), timeout=2.0)
+    assert probe.playing_url is None
+    await asyncio.wait_for(session.resume(), timeout=2.0)
+    assert probe.playing_url == URL and ctrl.paused_at is None
     await asyncio.wait_for(session.close(), timeout=2.0)
     assert ("cancelled", URL) in probe.events
     assert _other_tasks() == []
@@ -412,3 +454,146 @@ async def test_failure_right_after_playing_is_a_setup_failure(no_creds, small_ti
         await ctrl.play(stream_url=URL, content_type="audio/mp4")
     assert ctrl._play_task is None
     assert _other_tasks() == []
+
+
+async def test_airplay1_keeps_its_place_by_our_own_clock(no_creds, small_timeouts):
+    """pyatv states no position for a URL it was told to play."""
+    probe = _Probe()
+    ctrl, atv = _make_ctrl(probe, ap2=False)
+    atv.metadata.playing.side_effect = None
+    atv.metadata.playing.return_value = SimpleNamespace(
+        position=None, total_time=None, device_state=DeviceState.Idle)
+    await ctrl.play(stream_url=URL, content_type="audio/mpeg", start_s=61.0)
+    await asyncio.sleep(0.3)
+    await ctrl.pause()
+    assert 61.25 <= ctrl.paused_at < 63
+
+
+# ── a queue on the real controller ────────────────────────────────────────
+
+def _queue_session(monkeypatch, ctrl):
+    from soniqboom.core import cast_session, cast_tokens, skip_rules
+    from soniqboom.core.cast_targets import CastTarget
+    s = cast_session.CastSession(CastTarget(id="t", name="T", protocol="airplay", host="h"))
+    s._controller, s._caps, s.links = ctrl, {"flac"}, []
+
+    async def track(tid):
+        return SimpleNamespace(id=tid, path=f"/x/{tid}.flac", title=tid, artist="",
+                               album="", duration=200.0, format="FLAC")
+    monkeypatch.setattr(cast_session, "get_track", track)
+    monkeypatch.setattr(cast_session, "_airplay_artwork_bytes", AsyncMock(return_value=None))
+    monkeypatch.setattr(cast_tokens, "build_stream_url", lambda **k: (
+        s.links.append((k["track_id"], k.get("start_s"))), f"u:{k['track_id']}")[1])
+    monkeypatch.setattr(skip_rules, "entry_skipped", lambda *a: False)
+    monkeypatch.setattr(cast_session.CastSession, "_prewarm_lookahead",
+                        AsyncMock(return_value=None))
+    return s, lambda ids: s.queue_load([cast_session.QueueItem(i) for i in ids], base_url="http://b")
+
+
+def _starts(probe):
+    return [u for e, u in probe.events if e == "start"]
+
+
+async def test_queue_passes_a_track_that_does_not_start(with_creds, small_timeouts, monkeypatch):
+    probe = _Probe()
+    ctrl, atv = _make_ctrl(probe, track_s=0.2)
+    s, load = _queue_session(monkeypatch, ctrl)
+    ok, bad = atv.stream.stream_file.side_effect, {"u:b"}
+
+    async def stream(url, *a, **k):
+        if url in bad:
+            raise RuntimeError("could not decode")
+        return await ok(url, *a, **k)
+    atv.stream.stream_file.side_effect = stream
+    await load("abc")
+    await asyncio.sleep(0.5)
+    assert _starts(probe) == ["u:a", "u:c"]
+    # … but not a whole queue of them; the reason is told
+    bad |= {f"u:{c}" for c in "defgh"}
+    s._quick_ends = 0
+    await load("adefgh")
+    await asyncio.sleep(0.5)
+    assert s.state.queue_index < 5
+    assert (await s.position())["error"] == "could not decode"
+    await s.stop()
+    assert "error" not in await s.position()
+
+
+async def test_queue_goes_on_from_a_track_that_ended_in_setup(
+        with_creds, small_timeouts, monkeypatch):
+    probe = _Probe()
+    ctrl, _atv = _make_ctrl(probe, track_s=0.02)
+    s, load = _queue_session(monkeypatch, ctrl)
+    await load("ab")
+    await asyncio.sleep(0.3)
+    assert _starts(probe) == ["u:a", "u:b"]
+
+
+async def test_airplay1_receiver_that_never_plays_stops_the_queue(
+        with_creds, small_timeouts, monkeypatch):
+    """The call returns cleanly after a while: far too soon for the track."""
+    probe = _Probe()
+    ctrl, _atv = _make_ctrl(probe, ap2=False, track_s=0.2)
+    s, load = _queue_session(monkeypatch, ctrl)
+    await load("abcdef")
+    await asyncio.sleep(1.5)
+    assert len(_starts(probe)) == 3 and (await s.position())["error"]
+
+
+async def test_pause_as_the_track_ends_holds_the_queue(with_creds, small_timeouts, monkeypatch):
+    probe = _Probe()
+    ctrl, atv = _make_ctrl(probe, track_s=0.3)
+    s, load = _queue_session(monkeypatch, ctrl)
+    await load("ab")
+    ask = atv.metadata.playing.side_effect
+
+    async def slow():                       # the track ends while pause asks
+        r = await ask()
+        await asyncio.sleep(0.35)
+        return r
+    atv.metadata.playing.side_effect = slow
+    await s.pause()
+    atv.metadata.playing.side_effect = ask
+    await asyncio.sleep(0.2)
+    assert _starts(probe) == ["u:a"] and (await s.position())["device_state"] == "paused"
+    await s.resume()
+    assert _starts(probe) == ["u:a", "u:b"] and ctrl.paused_at is None
+
+
+async def test_failed_play_leaves_the_paused_track(with_creds, small_timeouts, monkeypatch):
+    probe = _Probe()
+    probe.stop_event = asyncio.Event()
+    ctrl, atv = _make_ctrl(probe)
+    s, _load = _queue_session(monkeypatch, ctrl)
+    await s.play_track(track_id="a", base_url="http://b")
+    await s.pause()
+    ok = atv.stream.stream_file.side_effect
+    atv.stream.stream_file.side_effect = RuntimeError("receiver busy")
+    with pytest.raises(RuntimeError):
+        await s.play_track(track_id="b", base_url="http://b")
+    atv.stream.stream_file.side_effect = ok
+    probe.stop_event.clear()
+    await s.resume()
+    assert s.links[-1] == ("a", 1.5)
+    await s.stop()
+
+
+async def test_the_gap_between_two_tracks_is_not_idle(with_creds, small_timeouts, monkeypatch):
+    from soniqboom.core import cast_session
+    probe = _Probe()
+    ctrl, _atv = _make_ctrl(probe, track_s=0.3)
+    s, load = _queue_session(monkeypatch, ctrl)
+    monkeypatch.setattr(cast_session, "_sessions", {"t": s})
+    await load("ab")
+    s.state.last_activity -= cast_session._IDLE_TIMEOUT_S + 60
+
+    async def art(_tid):
+        await asyncio.sleep(0.3)
+    monkeypatch.setattr(cast_session, "_airplay_artwork_bytes", art)
+    while ctrl.streaming():
+        await asyncio.sleep(0.01)
+    await asyncio.sleep(0.05)
+    assert await cast_session.reap_idle_sessions() == 0
+    await asyncio.sleep(0.4)
+    assert _starts(probe) == ["u:a", "u:b"]
+    await s.stop()

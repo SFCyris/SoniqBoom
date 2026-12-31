@@ -45,6 +45,8 @@ _CAA = "https://coverartarchive.org/release"
 
 _mem: dict[str, dict] = {}
 _locks: dict[str, asyncio.Lock] = {}
+_LATER_S = 600.0           # a source was busy or down: asked again after this
+_later: dict[str, float] = {}      # key → monotonic time it may be asked again
 
 
 # ── StreamTitle parsing ─────────────────────────────────────────────────────
@@ -119,6 +121,7 @@ def forget_misses() -> int:
     are looked up again — after a Discogs token is saved.  Covers already
     found are kept.  Returns how many were dropped.  Blocking (a folder of
     small files)."""
+    _later.clear()
     for k in [k for k, rec in _mem.items() if not (rec or {}).get("found")]:
         _mem.pop(k, None)
     dropped = 0
@@ -166,11 +169,15 @@ def _prune_covers(cap: int = 3000) -> None:
 # ── Image fetch (CAA / Discogs return image bytes, not JSON) ─────────────────
 
 async def _fetch_image(url: str) -> bytes | None:
-    """GET an image URL → bytes, or None.  Follows redirects (CAA → archive.org)."""
+    """GET an image URL → bytes, or None (there is none, or no usable one).
+    Follows redirects (CAA → archive.org).  ``_Unreachable`` when the host
+    could not answer (network, 429, 5xx)."""
     import httpx
     try:
         async with httpx.AsyncClient(timeout=12.0, headers={"User-Agent": _UA}) as cx:
             r = await cx.get(url, follow_redirects=True)
+        if r.status_code == 429 or r.status_code >= 500:
+            raise _Unreachable(f"status {r.status_code}")
         if r.status_code != 200:
             return None
         ctype = r.headers.get("content-type", "")
@@ -183,7 +190,7 @@ async def _fetch_image(url: str) -> bytes | None:
         return data
     except Exception as exc:
         log.debug("nowplaying image fetch failed %s: %s", url, exc)
-        return None
+        raise _Unreachable(str(exc)) from exc
 
 
 # ── Source: local library ───────────────────────────────────────────────────
@@ -246,7 +253,8 @@ _BAD_SECONDARY = {"compilation", "remix", "live", "dj-mix", "mixtape/street",
 async def _musicbrainz_cover(artist: str, title: str) -> dict | None:
     """Find the *canonical* release for (artist, title) via MusicBrainz and pull
     its front cover from the Cover Art Archive.  Returns
-    ``{cover_bytes, album, year, label, source}`` or None.
+    ``{cover_bytes, album, year, label, source}``, or None: no such cover.
+    ``_Unreachable`` when MusicBrainz or the image host could not say.
 
     Confidence + quality gating (so we don't show a bootleg trance-remix
     compilation cover for "Pink Floyd – Money"):
@@ -258,10 +266,7 @@ async def _musicbrainz_cover(artist: str, title: str) -> dict | None:
         the caller keep the station logo."""
     na, nt = _norm(artist), _norm(title)
     q = quote(f'recording:"{_lucene(title)}" AND artist:"{_lucene(artist)}"', safe="")
-    try:
-        d = await _get_json(f"{_MB}/recording/?query={q}&fmt=json&limit=15", mb=True)
-    except _Unreachable:
-        return None
+    d = await _get_json(f"{_MB}/recording/?query={q}&fmt=json&limit=15", mb=True)
     if not d:
         return None
 
@@ -291,8 +296,13 @@ async def _musicbrainz_cover(artist: str, title: str) -> dict | None:
     if not scored:
         return None
     scored.sort(key=lambda t: (-t[0], t[1]))   # best score, then earliest date
+    trouble = None
     for _score, date, rel in scored[:6]:
-        data = await _fetch_image(f"{_CAA}/{rel['id']}/front-500")
+        try:
+            data = await _fetch_image(f"{_CAA}/{rel['id']}/front-500")
+        except _Unreachable as exc:
+            trouble = exc
+            continue
         if data:
             year = date[:4] if re.match(r"^\d{4}", date) else None
             return {
@@ -302,6 +312,8 @@ async def _musicbrainz_cover(artist: str, title: str) -> dict | None:
                 "label": "",            # not in the search response; left blank
                 "source": "MusicBrainz",
             }
+    if trouble is not None:
+        raise trouble
     return None
 
 
@@ -361,7 +373,8 @@ async def discogs_identity(token: str) -> dict:
 async def _discogs_cover(artist: str, title: str, token: str) -> dict | None:
     """Discogs release search → cover image.  Requires a personal access token
     (anonymous search 401s).  Confidence-gated on the artist.  Returns the same
-    shape as :func:`_musicbrainz_cover`, or None."""
+    shape as :func:`_musicbrainz_cover`, or None; ``_Unreachable`` when Discogs
+    or its image host could not say."""
     if not discogs_token_ok(token):
         return None
     import httpx
@@ -371,12 +384,14 @@ async def _discogs_cover(artist: str, title: str, token: str) -> dict | None:
     try:
         async with httpx.AsyncClient(timeout=12.0, headers=_discogs_headers(token)) as cx:
             r = await cx.get(url)
+        if r.status_code == 429 or r.status_code >= 500:
+            raise _Unreachable(f"status {r.status_code}")
         if r.status_code != 200:
             return None
         results = r.json().get("results", [])
     except Exception as exc:
         log.debug("discogs search failed: %s", type(exc).__name__)
-        return None
+        raise _Unreachable(type(exc).__name__) from None
     for res in results:
         # Discogs result titles are "Artist - Release"; require the artist part.
         rtitle = res.get("title") or ""
@@ -431,8 +446,20 @@ async def lookup(artist: str, title: str) -> dict | None:
         cached = _fetched(key)            # double-check after acquiring
         if cached is not None:
             return cached.get("result")
-        result = await _resolve(artist, title)
+        if time.monotonic() < _later.get(key, 0.0):
+            return None                  # a source was busy a moment ago
         from soniqboom.core import netpolicy
+        try:
+            result = await _resolve(artist, title)
+        except _Unreachable as exc:
+            # No answer is no "nothing": not remembered as a miss, only left
+            # alone for a few minutes.
+            log.debug("nowplaying cover: a source could not be asked: %s", exc)
+            if not netpolicy.blocked():
+                if len(_later) > 4096:
+                    _later.clear()
+                _later[key] = time.monotonic() + _LATER_S
+            return None
         if result is None and netpolicy.blocked():
             return None                  # offline: not looked up, nothing remembered
         _write_cache(key, {"found": result is not None, "result": result})
@@ -450,6 +477,8 @@ def _fetched(key: str) -> dict | None:
 
 
 async def _resolve(artist: str, title: str) -> dict | None:
+    """What the external sources say; ``_Unreachable`` when none had a cover
+    and one of them could not be asked (busy, down)."""
     # 1. Discogs (only if a token is configured), then 2. MusicBrainz/CAA —
     # never in offline mode (``netpolicy``).
     from soniqboom.core import netpolicy
@@ -457,18 +486,24 @@ async def _resolve(artist: str, title: str) -> dict | None:
         return None
     from soniqboom.config import settings
     token = (getattr(settings, "discogs_token", "") or "").strip()
-    found = None
+    found = trouble = None
     if token:
         try:
             found = await _discogs_cover(artist, title, token)
+        except _Unreachable as exc:
+            trouble = exc
         except Exception:
             found = None
     if not found:
         try:
             found = await _musicbrainz_cover(artist, title)
+        except _Unreachable as exc:
+            trouble = exc
         except Exception:
             found = None
     if not found:
+        if trouble is not None:
+            raise trouble
         return None
 
     # Persist the fetched cover bytes and hand back a local URL.

@@ -221,7 +221,8 @@ async function main() {
   const medium = createBarMedium({ host: art, player });
 
   // ── State ─────────────────────────────────────────────────────────────────
-  let idx = -1, shown = null, knownDur = 0, dragging = false;
+  let idx = -1, shown = null, knownDur = 0, dragging = false, resumed = false;
+  let goTo = null;                          // the place wanted once the new source is known
 
   function paintCover(e, mt) {
     const slot = medium.slot();
@@ -254,6 +255,7 @@ async function main() {
     sub.textContent = [it.artist, it.album, it.year].filter(Boolean).join(' · ');
     art.setAttribute('aria-label', `Cover: ${e.title}`);
     if (!same) {
+      resumed = false; goTo = null;
       audio.src = `${BASE}/stream/${it.i}${e.wire != null ? `?tune=${e.wire}` : ''}`;
       cur.textContent = '0:00';
       dur.textContent = knownDur ? fmtTime(knownDur) : '0:00';
@@ -294,9 +296,28 @@ async function main() {
     });
   }
 
+  // A tune heard while it is still rendered may come without its length, under
+  // a "read to the end" WAV header: the element then claims hours, or Infinity.
+  // (3.1 h for a tracker module's 32-bit float at 48 kHz)
+  const openEnded = () => audio.duration > 11000 && audio.duration > 2 * knownDur;
   function durationNow() {
     const d = audio.duration;
-    return Number.isFinite(d) && d > 0 ? d : knownDur;
+    return Number.isFinite(d) && d > 0 && !openEnded() ? d : knownDur;
+  }
+
+  // Go on from ``t`` in the finished file (the server waits for its render).
+  function playWhole(t, on = player.playing) {
+    const u = new URL(audio.src);
+    resumed = true; goTo = t;
+    u.searchParams.set('whole', '1');
+    audio.src = u.href;
+    if (on) start(); else audio.load();
+  }
+  const place = () => (goTo != null ? goTo : audio.currentTime || 0);
+  function seekTo(t) {
+    if (goTo != null) goTo = t;             // (the finished file is on its way)
+    else if (openEnded()) playWhole(t);
+    else try { audio.currentTime = t; } catch (_) { /* not seekable yet */ }
   }
 
   function syncPlay() {
@@ -309,10 +330,12 @@ async function main() {
 
   play.addEventListener('click', () => {
     if (idx < 0) select(0, false);
-    if (player.playing) audio.pause(); else start();
+    if (player.playing) audio.pause();
+    else if (audio.ended && openEnded()) playWhole(0, true);
+    else start();
   });
   prev.addEventListener('click', () => {
-    if (audio.currentTime > 3 || idx <= 0) { audio.currentTime = 0; return; }
+    if (place() > 3 || idx <= 0) { seekTo(0); return; }
     select(idx - 1, true);
   });
   next.addEventListener('click', () => select(idx + 1, true));
@@ -325,16 +348,20 @@ async function main() {
     if (idx < entries.length - 1) select(idx + 1, true);
   });
   audio.addEventListener('error', () => {
+    // The stream broke off part-way (the network, a render that failed):
+    // once per tune, take it up again from here.
+    if (audio.src && audio.currentTime > 1 && !resumed) { playWhole(audio.currentTime, true); return; }
     syncPlay();
     if (audio.src) setStatus('This track can’t be played right now.', true);
   });
   audio.addEventListener('loadedmetadata', () => {
     const d = durationNow();
     dur.textContent = fmtTime(d);
+    if (goTo != null) { const t = goTo; goTo = null; seekTo(t); }
   });
   audio.addEventListener('timeupdate', () => {
     const d = durationNow();
-    const t = audio.currentTime || 0;
+    const t = place();
     if (!dragging) {
       cur.textContent = fmtTime(t);
       const v = d > 0 ? Math.min(1000, Math.round((t / d) * 1000)) : 0;
@@ -355,7 +382,7 @@ async function main() {
     dragging = false;
     const d = durationNow();
     if (idx < 0 || !(d > 0)) return;
-    try { audio.currentTime = (Number(range.value) / 1000) * d; } catch (_) { /* not seekable yet */ }
+    seekTo((Number(range.value) / 1000) * d);
   });
   // Space toggles play (outside the controls, which have their own keys).
   document.addEventListener('keydown', (ev) => {

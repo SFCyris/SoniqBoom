@@ -4204,7 +4204,12 @@ document.addEventListener('soniqboom:library-changed', () => {
 // fields that changed, as if the track had been scanned (parity with local
 // files).  The meter is rebuilt only when what picks it changed — a rebuild
 // mid-play dropped a live per-voice meter for the spectrum.
+const _refreshAsks = new Map();    // track id → its latest re-read
 async function _refreshTrack(id) {
+  // (Two notices close together — read, then rendered: only the later answer
+  // counts, or an overtaken one put the placeholder length back.)
+  const ask = {};
+  _refreshAsks.set(id, ask);
   let row = null;
   try {
     const r = await fetch('/api/tracks/meta/batch', {
@@ -4212,7 +4217,9 @@ async function _refreshTrack(id) {
       body: JSON.stringify({ ids: [id] }), credentials: 'same-origin',
     });
     if (r.ok) row = (await r.json()).find((t) => t && t.id === id) || null;
-  } catch (_) { return; }
+  } catch (_) { row = null; }
+  if (_refreshAsks.get(id) !== ask) return;
+  _refreshAsks.delete(id);
   if (!row) return;
   const fields = { ...row };
   delete fields.id;

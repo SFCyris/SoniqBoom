@@ -295,7 +295,9 @@ export function mountQueue(root, ctx) {
   Player.on('statechange', () => { if (shown()) markPlaying(); });
   root.addEventListener('viewactive', render);
   // A track's metadata read again, or which drives are online changed.
-  document.addEventListener('soniqboom:track-refreshed', () => { if (shown()) refill(); });
+  const reread = () => { if (shown()) { sumAhead(); refill(); } };   // (its length counts in "Time left")
+  document.addEventListener('soniqboom:track-refreshed', reread);
+  document.addEventListener('soniqboom:durations-probed', reread);
   document.addEventListener('soniqboom:availability-changed', () => { if (shown()) refill(); });
 
   render();

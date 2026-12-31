@@ -37,6 +37,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import secrets
 import subprocess
 import time
 from pathlib import Path
@@ -120,11 +121,12 @@ def _build_cmd(
     stdin_wav: bool = False,
     gain: float = 1.0,
     width: int = 100,
+    start_s: float = 0.0,
 ) -> list[str]:
     """Build the ffmpeg command for a streaming transcode (``gain`` < 1: an
     overloaded render's ``stream.render_gain``, applied first; ``width``: a
     retro tune's stereo width, percent — ``render_options.ffmpeg_width_filter``,
-    100 = as rendered).
+    100 = as rendered; ``start_s``: seconds of the source skipped first).
 
     ``codec`` is the target codec: mp3 / flac / ogg / opus / aac / wav.
     ``protocol``, when provided, lets us pick the right container per
@@ -158,6 +160,7 @@ def _build_cmd(
         bin_,
         "-hide_banner", "-loglevel", "error", "-nostats",
         "-y",
+        *(("-ss", f"{start_s:.2f}") if start_s > 0 and not stdin_wav else ()),
         *(("-f", "wav", "-i", "pipe:0") if stdin_wav else ("-i", str(src_path))),
         "-vn",
         "-threads", "0",
@@ -171,6 +174,9 @@ def _build_cmd(
     # for FLAC/WAV outputs this can reduce file size — the modulator
     # noise is uncorrelated and uncompressible.
     filters: list[str] = []
+    if start_s > 0 and stdin_wav:
+        # (a pipe can't seek: ``-ss`` there drops what was probed as well)
+        filters.append(f"atrim=start={start_s:.2f},asetpts=PTS-STARTPTS")
     if gain < 1.0:
         filters.append(f"volume={gain:.6f}")
     from soniqboom.core.render_options import ffmpeg_width_filter
@@ -285,6 +291,54 @@ def _build_cmd(
     return cmd
 
 
+# ── A FLAC with nothing but its stream header ──────────────────────────────
+
+_FLAC_META_MAX = 1 << 20
+
+
+async def bare_flac(body: AsyncIterator[bytes]) -> AsyncIterator[bytes]:
+    """The FLAC stream ``body`` with STREAMINFO as its only metadata block.
+
+    pyatv (AirPlay 2) ignores the relative seeks its tag reader makes over
+    ffmpeg's comment block, takes text for a length and waits 10 s for bytes
+    that never come, before every track.  Anything not understood goes out
+    unchanged.  Closes ``body`` with itself."""
+    head = b""
+    try:
+        async for chunk in body:
+            if head is None:
+                yield chunk
+                continue
+            head += chunk
+            out = _flac_without_tags(head)
+            if out is None and len(head) <= _FLAC_META_MAX:
+                continue                     # (the metadata isn't all here yet)
+            chunk, head = out or head, None
+            yield chunk
+        if head:
+            yield head
+    finally:
+        await body.aclose()
+
+
+def _flac_without_tags(b: bytes) -> bytes | None:
+    """``b``, the start of a FLAC, less every metadata block after STREAMINFO;
+    None while its metadata is not complete."""
+    if len(b) < 42:
+        return None
+    if b[:4] != b"fLaC" or b[4] & 0x7F or b[5:8] != b"\x00\x00\x22":
+        return b
+    pos, last = 4, False
+    while not last:
+        if len(b) < pos + 4:
+            return None
+        last = bool(b[pos] & 0x80)
+        pos += 4 + int.from_bytes(b[pos + 1:pos + 4], "big")
+    if len(b) < pos:
+        return None
+    return b"fLaC\x80" + b[5:42] + b[pos:]
+
+
 # ── Async generator: spawn ffmpeg + yield stdout chunks ───────────────────
 
 async def render_stream(
@@ -302,6 +356,7 @@ async def render_stream(
     src_feed: "AsyncIterator[bytes] | None" = None,
     gain: float = 1.0,
     width: int = 100,
+    start_s: float = 0.0,
 ) -> AsyncIterator[bytes]:
     """Yield chunks of transcoded audio as ffmpeg produces them.
 
@@ -349,7 +404,7 @@ async def render_stream(
         src_path, codec=codec, bitrate_kbps=bitrate_kbps,
         sample_rate=sample_rate, ffmpeg_path=ffmpeg_path,
         protocol=protocol, bit_depth=bit_depth, stdin_wav=src_feed is not None,
-        gain=gain, width=width,
+        gain=gain, width=width, start_s=start_s,
     )
     log.debug("stream-as-render spawning: %s", " ".join(cmd))
 
@@ -425,7 +480,11 @@ async def render_stream(
     if cache_sink is not None:
         try:
             await asyncio.to_thread(cache_sink.parent.mkdir, parents=True, exist_ok=True)
-            partial_path = cache_sink.with_suffix(cache_sink.suffix + ".partial")
+            # A name of its own: two casts of one track at once each write
+            # their own copy, and each rename puts a whole one in place.
+            # (``*.wav.partial``: what the start-up sweep removes.)
+            partial_path = cache_sink.with_name(
+                f"{cache_sink.stem}.{secrets.token_hex(6)}{cache_sink.suffix}.partial")
             sink_fd = await asyncio.to_thread(
                 os.open, str(partial_path),
                 os.O_WRONLY | os.O_CREAT | os.O_TRUNC,

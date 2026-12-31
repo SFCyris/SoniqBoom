@@ -376,6 +376,9 @@ async def _opl_vu(ent: dict, wav: Path, key: str) -> "bytes | None":
                 if not _still_wanted(key):
                     return None
                 code, text = await _run_tool(cmd, _OPL_TIMEOUT_S)
+            if -code in _s._CRASH_SIGNUMS:
+                log.info("oplvoices crashed (signal %d) on %s: no per-channel levels", -code, key)
+                return None                 # (it would on every subsong tried)
             got = _tool_seconds(text)
             # (the resampled reference is within a frame of the native length)
             if abs(got - want_s) > 0.05:
@@ -1264,6 +1267,8 @@ async def _adlib_subsong(src: dict, subsong: int) -> int:
                 cmd += ["-s", str(ss)]
             async with _s._bg_render_sem.slot(_s.PRIO_NEXT):
                 code, text = await _run_tool(cmd + [str(render_path)], _OPL_TIMEOUT_S)
+            if -code in _s._CRASH_SIGNUMS:
+                return 0
             if abs(_tool_seconds(text) - want) <= 0.05:
                 _note_adlib_subsong(src["cache_key"], subsong, ss)
                 return ss
@@ -2065,26 +2070,43 @@ async def _gme_mix_job(job: _Job, src: dict, subsong: int, mask: int, track_id: 
 # renders from the start (``_adlib_job``).
 
 _OPLMIX_STARTING: "dict[tuple, asyncio.Future]" = {}
-_OPL_SERVES: "dict[str, bool]" = {}
+_OPL_VERSIONS: "dict[tuple, tuple[int, int]]" = {}
+_OPL_FAILED: "dict[tuple, float]" = {}   # program → when its ``--version`` last didn't answer
+_OPL_RETRY_S = 60.0
 
 
-def _oplvoices_serves(binary: str) -> bool:
-    """Does this oplvoices have ``--serve`` (1.1 and later)?  Blocking (its
-    ``--version``), asked once per binary."""
-    got = _OPL_SERVES.get(binary)
+def _oplvoices_version(binary: str) -> "tuple[int, int]":
+    """``(major, minor)`` this oplvoices states — (0, 0): none, or it doesn't
+    start.  Blocking (its ``--version``), asked once per program file — one
+    that didn't answer (a slow first start), again after ``_OPL_RETRY_S``."""
+    try:
+        key = (binary, os.stat(binary).st_mtime_ns)
+    except OSError:
+        return (0, 0)
+    got = _OPL_VERSIONS.get(key)
     if got is None:
         import subprocess
         from soniqboom.core import forksafe
-        got = False
+        got = (0, 0)
+        failed = _OPL_FAILED.get(key)
+        if failed is not None and time.monotonic() - failed < _OPL_RETRY_S:
+            return got
         try:
             out = forksafe.run([binary, "--version"], capture_output=True, timeout=10).stdout
             out = out.decode("utf-8", "replace") if isinstance(out, bytes) else (out or "")
             m = re.match(r"oplvoices (\d+)\.(\d+)", out)
-            got = bool(m) and (int(m.group(1)), int(m.group(2))) >= (1, 1)
+            if m:
+                got = (int(m.group(1)), int(m.group(2)))
         except (OSError, subprocess.SubprocessError):
-            got = False
-        _OPL_SERVES[binary] = got
+            _OPL_FAILED[key] = time.monotonic()
+            return got
+        _OPL_VERSIONS[key] = got
     return got
+
+
+def _oplvoices_serves(binary: str) -> bool:
+    """Does this oplvoices have ``--serve`` (1.1 and later)?  Blocking."""
+    return _oplvoices_version(binary) >= (1, 1)
 
 
 async def _oplmix_cmd(src: dict, subsong: int) -> "tuple[list[str], int, list[Path]] | None":

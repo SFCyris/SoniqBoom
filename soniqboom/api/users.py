@@ -168,22 +168,50 @@ def unregister_open_ws(user_id: str, ws) -> None:
         _open_ws_by_user.pop(user_id, None)
 
 
-async def close_open_ws_for(user_id: str, code: int = 4401) -> int:
+async def close_open_ws_for(user_id: str, code: int = 4401,
+                            keep_session: "str | None" = None) -> int:
     """Close every WebSocket currently registered for ``user_id``.
 
-    Used by demote/disable paths to slam shut a user's live sessions so
-    they can't keep streaming server-pushed events with stale privileges.
+    Used by the demote / disable / password paths to slam shut a user's live
+    sessions so they can't keep streaming server-pushed events with stale
+    privileges.  ``keep_session``: the session that stays signed in (one's own
+    password change) — its sockets stay, admitted at the account's standing
+    now, so a later reload doesn't close them either.
     Returns the number of sockets closed.
     """
     import asyncio
-    bucket = _open_ws_by_user.pop(user_id, None)
+    bucket = _open_ws_by_user.get(user_id)
     if not bucket:
         return 0
-    sockets = list(bucket)
+    kept = [ws for ws in bucket if keep_session and _ws_session(ws) == keep_session]
+    sockets = [ws for ws in bucket if ws not in kept]
+    if kept:
+        u = get_user_store().get(user_id)
+        for ws in kept:
+            _ws_admitted[ws] = ws_standing(u) if u is not None else None
     for ws in sockets:
-        _ws_admitted.pop(ws, None)
+        unregister_open_ws(user_id, ws)
     await asyncio.gather(*(_close_ws(ws, code) for ws in sockets), return_exceptions=True)
     return len(sockets)
+
+
+def _ws_session(ws) -> "str | None":
+    """The session cookie ``ws`` was opened with, or None."""
+    try:
+        return ws.cookies.get("sb_session")
+    except Exception:                                   # noqa: BLE001
+        return None
+
+
+async def _close_ws_password_changed(user_id: str, keep_session: "str | None") -> None:
+    """After a password change: close the account's sockets (their sessions
+    ended with it), but ``keep_session``'s.  Best-effort — the change stands."""
+    try:
+        closed = await close_open_ws_for(user_id, keep_session=keep_session)
+        if closed:
+            log.info("Closed %d WebSocket(s) for user %s (password changed)", closed, user_id)
+    except Exception:
+        log.exception("Error closing WSs after a password change of %s", user_id)
 
 
 async def _close_ws(ws, code: int) -> bool:
@@ -211,8 +239,8 @@ async def _close_ws_revoked(store) -> int:
     Checked against the accounts in memory now, not as a diff of this one
     reload: a save that merged setadm's change in before its knock arrived
     (``UserStore._merge_disk``), or an earlier knock that failed, is caught
-    too.  A socket opened before its own account changed its password and
-    kept its sign-in is closed as well; it reconnects on that session.  A
+    too.  After an account's own password change made here, the sockets of
+    the sign-in it kept stay open (``close_open_ws_for(keep_session=)``).  A
     socket still being accepted while this runs is not registered yet; its
     handler checks it right after registering (``ws_revoked_since_admitted``).
 
@@ -1095,6 +1123,7 @@ async def change_password(
         raise HTTPException(409, PASSWORD_CHANGED_MEANWHILE)
     except KeyError:                    # deleted meanwhile
         raise HTTPException(404, "User not found.")
+    await _close_ws_password_changed(user.id, sb_session)
     return {"ok": True}
 
 
@@ -1505,6 +1534,7 @@ async def admin_set_password(
         raise HTTPException(400, str(e))
     except KeyError:
         raise HTTPException(404, "User not found.")
+    await _close_ws_password_changed(user_id, keep)
     return {"ok": True}
 
 

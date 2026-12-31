@@ -648,7 +648,7 @@ async def test_adlib_empty_first_subsong_is_never_streamed_and_falls_back_to_the
     calls = []
 
     async def fake_one(binary, path, subsong, live_key=None, *, expected_seconds=0.0,
-                       min_audible_seconds=0.0):
+                       min_audible_seconds=0.0, ended=None):
         calls.append((subsong, live_key is not None, min_audible_seconds))
         frames = 44100 if subsong == 2 else 4410            # 0.1 s stubs, then music
         pcm = _square(frames) if subsong == 2 else b"\x00" * frames * 4
@@ -708,6 +708,53 @@ async def test_psf_promises_its_length_and_fade_and_lands_on_it(monkeypatch, tmp
     assert before > 1000
     assert rms(secs - fade / 2 - 0.25) < before * 0.75
     assert max(abs(v) for v in s16[-200:]) < 200
+
+
+@_needs("ffmpeg", GSF)
+@pytest.mark.asyncio
+async def test_a_share_links_visitor_hears_a_slow_render_while_it_runs(monkeypatch, tmp_path):
+    """The visitor of a share link has a page's player, no session.  A PSF
+    rip's render keeps its length: told at once, to any browser.  A length
+    that is only a stored one (here: SPC) is never promised — "to the end",
+    and Safari waits.  A channel's player waits, as before."""
+    secs, fade = stream._psf_render_plan(GSF)
+    app, _ = _app(monkeypatch, tmp_path, {
+        **{t: _T(t, GSF, secs + 10, fmt="GSF") for t in ("vis-ps0", "vis-ps1", "vis-ps2", "vis-ps3")},
+        **{t: _T(t, SPC, 300.0, fmt="SPC") for t in ("vis-gm0", "vis-gm1", "vis-gm2")}})
+    monkeypatch.setattr(stream, "_backfill_rendered_duration", _noop)
+
+    async def ask(tid, ua=CHROME, channel=False, whole=False, **hdr):
+        toks = [(v, v.set(x)) for v, x in ((stream._SHARE_PLAYER, True),
+                                           (stream._CHANNEL_PLAYER, channel),
+                                           (stream._SHARE_WHOLE, whole))]
+        try:
+            async with _client(app) as c:
+                r = await c.get(f"/api/stream/{tid}", headers={"User-Agent": ua, **hdr})
+        finally:
+            for v, t in toks:
+                v.reset(t)
+        assert r.status_code in (200, 206), (tid, r.status_code)
+        return r
+    for tid, ua in (("vis-ps0", CHROME), ("vis-ps1", SAFARI)):
+        r = await ask(tid, ua)
+        assert r.headers["x-cache"] == "miss-progressive"
+        # (Safari's is laid out for WebKit: a little longer — ``_WEBKIT_ALIGN``)
+        size = 44 + int(round(secs * 44100)) * 4
+        assert size <= int(r.headers["content-length"]) == len(r.content) < size + 70_000
+        assert ua is SAFARI or len(r.content) == size
+    assert (await ask("vis-ps2", channel=True)).headers["x-cache"] == "miss"
+    assert (await ask("vis-ps3", whole=True)).headers["x-cache"] == "miss"
+    from soniqboom.core import gme_render
+    if not gme_render.is_available():
+        return
+    r = await ask("vis-gm0", Range="bytes=0-")
+    assert r.headers["x-cache"] == "miss-progressive" and "content-length" not in r.headers
+    assert r.content[:44] == stream._streaming_wav_header(44100, 2, 16)
+    body = r.content[44:]
+    for tid, ua, whole in (("vis-gm1", SAFARI, False), ("vis-gm2", CHROME, True)):
+        r = await ask(tid, ua, whole=whole)
+        assert r.headers["x-cache"] == "miss"
+        assert r.headers["content-length"] == str(len(r.content)) and _pcm(r.content) == body
 
 
 @_needs("ffmpeg", SPC)
@@ -1008,7 +1055,7 @@ async def test_a_live_render_corrects_a_stale_stored_length(monkeypatch, tmp_pat
     """M3: the render is the authority for the length of a live AdLib render
     (a stored one the live start promised but the render disagrees with)."""
     async def fake_one(binary, path, subsong, live_key=None, *, expected_seconds=0.0,
-                       min_audible_seconds=0.0):
+                       min_audible_seconds=0.0, ended=None):
         src = tmp_path / f"src{subsong}.wav"
         src.write_bytes(stream._build_wav_header(44100, 2, 88200, 16) + _square(88200))
         return await stream._tail_render([sys.executable, "-c", "pass"], src, live_key,

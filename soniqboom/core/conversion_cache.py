@@ -339,14 +339,16 @@ _state_lock = threading.RLock()
 # without the header sizes adplay writes after the audio into a pipe (a click
 # at the end — ``stream.ADPLAY_TAIL_FILTER``); 3: AdPlug 2.4 (the Docker image's
 # Debian AdPlug 2.3.3 before — its updated Nuked OPL3 core changes every render,
-# and its ScummVM ADL player ends a Westwood tune that loops).
+# and its ScummVM ADL player ends a Westwood tune that loops); 4: rendered by
+# oplvoices with a patched AdPlug — the same samples, but an AdLib Tracker 2
+# tune AdPlug 2.4 crashed on part-way was kept cut short.
 # uade 1: modules uade only plays staged (``xpk.stage_for_uade``: PowerPacker
 # unpacked, an Atari ST ``.soc`` for the Hippel ST player, a YM-ST replay
 # routine, a sample folder, a second player) — an older render of one played
 # the wrong player (a silent ``.soc``) or nothing usable; 2: Hippel COSO songs
 # played with their shared instrument file (``rip_repairs.coso_with_bank``) —
 # an older render played whatever followed the song as its instruments.
-_RENDER_REVS = {"sndh": 2, "gme": 4, "psf": 1, "tracker": 3, "adlib": 3, "imf": 3,
+_RENDER_REVS = {"sndh": 2, "gme": 4, "psf": 1, "tracker": 3, "adlib": 4, "imf": 4,
                 "uade": 2}
 
 # The FluidSynth revision of a MIDI render on a SoundFont, a key part after
@@ -2169,6 +2171,15 @@ def drop_since(when: float) -> int:
     for key, entry in late:
         _purge_entry(key, entry)
     return len(late)
+
+
+def drop_track(track_id: str) -> int:
+    """Remove every render of ``track_id`` (as ``drop_since``)."""
+    with _state_lock:
+        own = [(k, e) for k, e in _meta.items() if key_matches(k, track_id)]
+    for key, entry in own:
+        _purge_entry(key, entry)
+    return len(own)
 
 
 def _purge_entry(cache_key: str, expect: "dict | None" = None) -> None:

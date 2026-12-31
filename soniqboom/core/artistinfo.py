@@ -129,21 +129,38 @@ async def mb_pace() -> None:
         _mb_last = time.monotonic()
 
 
+# MusicBrainz "busy" (503) or "too fast" (429): asked again after these.
+_BUSY_WAITS = (2.0, 5.0)
+
+
 async def _get_json(url: str, *, mb: bool = False) -> dict | None:
-    """GET → JSON. ``mb=True`` routes through the MusicBrainz rate gate.
-    Returns None on HTTP error status; raises _Unreachable on network failure."""
+    """GET → JSON. ``mb=True`` routes through the MusicBrainz rate gate and
+    asks again after each of ``_BUSY_WAITS`` while it answers "busy".
+    Returns None on an HTTP error status that is an answer (404, 400 …);
+    raises _Unreachable on a network failure and on a temporary status (429,
+    5xx): nothing was learned, so nothing may be remembered."""
     import httpx
     from soniqboom.core import netpolicy
     if netpolicy.blocked(url):
         raise _Unreachable(f"offline mode: not contacting {url}")
+    waits = iter(_BUSY_WAITS if mb else ())
     try:
-        if mb:
-            await mb_pace()
-        async with httpx.AsyncClient(timeout=10.0, headers={"User-Agent": _UA}) as cx:
-            r = await cx.get(url, follow_redirects=True)
+        while True:
+            if mb:
+                await mb_pace()
+            async with httpx.AsyncClient(timeout=10.0, headers={"User-Agent": _UA}) as cx:
+                r = await cx.get(url, follow_redirects=True)
+            wait = next(waits, None) if r.status_code in (429, 503) else None
+            if wait is None:
+                break
+            await asyncio.sleep(wait)
+        if r.status_code == 429 or r.status_code >= 500:
+            raise _Unreachable(f"status {r.status_code}")
         if r.status_code != 200:
             return None
         return r.json()
+    except _Unreachable:
+        raise
     except Exception as exc:
         log.debug("artistinfo fetch failed %s: %s", url, exc)
         raise _Unreachable(str(exc))

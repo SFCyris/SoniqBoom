@@ -650,6 +650,28 @@ export function mountLibrary(root, ctx) {
     vl.render(true);
   });
 
+  // A tune's length became known (the player measured it, or the server stored
+  // its render's): the open list's rows show it.  A picked tune keeps its own.
+  function _takeLengths(map) {
+    if (!Array.isArray(tracks)) return;
+    const got = new Set();
+    for (const t of tracks) {
+      if (!t || Number.isInteger(t.subsong) || !(map[t.id] > 0)) continue;
+      t.duration = map[t.id];                  // (maybe the queue's own object: repainted all the same)
+      got.add(t);
+    }
+    if (!got.size) return;
+    for (const row of vl.rows()) if (got.has(row.__item)) row.__item = null;
+    vl.render(true);
+  }
+  document.addEventListener('soniqboom:durations-probed', (e) => {
+    _takeLengths((e && e.detail && e.detail.durations) || {});
+  });
+  document.addEventListener('soniqboom:track-refreshed', (e) => {
+    const d = (e && e.detail) || {};
+    if (d.id && d.fields && d.fields.duration > 0) _takeLengths({ [d.id]: d.fields.duration });
+  });
+
   // Rows of an online collection that left the library (a package with no
   // tune in it — app.js _tracksLeft): the open list drops them in place.  The
   // server's list shrank with it: the next page starts that many rows earlier.

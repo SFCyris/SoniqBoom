@@ -8706,7 +8706,7 @@ def _own_password_changed_error() -> "_SubsonicError":
 
 
 async def _close_user_sockets(user_id: str) -> None:
-    """Drop the user's open WebSockets after a delete / demotion, exactly as
+    """Drop the user's open WebSockets after a delete / demotion / password change, as
     the web UI's user admin does (best-effort)."""
     try:
         from soniqboom.api.users import close_open_ws_for
@@ -8824,7 +8824,8 @@ async def update_user(
         raise _SubsonicError(70, "User not found.")
     except ValueError as exc:            # e.g. demoting the last admin
         raise _SubsonicError(0, str(exc))
-    if demoted or (role == "readonly" and old_role != "readonly"):
+    if (new_pw is not None or demoted
+            or (role == "readonly" and old_role != "readonly")):
         await _close_user_sockets(target.id)
     return _ok(fmt=f)
 
@@ -8902,6 +8903,7 @@ async def change_password(
         raise _SubsonicError(70, "User not found.")
     except ValueError as exc:
         raise _SubsonicError(10, str(exc))
+    await _close_user_sockets(target.id)
     return _ok(fmt=f)
 
 

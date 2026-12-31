@@ -937,7 +937,10 @@ def _wire_for(item: dict, row: dict, tune: "int | None") -> "int | None":
 
 @public.api_route("/s/{token}/stream/{idx}", methods=["GET", "HEAD"])
 async def share_stream(token: str, idx: str, request: Request,
-                       tune: "str | None" = Query(default=None)):
+                       tune: "str | None" = Query(default=None),
+                       whole: "str | None" = Query(default=None)):
+    """``whole=1``: the finished file, waiting for a render still running (the
+    page asks so for a seek in a tune it hears while it is rendered)."""
     rec = _resolve(token, request)
     item = _item(rec, idx)
     row = _track_row(item["id"])
@@ -954,6 +957,7 @@ async def share_stream(token: str, idx: str, request: Request,
     who = f"share:{rec['id']}"
     bypass = _stream._set_cast_internal_bypass(True)
     shp = _stream._SHARE_PLAYER.set(True)
+    whl = _stream._SHARE_WHOLE.set(whole == "1")
     try:
         if request.method == "HEAD":
             resp = await _stream.stream_track_head(
@@ -972,6 +976,7 @@ async def share_stream(token: str, idx: str, request: Request,
         _bodies.give(key, wide)
         raise
     finally:
+        _stream._SHARE_WHOLE.reset(whl)
         _stream._SHARE_PLAYER.reset(shp)
         _stream._reset_cast_internal_bypass(bypass)
     return _PublicBody(resp, token, release=lambda: _bodies.give(key, wide),

@@ -1,10 +1,12 @@
 /* SPDX-FileCopyrightText: 2026 S.F. Cyris
  * SPDX-License-Identifier: AGPL-3.0-or-later
  *
- * oplvoices — the per-channel side of an AdLib / OPL tune, played by AdPlug
- * (libadplug, LGPL-2.1-or-later) through the Nuked OPL3 core that libadplug
- * carries (OPL3_* in nukedopl.h): the same player and emulator as
- * `adplay -e nuked --stereo -O disk`, SoniqBoom's AdLib renderer.
+ * oplvoices — SoniqBoom's AdLib / OPL renderer, and the per-channel side of
+ * a tune: played by AdPlug (libadplug, LGPL-2.1-or-later) through the Nuked
+ * OPL3 core that libadplug carries (OPL3_* in nukedopl.h) — the same player
+ * and emulator as `adplay -e nuked --stereo -O disk`.  1.3: built with its
+ * own AdPlug (build.sh: the release with patches/), and what the tune itself
+ * is rendered with.
  *
  *   oplvoices [-s N] [-r RATE] [-m MASK] [-t MAXSECS] [-w OUT.wav]
  *             [-v OUT.vu] [-c OUT.raw] FILE
@@ -87,9 +89,8 @@
 #include <inttypes.h>
 #include <stdint.h>
 // The Nuked OPL3 functions libadplug exports are C functions.  AdPlug 2.4's
-// nukedopl.h declares them so (extern "C"); Debian's libadplug-dev 2.3.3
-// (install.sh's fallback when its AdPlug 2.4 build fails) does not — without this block a C++ build looks
-// for mangled names and fails to link.  First, before any other AdPlug
+// nukedopl.h declares them so (extern "C"); 2.3.3's does not — without this
+// block a C++ build against it looks for mangled names and fails to link.  First, before any other AdPlug
 // header can include it unwrapped.
 extern "C" {
 #include <adplug/nukedopl.h>
@@ -116,7 +117,7 @@ extern "C" {
 #include <unistd.h>
 #include <vector>
 
-#define OPLVOICES_VERSION "1.2"
+#define OPLVOICES_VERSION "1.3"
 
 static const int kChannels = 18;
 

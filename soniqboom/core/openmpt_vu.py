@@ -36,6 +36,7 @@ import ctypes.util
 import logging
 import os
 import sys
+import threading
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -80,6 +81,7 @@ def _candidate_paths() -> list[str]:
 
 
 _LOAD_FAILED = False
+_LOAD_LOCK = threading.Lock()
 
 
 def _load() -> ctypes.CDLL | None:
@@ -90,7 +92,18 @@ def _load() -> ctypes.CDLL | None:
     ``find_library`` — on Linux an ``ldconfig`` process — and no log line
     per call) — the operator can re-import after fixing their library
     install.
+
+    Loaded once, under a lock: every ``ctypes.CDLL`` is an object of its own,
+    and a second one would take the first's place without the prototypes
+    ``_bind`` set there (a module pointer cut to 32 bits: a crash).
     """
+    if _LIB is not None:
+        return _LIB
+    with _LOAD_LOCK:
+        return _load_locked()
+
+
+def _load_locked() -> ctypes.CDLL | None:
     global _LIB, _LOAD_FAILED
     if _LIB is not None:
         return _LIB

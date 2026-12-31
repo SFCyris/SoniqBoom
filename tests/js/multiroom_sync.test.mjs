@@ -354,3 +354,53 @@ test('a master back in a room that had lost it restarts the members where it is 
   welcome({ master_was_vacant: false });
   assert.equal(h.sockets[2].sent.filter((m) => m.type === 'play_at').length, 0);
 });
+
+// ── Leave while a (re)connect is under way ─────────────────────────────────
+
+const hellos = (h) => h.sockets.flatMap((w) => w.sent).filter((m) => m.type === 'hello').length;
+
+test('leaving during a reconnect does not rejoin when its socket opens', async () => {
+  const h = load();
+  const s = new h.SyncEngine();
+  const p = s.connect({ roomId: 'room', roomName: 'R', role: 'slave', label: 'L' }).catch(() => {});
+  await settle();
+  h.sockets[0].open();
+  await settle();
+  assert.equal(hellos(h), 1);
+  h.sockets[0].serverClose(1006);               // the network dropped
+  h.run(60_000);                                // … the reconnect starts
+  await settle();
+  assert.equal(h.sockets.length, 2);
+  s.close();                                    // Leave, while it connects
+  assert.equal(h.sockets[1].readyState, 3);     // (that socket is closed too)
+  h.sockets[1].open();                          // … and opens all the same
+  await settle();
+  assert.equal(hellos(h), 1, 'no hello from the left tab');
+  assert.equal(h.sockets[1].readyState, 3);
+  h.sockets[1].serverClose(1006);
+  h.run(120_000);
+  assert.equal(h.sockets.length, 2, 'and no further reconnect');
+  void p;
+});
+
+test('leave, then join again at once: the old socket changes nothing', async () => {
+  const h = load();
+  const s = new h.SyncEngine();
+  const p = s.connect({ roomId: 'room', roomName: 'R', role: 'slave', label: 'L' }).catch(() => {});
+  await settle();
+  h.sockets[0].open();
+  await settle();
+  s.close();
+  const q = s.connect({ roomId: 'room2', roomName: 'R', role: 'slave', label: 'L' }).catch(() => {});
+  await settle();
+  await settle();
+  const cur = h.sockets.at(-1);
+  h.sockets[0].serverClose(1000);               // the old one's close arrives late
+  cur.open();
+  await settle();
+  assert.equal(cur.readyState, 1);
+  assert.equal(cur.sent.filter((m) => m.type === 'hello').length, 1);
+  h.run(5_000);
+  assert.equal(h.sockets.length, 2, 'one new socket, no reconnect for the old');
+  void p; void q;
+});

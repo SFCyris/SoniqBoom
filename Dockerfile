@@ -83,11 +83,11 @@ RUN set -eux; \
 # runtime installs libbinio1v5).  Compiled with Debian's hardening flags
 # (dpkg-buildflags, hardening=+all), as Debian's packages are.  adplay keeps only its file writers (disk, raw)
 # and the null output SoniqBoom uses — no sound-card drivers, so no SDL / ALSA
-# at run time.  oplvoices (soniqboom/native/oplvoices, AGPL-3.0-or-later; the
-# per-channel meters and the voice mixer of AdLib tunes) is built here against
-# the same libadplug, so Voices and the render play through the same player.
-# The builder gate requires adplay and oplvoices (without oplvoices AdLib
-# tunes would still play, with the spectrum meter and no voice mixer).
+# at run time.  oplvoices (soniqboom/native/oplvoices, AGPL-3.0-or-later) renders
+# AdLib tunes, their per-channel meters and the voice mixer; its build.sh
+# links a static copy of the same AdPlug release with the patch in its
+# patches/ folder.  adplay names a file's format and tags, and renders where
+# oplvoices is missing.  The builder gate requires both.
 FROM python:3.12-slim-trixie AS adplug
 ARG ALLOW_MISSING_RENDERERS=0
 ENV DEBIAN_FRONTEND=noninteractive
@@ -98,7 +98,7 @@ ARG ADPLAY_SHA256=949b2618092a3aae5c278a98dfa3231130ef35a791b3afcaa0ebe45443ce82
 COPY soniqboom/native/oplvoices /src/native/oplvoices
 RUN set -eux; \
     apt-get update && apt-get install -y --no-install-recommends \
-        build-essential ca-certificates curl bzip2 pkg-config libbinio-dev; \
+        build-essential ca-certificates curl bzip2 patch pkg-config libbinio-dev; \
     rm -rf /var/lib/apt/lists/*; \
     mkdir -p /out/bin /out/lib /out/share/doc/third-party/adplug /out/share/doc/third-party/adplay; \
     eval "$(DEB_BUILD_MAINT_OPTIONS=hardening=+all dpkg-buildflags --export=sh)"; \
@@ -127,14 +127,14 @@ RUN set -eux; \
       && /out/bin/adplay --version ) \
       || { echo "NOTE: AdPlug / adplay build failed — AdLib / OPL formats disabled." >&2; [ "$ALLOW_MISSING_RENDERERS" = 1 ] || exit 1; } ; \
     if [ -x /out/bin/adplay ]; then \
-      export PKG_CONFIG_PATH=/usr/local/lib/pkgconfig; \
-      ADPLUG_CFLAGS="$(pkg-config --cflags adplug) $CPPFLAGS $CXXFLAGS" \
-      ADPLUG_LIBS="$(pkg-config --libs adplug) $LDFLAGS" \
-        sh /src/native/oplvoices/build.sh /out/bin \
+      mkdir -p /tmp/adplug-src; \
+      mv /tmp/adplug.tar.bz2 "/tmp/adplug-src/adplug-${ADPLUG_VERSION}.tar.bz2"; \
+      ADPLUG_VERSION="$ADPLUG_VERSION" ADPLUG_SHA256="$ADPLUG_SHA256" \
+        sh /src/native/oplvoices/build.sh /out/bin /tmp/adplug-src \
         || { echo "NOTE: oplvoices build failed — AdLib tunes play without per-channel meters." >&2; [ "$ALLOW_MISSING_RENDERERS" = 1 ] || exit 1; } ; \
       strip --strip-unneeded /out/bin/oplvoices 2>/dev/null || true; \
     fi; \
-    rm -rf /tmp/adplug /tmp/adplug.tar.bz2 /tmp/adplay /tmp/adplay.tar.bz2
+    rm -rf /tmp/adplug /tmp/adplug-src /tmp/adplug.tar.bz2 /tmp/adplay /tmp/adplay.tar.bz2
 
 # ═══════════════════════════════ Stage 1c: lhasa ═══════════════════════════════
 # The reference ``lha`` program (lhasa, ISC): the last resort for an LHA archive
@@ -765,9 +765,8 @@ RUN set -eu; \
     adplug_so="$(readelf -d /out/bin/adplay 2>/dev/null | sed -n 's/.*(NEEDED).*\[\(libadplug[^]]*\)\].*/\1/p')"; \
     { [ -n "$adplug_so" ] && [ -e "/out/lib/$adplug_so" ]; } \
       || missing="$missing (adplay-without-the-libadplug-built-here)"; \
-    if [ -e /out/bin/oplvoices ]; then \
-      readelf -d /out/bin/oplvoices | grep -q "\[$adplug_so\]" \
-        || missing="$missing (oplvoices-not-on-the-libadplug-adplay-uses)"; \
+    if readelf -d /out/bin/oplvoices 2>/dev/null | grep -q 'libadplug'; then \
+      missing="$missing (oplvoices-without-its-own-AdPlug)"; \
     fi; \
     readelf -d /out/lib/libfluidsynth.so.3 2>/dev/null | grep -q 'libsndfile' \
       || missing="$missing (fluidsynth-without-libsndfile:no-WAV-output)"; \

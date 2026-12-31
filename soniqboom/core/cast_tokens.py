@@ -178,6 +178,7 @@ def issue_token(
     subsong: int | None = None,
     ttl_seconds: int = _TOKEN_TTL_SECONDS,
     origin: str | None = None,
+    start_s: float | None = None,
 ) -> str:
     """Mint a fresh signed token.  All fields except ``track_id`` are
     optional — defaults preserve the existing ``/api/stream`` behaviour.
@@ -192,6 +193,9 @@ def issue_token(
     the ``o`` claim; the byte server serves such a link through the stream
     endpoint (``cast_stream``).  With an origin, ``subsong`` None is the
     file's default tune and any other value — 0 included — that tune.
+
+    ``start_s`` (the ``st`` claim, 0 included): the byte server always encodes
+    the track anew, from that second on — AirPlay 2 (``cast_session``).
 
     The returned string is URL-safe (base64url, no padding) and contains
     no separators apart from the two ``.`` between header / body / sig
@@ -213,6 +217,7 @@ def issue_token(
     if sample_rate:  claims["sr"]  = int(sample_rate)
     if user_id is not None:  claims["uid"] = str(user_id)
     if target_id:    claims["tg"]  = str(target_id)
+    if start_s is not None:  claims["st"] = round(max(0.0, float(start_s)), 2)
     if origin:
         claims["o"] = str(origin)
         if subsong is not None:
@@ -392,6 +397,7 @@ def build_stream_url(
     target_id: str | None = None,
     subsong: int = 0,
     ttl_seconds: int = _TOKEN_TTL_SECONDS,
+    start_s: float | None = None,
 ) -> str:
     """Compose a full ``{base_url}/cast/{token}/{filename}.{ext}`` URL.
 
@@ -403,7 +409,7 @@ def build_stream_url(
     token = issue_token(
         track_id=track_id, codec=codec, bitrate_kbps=bitrate_kbps,
         sample_rate=sample_rate, user_id=user_id, target_id=target_id,
-        subsong=subsong, ttl_seconds=ttl_seconds,
+        subsong=subsong, ttl_seconds=ttl_seconds, start_s=start_s,
     )
     # Map codec → URL extension.  ``codec`` is None when the caller
     # asked for native delivery; in that case sniff from the source

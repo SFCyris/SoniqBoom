@@ -379,11 +379,16 @@ ADPLAY_TAIL_FILTER = (
 
 def adlib_pipeline(adplay: str, ffmpeg: str, src: str, out: str, *, soxr: bool,
                    subsong: int = 0, emulator: str = "nuked") -> list:
-    """The server's AdLib command (``stream._adlib_cmd``): adplay at the OPL
-    rate writing its WAV to fd 3, through ``ADPLAY_TAIL_FILTER``, piped into
-    ffmpeg's resampler."""
+    """The server's AdLib command (``stream._adlib_cmd``): oplvoices, or
+    adplay writing its WAV to fd 3 through ``ADPLAY_TAIL_FILTER``, at the OPL
+    rate, piped into ffmpeg's resampler; the player's exit status goes to
+    ``out`` + ".status"."""
     import shlex
-    play = [adplay, "-q", "-O", "disk", "-e", emulator, "--stereo"]
+    own = os.path.basename(adplay) == "oplvoices"
+    if own:
+        play = [adplay, "-t", "610"]
+    else:
+        play = [adplay, "-q", "-O", "disk", "-e", emulator, "--stereo"]
     if subsong > 0:
         play += ["-s", str(subsong)]
     resample = [ffmpeg, "-hide_banner", "-loglevel", "error", "-nostdin", "-y",
@@ -392,10 +397,16 @@ def adlib_pipeline(adplay: str, ffmpeg: str, src: str, out: str, *, soxr: bool,
                 "-map_metadata", "-1", "-fflags", "+bitexact", "-flags:a", "+bitexact",
                 "-f", "wav", out]
     q = shlex.quote
-    script = (" ".join(q(a) for a in
-                       play + ["-d", "/dev/fd/3", "-f", str(OPL_NATIVE_RATE), src])
-              + " 3>&1 >/dev/null 2>&1 | " + q(sys.executable) + " -I -c "
-              + q(ADPLAY_TAIL_FILTER) + " | exec " + " ".join(q(a) for a in resample))
+    if own:
+        play += ["-r", str(OPL_NATIVE_RATE), "-w", "-", src]
+        redir, tail = "2>/dev/null", ""
+    else:
+        play += ["-d", "/dev/fd/3", "-f", str(OPL_NATIVE_RATE), src]
+        redir = "3>&1 >/dev/null 2>&1"
+        tail = " | " + q(sys.executable) + " -I -c " + q(ADPLAY_TAIL_FILTER)
+    script = ("{ " + " ".join(q(a) for a in play) + f" {redir}; echo $? >"
+              + q(out + ".status") + "; }" + tail
+              + " | exec " + " ".join(q(a) for a in resample))
     return ["/bin/sh", "-c", script]
 
 
@@ -477,7 +488,7 @@ def goat_convert(gt2reloc: str, song: str, work: str) -> "tuple[str | None, str]
 
 
 def main() -> int:
-    names = ("adplay", "kssrender", "dsfrender", "milkyrender", "mlrender", "mdxrender",
+    names = ("adplay", "oplvoices", "kssrender", "dsfrender", "milkyrender", "mlrender", "mdxrender",
              "gt2reloc", "sunvoxrender", "furnace", "xmprender", "sawteethrender",
              "soundmonrender", "midirender", "fluidsynth")
     ap = argparse.ArgumentParser()
@@ -530,6 +541,17 @@ def main() -> int:
                              adlib_pipeline(adplay, ffmpeg, src, out, soxr=has_soxr(ffmpeg)), out)
                 if err:
                     errors.append(err)
+        if wanted("oplvoices"):
+            src = os.path.join(tmp, "selftest.imf")
+            with open(src, "wb") as fh:
+                fh.write(imf_tune())
+            out = os.path.join(tmp, "imf_own.wav")
+            ffmpeg = shutil.which("ffmpeg")
+            cmd = (adlib_pipeline(found["oplvoices"], ffmpeg, src, out, soxr=has_soxr(ffmpeg))
+                   if ffmpeg else [found["oplvoices"], "-r", "44100", "-w", out, src])
+            err = render("oplvoices (IMF)", cmd, out)
+            if err:
+                errors.append(err)
         if wanted("kssrender"):
             one("kssrender (KSS)", "selftest.kss", kss_tune(),
                 [found["kssrender"], "-m", "3", "-f", "0"])

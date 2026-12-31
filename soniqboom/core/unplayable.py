@@ -99,6 +99,7 @@ is, and it comes back when the mark clears (``defect_evidence.prev``).
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import contextvars
 import hashlib
 import logging
@@ -148,6 +149,7 @@ KIND_KEYS = {
     "FamiTracker": "furnace", "DefleMask": "furnace", "C64 Sidplayer": "sidplayfp",
     "Sawteeth": "sawteethrender", "SoundMon 1.0": "soundmonrender",
     "ZX Spectrum": "zxtune123", "Furnace": "furnace",
+    "oplvoices": "oplvoices",           # (an AdLib render made by it — stream._adlib_player)
     "OPL3 MIDI": "midirender", "OPN2 MIDI": "midirender", "MT-32 MIDI": "midirender",
 }
 # xmprender's renders pass the module's format name (``metadata.XMP_EXT_NAMES``
@@ -170,6 +172,7 @@ NAMES = {
     "gme": "the console chip player (libgme)", "fluidsynth": "the MIDI synth (FluidSynth)",
     "hvl2wav": "the HivelyTracker player (hvl2wav)", "ym2wav": "the YM player (ST-Sound)",
     "psgplay": "the Atari ST player (psgplay)", "adplay": "the AdLib player (AdPlug)",
+    "oplvoices": "the AdLib player (AdPlug)",
     "sc68": "the Atari ST player (sc68)",
     "dsfrender": "the Dreamcast player (dsfrender)",
     "milkyrender": "the DSIK module player (MilkyPlay)",
@@ -475,6 +478,17 @@ def set_play(track_id: str, path, *, bare: bool, remote: bool, prewarm: bool = F
     _play.set(PlayContext(str(track_id), str(path), bool(bare), bool(remote), bool(prewarm)))
 
 
+@contextlib.contextmanager
+def playing(track_id: str, path, *, bare: bool, remote: bool):
+    """``set_play`` for the renders started inside the ``with`` only (a cast
+    renders one tune after another in one task)."""
+    tok = _play.set(PlayContext(str(track_id), str(path), bool(bare), bool(remote)))
+    try:
+        yield
+    finally:
+        _play.reset(tok)
+
+
 def current_play() -> "PlayContext | None":
     return _play.get()
 
@@ -510,6 +524,11 @@ async def fingerprint(key: str, format_type: str, *, fresh: bool = False) -> str
     except Exception:                                   # noqa: BLE001
         rev = 0
     label = await renderer_label(key, fresh=fresh)
+    if key == "adplay":
+        # (oplvoices, once there is one that renders, plays what adplay refused)
+        from soniqboom.api import stream as _s
+        if _s._is_oplvoices(await asyncio.to_thread(_s._adlib_player) or ""):
+            label += "+oplvoices"
     return f"{label}|{format_type}:r{rev}|rules{RULES}|sb{__version__}"
 
 
@@ -741,7 +760,8 @@ async def mark(ctx: PlayContext, exc: RenderRefusal, format_type: str,
     label = (await renderer_label(exc.renderer)) or exc.renderer
     old = t.get("defect_evidence") if is_marked(t) else None
     prev = (old.get("prev") if isinstance(old, dict)
-            else ([t.get("defect"), t.get("defect_detail")] if t.get("defect") else None))
+            else ([t.get("defect"), t.get("defect_detail")]
+                  if t.get("defect") and not is_cut(t) else None))
     name = NAMES.get(exc.renderer, f"the renderer ({exc.renderer})")
     detail = f"{name[:1].upper()}{name[1:]} {exc.why}"
     fields = {
@@ -848,14 +868,104 @@ def rendered_ok(format_type: str) -> None:
         log.debug("clearing a mark after a good render failed", exc_info=True)
 
 
+# ── Cut short by a crash ─────────────────────────────────────────────────────
+#
+# A player that crashes part-way through a tune leaves what it played up to
+# there: that is what the track plays, and it says so — ``defect`` "partial",
+# with the length in ``defect_detail``.  Not a can't-play mark: the track stays
+# in lists and in auto-play.  ``defect_evidence["cut"]`` tells it from a
+# scan's "partial"; a render that plays to the end takes it off.
+
+def is_cut(t: "dict | None") -> bool:
+    ev = t.get("defect_evidence") if isinstance(t, dict) else None
+    return isinstance(ev, dict) and bool(ev.get("cut")) and t.get("defect") == "partial"
+
+
+async def note_cut(kind: str, seconds: float, format_type: str = "adlib") -> bool:
+    """Renderer ``kind`` crashed in a ``format_type`` render after ``seconds`` of the current play's file:
+    mark its track partial (its own default tune only; another defect of the
+    file stays).  Returns whether it is marked.  Best-effort."""
+    ctx = _play.get()
+    if ctx is None or not ctx.bare:
+        return False
+    try:
+        key = KIND_KEYS.get(kind, kind)
+        label = await renderer_label(key) or key
+        facts = await asyncio.to_thread(_file_facts, ctx.path)
+        store = _store()
+        t = store.get_track(ctx.track_id)
+        if not t or facts is None or not _size_ok(t.get("file_size"), facts[0], ctx.remote):
+            return False
+        if t.get("defect") and not (is_cut(t) or is_marked(t)):
+            return False
+        name = NAMES.get(key, f"the renderer ({key})")
+        secs = int(seconds)
+        detail = (f"{name[:1].upper()}{name[1:]} crashes part-way through this tune: "
+                  f"only the first {secs // 60}:{secs % 60:02d} plays")
+        if is_cut(t) and (t.get("defect_detail"), t.get("defect_renderer")) == (detail, label):
+            return True
+        was_marked = is_marked(t)
+        store.update_track_fields(ctx.track_id, {
+            "defect": "partial", "defect_detail": detail, "defect_renderer": label,
+            "defect_at": round(time.time(), 3),
+            "defect_evidence": {"cut": round(float(seconds), 2), "renderer": key,
+                                "fmt": format_type, "label": label,
+                                "fp": await fingerprint(key, format_type),
+                                "size": facts[0], "md5": facts[1], "mtime": t.get("mtime")}})
+        if was_marked:
+            _bump()                             # (it plays now, in part)
+        _broadcast(ctx.track_id)
+        log.warning("Marked %s (%s) partial: %s — %s", ctx.track_id, t.get("title") or "?",
+                    detail, label)
+        return True
+    except Exception:                                   # noqa: BLE001
+        log.debug("noting a cut render of %s failed", ctx.track_id, exc_info=True)
+        return False
+
+
+def clear_cut() -> None:
+    """The current play's file rendered to its end: ``note_cut``'s mark goes.
+    Best-effort."""
+    ctx = _play.get()
+    if ctx is None or not ctx.bare:
+        return
+    try:
+        store = _store()
+        if is_cut(store.get_track(ctx.track_id)):
+            store.update_track_fields(ctx.track_id, {f: None for f in FIELDS})
+            _broadcast(ctx.track_id)
+            log.info("Cleared the partial mark of %s: it renders to its end", ctx.track_id)
+    except Exception:                                   # noqa: BLE001
+        log.debug("clearing a partial mark failed", exc_info=True)
+
+
+def _forget_cut(store, track_id: str) -> bool:
+    """Another player than the one that crashed in ``track_id`` renders it
+    now: its mark goes, with the cut render kept in the cache and the length
+    read from it — its next play renders it again.  Blocking."""
+    t = store.get_track(track_id)
+    if not is_cut(t):
+        return False
+    from soniqboom.core import conversion_cache
+    from soniqboom.core.metadata import _ADLIB_DEFAULT_DURATION
+    fields = {f: None for f in FIELDS}
+    if abs(float(t.get("duration") or 0) - float(t["defect_evidence"]["cut"])) < 1.0:
+        fields["duration"] = float(_ADLIB_DEFAULT_DURATION)     # (a scan's placeholder)
+    conversion_cache.drop_track(track_id)
+    store.update_track_fields(track_id, fields)
+    store.forget_waveforms([track_id])
+    return True
+
+
 async def sweep_stale(store=None) -> int:
-    """Clear every mark whose fingerprint isn't the current one (a renderer
-    upgrade, a SoniqBoom release, new rules).  Returns how many."""
+    """Clear every mark — ``note_cut``'s too — whose fingerprint isn't the
+    current one (a renderer upgrade, a SoniqBoom release, new rules).
+    Returns how many."""
     store = store or _store()
 
     def _marked():
         return [(tid, t.get("defect_evidence")) for tid, t in list(store._tracks.items())
-                if t.get("defect") == DEFECT]
+                if t.get("defect") == DEFECT or is_cut(t)]
     marked = await asyncio.to_thread(_marked)            # (a pass over the whole library)
     cleared: list = []
     if not marked:
@@ -877,7 +987,11 @@ async def sweep_stale(store=None) -> int:
         if cur[k] == "keep":
             continue
         if cur[k] is None or ev.get("fp") != cur[k]:
-            if clear(tid, f"the renderer or SoniqBoom changed ({ev.get('fp')} → {cur[k]})",
+            if ev.get("cut"):
+                if await asyncio.to_thread(_forget_cut, store, tid):
+                    n += 1
+                    cleared.append(tid)
+            elif clear(tid, f"the renderer or SoniqBoom changed ({ev.get('fp')} → {cur[k]})",
                      store, tell=False):
                 n += 1
                 cleared.append(tid)
@@ -886,7 +1000,7 @@ async def sweep_stale(store=None) -> int:
         if n <= 50:                 # (open lists re-read those rows; more: on their next read)
             for tid in cleared:
                 _broadcast(tid)
-        log.info("Can't-play marks: %d cleared — their renderer or SoniqBoom changed, "
+        log.info("Can't-play and cut-short marks: %d cleared — their renderer or SoniqBoom changed, "
                  "they are tried again", n)
     return n
 
@@ -903,9 +1017,9 @@ async def sweep_loop() -> None:
 
 def carry(old: dict, new: dict) -> None:
     """A re-read of ``old``'s file (``new``, mutated): keep the automatic mark
-    while it is the same file — the checksum the mark was made on, or (no
+    (``note_cut``'s too) while it is the same file — the checksum the mark was made on, or (no
     checksum read) its size — and the fresh read found no other defect."""
-    if not is_marked(old):
+    if not is_marked(old) and not is_cut(old):
         return
     ev = old.get("defect_evidence")
     if not isinstance(ev, dict):

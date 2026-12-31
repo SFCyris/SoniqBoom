@@ -3048,6 +3048,7 @@ _VERSION_PATTERNS = {
     "openmpt123": r"openmpt123\s+v?(\d[\w.\-]*)",
     "uade123": r"uade123\s+v?(\d[\w.\-]*)",
     "adplay": r"adplay\S*\s+v?(\d[\w.\-]*)",
+    "oplvoices": r"oplvoices\s+v?(\d[\w.\-]*)",
     "psgplay": r"version\s+v?(\d[\w.\-]*)",
     "sc68": r"version\s+v?(\d[\w.\-]*)",
     "zxtune123": r"zxtune123\s+(r\d\w*)",
@@ -3155,7 +3156,7 @@ async def renderer_label(key: "str | None") -> "str | None":
         return f"libgme {v}" if v else "libgme"
     if key in ("ym2wav", "hvl2wav"):
         return key
-    attr = dict(_PROBE_RENDERER_SPECS).get(key)
+    attr = dict(_PROBE_RENDERER_SPECS).get(key) or (key == "oplvoices" and "oplvoices_path")
     if not attr:
         return key
     configured = getattr(settings, attr, "") or ""

@@ -3848,6 +3848,17 @@ def _good_title(s, local_stem: str) -> bool:
     return s.lower() not in _GENERIC_TITLES
 
 
+def unmeasured(seconds) -> bool:
+    """Is ``seconds`` — the extractor's length of a file — none, or one of the
+    default lengths a render-only format gets until a render measures it?"""
+    from soniqboom.core import skip_rules
+    try:
+        s = float(seconds or 0)
+    except (TypeError, ValueError):
+        return True
+    return s <= 0 or skip_rules._placeholder(s)
+
+
 def merged_track(old: dict, meta: dict, local_stem: str) -> dict:
     """The catalogue track ``old`` after its first play: the file's own
     metadata (``meta`` — ``metadata.extract`` of the cached copy) with the
@@ -3876,9 +3887,7 @@ def merged_track(old: dict, meta: dict, local_stem: str) -> dict:
     # file's own reading stands and a render measures it.
     same_file = not (old.get("file_md5") and d.get("file_md5")
                      and old["file_md5"] != d["file_md5"])
-    if same_file and (old.get("duration") or 0) > 0 and (
-            not (d.get("duration") or 0) > 0
-            or (meta.get("duration") or 0) in (180, 180.0)):
+    if same_file and (old.get("duration") or 0) > 0 and unmeasured(meta.get("duration")):
         d["duration"] = old["duration"]
         d["duration_rev"] = old.get("duration_rev")
     if (old.get("album_source") == "songdb" and (old.get("album") or "").strip()

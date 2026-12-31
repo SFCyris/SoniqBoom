@@ -348,49 +348,60 @@ document.addEventListener('soniqboom:art-changed', (e) => {
 // A tune of an online collection not read yet — a package (Aminet, scene.org)
 // that opens into its first tune on this play, a catalogue file read on its
 // first play: the server rewrites its row a moment after the play starts.
-// The desktop page hears that over the library WebSocket; this shell reads
-// the row again a few times, and a package's other tunes follow it in the
-// queue once it opened.
+// The library socket says so (``track_updated``, below); in case it is away,
+// the row is read again a few times too.  A package's other tunes follow it
+// in the queue once it opened.
 let _rowRefreshGen = 0;
 const _REMOTE_RE = /^[a-z][a-z0-9+.-]*:\/\//i;
 Player.on('trackchange', (t) => {
   const gen = ++_rowRefreshGen;
   if (!t || !t.id || (t.mtime || 0) > 0 || !_REMOTE_RE.test(String(t.path || ''))) return;
   const id = t.id;
-  let queued = false;
-  [2000, 5000, 10000, 20000].forEach((ms) => setTimeout(async () => {
-    if (gen !== _rowRefreshGen) return;
-    try {
-      const r = await fetch('/api/tracks/meta/batch', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ ids: [id] }), credentials: 'same-origin',
-      });
-      if (!r.ok || gen !== _rowRefreshGen) return;
-      const row = ((await r.json()) || []).find((x) => x && x.id === id);
-      if (!row) return;
-      const fields = { ...row }; delete fields.id;
-      const changed = Player.patchTrackFields?.(id, fields);
-      if (!changed || !Object.keys(changed).length) return;
-      renderMini(Player.currentTrack);
-      document.dispatchEvent(new CustomEvent('soniqboom:track-refreshed',
-        { detail: { id, fields: changed } }));
-      if (!queued && typeof changed.path === 'string' && changed.path.includes('::')) {
-        queued = true;
-        const m = await fetch(`/api/tracks/${encodeURIComponent(id)}/package-members`,
-                              { credentials: 'same-origin' });
-        const ids = m.ok ? (((await m.json()) || {}).ids || []) : [];
-        if (!ids.length) return;
-        const b = await fetch('/api/tracks/meta/batch', {
-          method: 'POST', headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ ids }), credentials: 'same-origin',
-        });
-        if (!b.ok) return;
-        const byId = new Map(((await b.json()) || []).filter(Boolean).map((x) => [x.id, x]));
-        Player.insertAfterTrack?.(id, ids.map((i) => byId.get(i)).filter(Boolean));
-      }
-    } catch (_) {}
+  [2000, 5000, 10000, 20000].forEach((ms) => setTimeout(() => {
+    if (gen === _rowRefreshGen) _rereadTrack(id, () => gen === _rowRefreshGen);
   }, ms));
 });
+const _rereads = new Map();       // track id → its latest re-read (an overtaken answer is dropped)
+async function _rereadTrack(id, wanted = () => true) {
+  const ask = {};
+  _rereads.set(id, ask);
+  try {
+    const r = await fetch('/api/tracks/meta/batch', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ids: [id] }), credentials: 'same-origin',
+    });
+    const row = r.ok ? ((await r.json()) || []).find((x) => x && x.id === id) : null;
+    if (!row || !wanted() || _rereads.get(id) !== ask) return;
+    const fields = { ...row }; delete fields.id;
+    const changed = Player.patchTrackFields?.(id, fields);
+    if (!changed || !Object.keys(changed).length) return;
+    const cur = Player.currentTrack;
+    if (cur && cur.id === id) renderMini(cur);
+    document.dispatchEvent(new CustomEvent('soniqboom:track-refreshed',
+      { detail: { id, fields: changed } }));
+    if (typeof changed.path === 'string' && changed.path.includes('::')) {
+      const m = await fetch(`/api/tracks/${encodeURIComponent(id)}/package-members`,
+                            { credentials: 'same-origin' });
+      const ids = m.ok ? (((await m.json()) || {}).ids || []) : [];
+      if (!ids.length) return;
+      const b = await fetch('/api/tracks/meta/batch', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ids }), credentials: 'same-origin',
+      });
+      if (!b.ok) return;
+      const byId = new Map(((await b.json()) || []).filter(Boolean).map((x) => [x.id, x]));
+      Player.insertAfterTrack?.(id, ids.map((i) => byId.get(i)).filter(Boolean));
+    }
+  } catch (_) { /* the next notice or play reads it */ } finally {
+    if (_rereads.get(id) === ask) _rereads.delete(id);
+  }
+}
+// The server stored new fields of a track (``track_updated``: read on its
+// first play, or rendered — also ahead of its turn — which tells its length).
+function _trackUpdated(id) {
+  const cur = Player.currentTrack;
+  if ((cur && cur.id === id) || (Player.queue || []).some((t) => t && t.id === id)) _rereadTrack(id);
+}
 // [m-restart:begin] — tests/js/mobile_restart.test.mjs runs this region as is
 // The server says it restarts (the library socket's "server_restarting", as
 // the desktop page hears it): a play that fails while it is away — also while
@@ -403,7 +414,8 @@ Player.on('trackchange', (t) => {
 // fields without a scan (``catalogue_changed`` → ``changed``, see
 // _catalogueChanged), and what a relayed station plays (``radio_meta`` /
 // ``radio_art`` → ``radio``; ``opened`` at every connect: a title said while
-// the socket was away is asked for).  The socket comes back after a pause
+// the socket was away is asked for), and a queued track's new fields
+// (``track_updated`` → ``track``).  The socket comes back after a pause
 // that grows to 30 s (1 s after the server's own restart close, 1012) and
 // rests while the page is hidden.
 function _listenForRestart({ WS = globalThis.WebSocket, doc = globalThis.document,
@@ -414,6 +426,7 @@ function _listenForRestart({ WS = globalThis.WebSocket, doc = globalThis.documen
                              changed = (m) => _catalogueChanged(m),
                              radio = (m) => _radioSaid(m),
                              art = (id) => noteArtChanged(id),
+                             track = (id) => _trackUpdated(id),
                              opened = (again) => _socketOpened(again) } = {}) {
   let backoff = 2000;
   let again = false;          // the socket was open before (this is a reconnect)
@@ -432,6 +445,7 @@ function _listenForRestart({ WS = globalThis.WebSocket, doc = globalThis.documen
       // A track's cover arrived after its row was painted (a network share's,
       // one looked up online) / a cover setting changed: the slots ask again.
       else if (m && m.event === 'art_ready' && m.track_id) { try { art(String(m.track_id)); } catch (_) { /* isolation */ } }
+      else if (m && m.event === 'track_updated' && m.id) { try { track(String(m.id)); } catch (_) { /* isolation */ } }
       else if (m && m.event === 'art_refresh') { try { art(null); } catch (_) { /* isolation */ } }
     };
     ws.onopen = () => {

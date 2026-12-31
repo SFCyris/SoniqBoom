@@ -420,3 +420,49 @@ def test_an_admin_change_in_the_server_during_the_accept_closes_the_socket_too(
         msg = _next_close(ws, 5.0)
         assert msg.get("code") == 4401, msg
     assert api_users._ws_admitted == {} and api_users._open_ws_by_user == {}
+
+
+# ── A password change on the running server ────────────────────────────────
+
+class CookieWS(FakeWS):
+    def __init__(self, session):
+        super().__init__()
+        self.cookies = {"sb_session": session}
+
+
+def _signed_in(name, pw=PW):
+    c = TestClient(main.app, client=("127.0.0.1", 50124))
+    r = c.post("/api/auth/login", json={"username": name, "password": pw})
+    assert r.status_code == 200, r.text
+    return c, c.cookies.get("sb_session")
+
+
+def test_an_admin_reset_closes_the_accounts_sockets_and_only_those(srv):
+    socks = srv.start(("boss", "admin"), ("lis", "readonly"))
+    c, _ = _signed_in("boss")
+    r = c.post(f"/api/users/{srv.ids['lis']}/password", json={"new_password": NEW})
+    assert r.status_code == 200, r.text
+    assert socks["lis"].codes == [4401] and socks["boss"].codes == []
+
+
+def test_ones_own_change_keeps_this_sessions_sockets(srv):
+    srv.start(("lis", "readonly"))
+    c, sid = _signed_in("lis")
+    here, there = CookieWS(sid), CookieWS("another-session")
+    srv.only("lis", here)
+    api_users.register_open_ws(srv.ids["lis"], there)
+    r = c.post("/api/auth/change-password", json={"current_password": PW, "new_password": NEW})
+    assert r.status_code == 200, r.text
+    assert there.codes == [4401] and here.codes == []
+    assert here in api_users._open_ws_by_user[srv.ids["lis"]]
+    # … nor does a later reload close it: it stands at the new password
+    assert srv.knock().status_code == 200
+    assert here.codes == []
+
+
+def test_a_refused_change_closes_nothing(srv):
+    socks = srv.start(("boss", "admin"), ("lis", "readonly"))
+    c, _ = _signed_in("boss")
+    assert c.post(f"/api/users/{srv.ids['lis']}/password",
+                 json={"new_password": ""}).status_code in (400, 422)
+    assert socks["lis"].codes == []

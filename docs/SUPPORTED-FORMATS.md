@@ -47,7 +47,7 @@ Homebrew package older than the version here.
 | `ym2wav` (ST-Sound) | bundled with SoniqBoom | Atari ST YM register dumps | Included |
 | sc68 | 2.2.1 | Atari ST / Amiga SC68 disks | Not in a `SLIM=1` build (heavy source build) |
 | `sc68render` (sc68's libraries) | sc68render 1.0, sc68 2.2.1 | The voices and notes of an `.sc68` file's Logic Pro export | Not in a `SLIM=1` build (built with sc68) |
-| AdPlug (`adplay`) | AdPlug 2.4, adplay 1.9 | AdLib / OPL FM formats | Included |
+| AdPlug (`oplvoices`, `adplay`) | AdPlug 2.4 (in `oplvoices` with a fix for AdLib Tracker 2 tunes), oplvoices 1.3, adplay 1.9 | AdLib / OPL FM formats | Included |
 
 gear → **Renderers → Status** shows which of these an install has, and **Show all engines**
 the version each reports.

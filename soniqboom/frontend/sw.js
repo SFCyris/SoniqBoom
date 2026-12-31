@@ -34,7 +34,7 @@
 // strategy below changes, or app.js's `?v=N` cache-buster rolls over.  A
 // future improvement is to inject this version string at server-build
 // time so it auto-tracks the app.js version — until then, edit by hand.
-const SHELL_VERSION = 'v344';   // the shell cache's version: bump it by the rules above
+const SHELL_VERSION = 'v346';   // the shell cache's version: bump it by the rules above
 const SHELL_CACHE = `soniqboom-shell-${SHELL_VERSION}`;
 // Downloaded-for-offline audio lives in a STABLE (un-versioned) cache so it
 // survives shell upgrades — the activate cleanup only reaps `soniqboom-shell-*`.
@@ -410,19 +410,33 @@ function _pageAssetUrls(list, origin) {
 // Whether a request comes from a share page (``/s/…``): its window (by the
 // fetch's clientId; known per window once found), else its referrer (the
 // page's own links — a module imported by a module names that module).
+// A file a web worker asks for (``/assets/js/…-worker.js``: importScripts, the
+// WASM) is answered at once, without asking for its client: ``clients.get`` of
+// a worker that is still starting answers only once it has started (Firefox),
+// and the worker starts only once it has the file.  Share pages use no worker.
+// Any other client that isn't known within SHARE_ASK_MS is taken for no share
+// page: a file never waits on the question for good.
+const SHARE_ASK_MS = 1500;
 const _shareClients = new Map();          // clientId → Promise<boolean>
 function _fromSharePage(e) {
   try {
-    if (e.request.referrer && _sharePath(new URL(e.request.referrer).pathname)) return Promise.resolve(true);
+    if (e.request.referrer) {
+      const from = new URL(e.request.referrer).pathname;
+      if (_sharePath(from)) return Promise.resolve(true);
+      if (/^\/assets\/js\/(?:[^/]+\/)*[^/]+-worker\.js$/.test(from)) return Promise.resolve(false);
+    }
   } catch (_) { /* no usable referrer */ }
   const id = e.clientId;
   if (!id || !self.clients || typeof self.clients.get !== 'function') return Promise.resolve(false);
   const known = _shareClients.get(id);
   if (known) return known;
-  const p = self.clients.get(id).then((c) => {
+  let timer = null;
+  const late = new Promise((done) => { timer = setTimeout(() => done(null), SHARE_ASK_MS); });
+  const p = Promise.race([self.clients.get(id), late]).then((c) => {
+    clearTimeout(timer);
     if (!c) { _shareClients.delete(id); return false; }   // (not known yet: asked again next time)
     return _sharePath(new URL(c.url).pathname);
-  }).catch(() => { _shareClients.delete(id); return false; });
+  }).catch(() => { clearTimeout(timer); _shareClients.delete(id); return false; });
   if (_shareClients.size >= 200) _shareClients.delete(_shareClients.keys().next().value);
   _shareClients.set(id, p);
   return p;

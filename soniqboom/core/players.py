@@ -122,9 +122,10 @@ NATIVE = (
     Native("soundmonrender", "SoundMon 1.0", "soundmonrender", "soundmonrender.c",
            "SOUNDMONRENDER_VERSION", "soundmonrender {v}", setting="soundmonrender_path",
            downloads=False),
-    Native("oplvoices", "AdLib voices", "oplvoices", "oplvoices.cpp", "OPLVOICES_VERSION",
-           "oplvoices {v} ({adplug})", tools=("c++", "pkg-config"), brew=(("pkg-config", "pkgconf"),),
-           downloads=False),
+    Native("oplvoices", "AdLib / OPL", "oplvoices", "oplvoices.cpp", "OPLVOICES_VERSION",
+           "oplvoices {v} ({ADPLUG_VERSION})", ("ADPLUG_VERSION", "ADPLUG_SHA256"),
+           ("make", "patch", "c++", "curl", "pkg-config"),
+           (("pkg-config", "pkgconf"), ("opt/libbinio", "libbinio"))),
     Native("sidmix", "C64 SID voices", "sidmix", "sidmix.cpp", "SIDMIX_VERSION",
            "sidmix {v} (libsidplayfp {LIBSIDPLAYFP_VERSION})",
            ("RESIDFP_VERSION", "RESIDFP_SHA256", "LIBSIDPLAYFP_VERSION", "LIBSIDPLAYFP_SHA256"),
@@ -393,8 +394,8 @@ def _build_env() -> dict[str, str]:
 
 
 def _adplug_env() -> dict[str, str]:
-    """The pkg-config environment of oplvoices' build and stamp: install.sh's
-    own AdPlug first (Linux)."""
+    """The pkg-config environment that finds adplay's AdPlug: install.sh's own
+    first (Linux)."""
     env = _build_env()
     if not MACOS:
         pc = "/usr/local/lib/soniqboom/adplug/lib/pkgconfig"
@@ -563,13 +564,8 @@ def look(root: "Path | None" = None, tidy: bool = True) -> dict:
     sid = _sid_manual(root)
     if sid:
         manual.append(sid)
-    pin["adplug"] = _pkg_config("--modversion", "adplug")
-    no_pkg_config = not shutil.which("pkg-config", path=_tool_path())
     for p in NATIVE:
-        if p.key == "oplvoices" and no_pkg_config:      # (its AdPlug can't be asked for: any will do)
-            want = wanted_stamp(p, root, {**pin, "adplug": "\0"}).partition("\0")[0]
-        else:
-            want = wanted_stamp(p, root, pin)
+        want = wanted_stamp(p, root, pin)
         if not want or _configured(p.setting):
             continue
         if p.key == "sc68render" and not shutil.which("sc68", path=path):
@@ -681,17 +677,11 @@ async def build(p: Native, want: str, root: "Path | None" = None) -> None:
     work = Path(await asyncio.to_thread(tempfile.mkdtemp, prefix="sbplayer"))
     log_path = folder() / "log" / f"{p.key}.log"
     try:
-        env = _adplug_env() if p.key == "oplvoices" else _build_env()
+        env = _build_env()
         env.update({a: pin[a] for a in p.args if pin.get(a)})
         env.update(TMPDIR=str(work), JOBS=str(_jobs()), GIT_TERMINAL_PROMPT="0")
         for k in ("LICENSE_DIR", "SELFTEST_DIR", "DESTDIR"):
             env.pop(k, None)
-        if p.key == "oplvoices" and not MACOS:
-            lib = "/usr/local/lib/soniqboom/adplug/lib"
-            if await asyncio.to_thread(_pkg_config, "--variable=libdir", "adplug") == lib:
-                env["ADPLUG_CFLAGS"] = await asyncio.to_thread(_pkg_config, "--cflags", "adplug")
-                env["ADPLUG_LIBS"] = (await asyncio.to_thread(_pkg_config, "--libs", "adplug")
-                                      + f" -Wl,-rpath,{lib}")
         script = root / "soniqboom" / "native" / p.dir / "build.sh"
         if await _spawn_logged(["/bin/sh", str(script), str(work / "out")], env, log_path,
                                BUILD_TIMEOUT_S):
@@ -902,7 +892,7 @@ async def _after_update(since: list) -> None:
         log.warning("players: the old players' conversions weren't dropped", exc_info=True)
     try:
         from soniqboom.api import voices
-        voices._OPL_SERVES.clear()                      # (asked once per path)
+        voices._OPL_VERSIONS.clear()                    # (asked once per program)
         from soniqboom.core import unplayable
         await unplayable.sweep_stale()
     except Exception:                                   # noqa: BLE001

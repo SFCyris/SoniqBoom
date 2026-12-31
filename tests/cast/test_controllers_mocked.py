@@ -306,9 +306,11 @@ async def test_airplay_caps_default_when_pyatv_returns_nothing():
 
     caps = await ctrl.capabilities()
     assert caps
-    assert caps.issubset(set.union(*[cast_codecs.DEFAULT_CAPS[p]
-                                     for p in ("airplay",)])) or caps == {"alac", "aac", "mp3", "wav"}
-    assert "mp3" in caps  # universal fallback always present
+    # AirPlay 2: what pyatv itself can read of what we serve (it decodes the
+    # stream and sends its own); the other generation: the default set.
+    assert caps == {"flac"}
+    ctrl._is_airplay2 = False
+    assert await ctrl.capabilities() <= cast_codecs.DEFAULT_CAPS["airplay"]
 
 
 async def test_chromecast_caps_default():
