@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: 2026 S.F. Cyris
+# SPDX-FileCopyrightText: 2026, 2027 S.F. Cyris
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Endless play of a looping retro tune (2.3.0): the engine plays on through
 the tune's own loop — seamless at its loop point, never faded, never cached.

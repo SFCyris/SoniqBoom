@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg">
-<!-- SPDX-FileCopyrightText: 2026 S.F. Cyris · SPDX-License-Identifier: AGPL-3.0-or-later -->
+<!-- SPDX-FileCopyrightText: 2026, 2027 S.F. Cyris · SPDX-License-Identifier: AGPL-3.0-or-later -->
 <!-- Line icons for "Listen everywhere" (package d; 24×24, stroke = currentColor).
      Used as <svg class="i"><use href="icons-d.svg#name"/></svg>. -->
 <defs><style>symbol{overflow:visible}</style></defs>

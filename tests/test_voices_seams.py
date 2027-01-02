@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: 2026 S.F. Cyris
+# SPDX-FileCopyrightText: 2026, 2027 S.F. Cyris
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Where the voice mixer meets the reference render: the SID mixer's
 command lines (2SID / 3SID stereo, the SID fade, 3 voices per chip) and the

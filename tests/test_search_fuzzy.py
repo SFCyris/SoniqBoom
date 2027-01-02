@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: 2026 S.F. Cyris
+# SPDX-FileCopyrightText: 2026, 2027 S.F. Cyris
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Near matches for a search that finds nothing (``core/search_fuzzy``,
 ``api.search.fuzzy_fallback``, ``GET /api/search/page``).

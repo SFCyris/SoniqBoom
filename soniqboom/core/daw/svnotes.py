@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: 2026 S.F. Cyris
+# SPDX-FileCopyrightText: 2026, 2027 S.F. Cyris
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """What a SunVox project plays, from ``sunvoxrender -g`` (1.3): its lines
 (the frame each starts at, its BPM and ticks per line, from the library's

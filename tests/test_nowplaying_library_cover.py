@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: 2026 S.F. Cyris
+# SPDX-FileCopyrightText: 2026, 2027 S.F. Cyris
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """The library step of the now-playing cover lookup (``nowplaying_art``): a
 matching track counts only when its cover is really there — the art route

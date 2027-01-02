@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: 2026 S.F. Cyris
+# SPDX-FileCopyrightText: 2026, 2027 S.F. Cyris
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """The file checks a request makes on a music file (a stat, a realpath) run
 off the event loop: on a network drive each is a round trip, and a drive that

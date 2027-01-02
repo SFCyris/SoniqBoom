@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: 2026 S.F. Cyris
+# SPDX-FileCopyrightText: 2026, 2027 S.F. Cyris
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """libgme stems and fades of a tune whose song slot isn't its index (a HES /
 KSS file's ``tune_slots``, ``stream.gme_slot``): the stems come from the slot

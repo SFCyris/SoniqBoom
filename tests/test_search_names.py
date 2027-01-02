@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: 2026 S.F. Cyris
+# SPDX-FileCopyrightText: 2026, 2027 S.F. Cyris
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """``GET /api/search/names``: the artists and albums a search's words name
 (the desktop search's Artists / Albums rows, its preview, the phone search).

@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: 2026 S.F. Cyris
+# SPDX-FileCopyrightText: 2026, 2027 S.F. Cyris
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Sawteeth songs in the server: a ``.st`` is one by its "SWTD" / "SWTT"
 start (else not listed — the suffix is also uade's SynTracker), read with

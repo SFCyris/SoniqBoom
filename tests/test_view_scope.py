@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: 2026 S.F. Cyris
+# SPDX-FileCopyrightText: 2026, 2027 S.F. Cyris
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """core/view_scope.py: *My music*, *Online collections*, *Everything* — the
 two first are disjoint and make up the third, each is what its query

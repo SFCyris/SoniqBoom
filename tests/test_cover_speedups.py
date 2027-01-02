@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: 2026 S.F. Cyris
+# SPDX-FileCopyrightText: 2026, 2027 S.F. Cyris
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Faster covers in lists (2.1.2): the link-speed check and what it sets
 (core/link_speed, the FTP pool's interactive reserve), what each folder holds

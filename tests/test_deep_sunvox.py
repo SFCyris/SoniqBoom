@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: 2026 S.F. Cyris
+# SPDX-FileCopyrightText: 2026, 2027 S.F. Cyris
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """SunVox projects in a Logic Pro project: a track per voice (a generator
 module) from sunvoxrender's own render with the other voices muted, the

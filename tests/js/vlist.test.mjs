@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 S.F. Cyris
+// SPDX-FileCopyrightText: 2026, 2027 S.F. Cyris
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // The pooled virtual list's geometry + pool planning (soniqboom/frontend/js/

@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: 2026 S.F. Cyris
+# SPDX-FileCopyrightText: 2026, 2027 S.F. Cyris
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """A VGM libgme can't play (an X68000's YM2151 + OKIM6258) for a Logic Pro
 project: ``api/deep_vgm.py`` and ``core/daw/vgm``'s ``mute`` /

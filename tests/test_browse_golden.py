@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: 2026 S.F. Cyris
+# SPDX-FileCopyrightText: 2026, 2027 S.F. Cyris
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """What the scoped / letters-first web lists must NOT change: the store's
 browse aggregates (every mode the web and the Subsonic / DLNA layers call

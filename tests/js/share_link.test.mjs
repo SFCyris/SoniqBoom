@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 S.F. Cyris
+// SPDX-FileCopyrightText: 2026, 2027 S.F. Cyris
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // share_link.js on the phone page (/m): it asks ui-config for the sharing

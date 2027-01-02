@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: 2026 S.F. Cyris
+# SPDX-FileCopyrightText: 2026, 2027 S.F. Cyris
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Every variant of an export's "About these files.txt" keeps to 76 columns
 (Notepad doesn't wrap unless asked): the stems and instrument ZIPs of each

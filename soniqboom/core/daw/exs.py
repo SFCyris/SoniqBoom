@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: 2026 S.F. Cyris
+# SPDX-FileCopyrightText: 2026, 2027 S.F. Cyris
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """A Logic Sampler (EXS24) instrument writer: one group; each zone plays a
 stretch of an audio file (first frame, frame count), no loop, for one range

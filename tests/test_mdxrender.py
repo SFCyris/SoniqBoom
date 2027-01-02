@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: 2026 S.F. Cyris
+# SPDX-FileCopyrightText: 2026, 2027 S.F. Cyris
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Sharp X68000 MDX songs through mdxrender (soniqboom/native/mdxrender:
 portable_mdx — MXDRV + X68Sound): the header the scan reads

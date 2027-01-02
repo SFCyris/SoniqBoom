@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: 2026 S.F. Cyris
+# SPDX-FileCopyrightText: 2026, 2027 S.F. Cyris
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """The ``xs`` cover tier (UX6 R12): a 64 px list-row thumbnail, 64 px on its
 SHORTER side (rows draw it with ``object-fit: cover``), made from the cached

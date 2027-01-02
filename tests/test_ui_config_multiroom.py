@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: 2026 S.F. Cyris
+# SPDX-FileCopyrightText: 2026, 2027 S.F. Cyris
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """ui-config tells the pages whether this run serves multi-room (review R1,
 U4): the desktop ⋯ menu, the Services row and the phone Settings link show

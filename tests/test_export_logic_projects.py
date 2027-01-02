@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: 2026 S.F. Cyris
+# SPDX-FileCopyrightText: 2026, 2027 S.F. Cyris
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Every kind of tune with separate voices comes out of the Logic export as
 "<base> - Notes.logicx" and "<base> - Instruments.logicx" (and, with more

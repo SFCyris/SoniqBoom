@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: 2026 S.F. Cyris
+# SPDX-FileCopyrightText: 2026, 2027 S.F. Cyris
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """A Standard MIDI File (format 1) writer: a conductor track (tempo map, 4/4,
 markers) and one track of notes per part.  Stdlib only.

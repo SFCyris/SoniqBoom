@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: 2026 S.F. Cyris
+# SPDX-FileCopyrightText: 2026, 2027 S.F. Cyris
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """A tune whose length only its render tells (an AdLib tune is stored at 3:00):
 the render's length is stored AND told to the open pages (``track_updated``),

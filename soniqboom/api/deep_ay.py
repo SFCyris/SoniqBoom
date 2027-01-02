@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: 2026 S.F. Cyris
+# SPDX-FileCopyrightText: 2026, 2027 S.F. Cyris
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Voices and notes of an AY-3-8910 / YM2149 tune for a Logic Pro project
 (``export_deep``): ZX Spectrum tracker modules (zxtune123), Atari ST ``.ym``

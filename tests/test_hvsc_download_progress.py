@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: 2026 S.F. Cyris
+# SPDX-FileCopyrightText: 2026, 2027 S.F. Cyris
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """What the HVSC card shows of a check (``hvsc_download.progress``):
 served by a local HTTP server that sends the two HVSC documents slowly (with

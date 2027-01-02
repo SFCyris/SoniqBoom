@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: 2026 S.F. Cyris
+# SPDX-FileCopyrightText: 2026, 2027 S.F. Cyris
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """"Password sign-in for administrators only" (``sso.oidc.hide_password``)
 beyond the web page: a non-admin's ACCOUNT password signs in on no path —

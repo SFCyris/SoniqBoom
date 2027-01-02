@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: 2026 S.F. Cyris
+# SPDX-FileCopyrightText: 2026, 2027 S.F. Cyris
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """An S98 register log (PC-98, X68000, MSX … FM and PSG music) for a Logic
 Pro project: an ``export_deep`` family.

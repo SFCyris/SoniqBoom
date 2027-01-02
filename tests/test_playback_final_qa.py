@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: 2026 S.F. Cyris
+# SPDX-FileCopyrightText: 2026, 2027 S.F. Cyris
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Playback: WebKit tail probes and play starts, prewarms that give way to
 plays, balanced cache pins, failed / cancelled in-flight setups, Range numbers

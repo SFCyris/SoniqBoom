@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: 2026 S.F. Cyris
+# SPDX-FileCopyrightText: 2026, 2027 S.F. Cyris
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """How the voice mixer's checkpoint runs (``api/voices.py``: sidmix, gmemix,
 ``oplvoices --serve``) fail — never into an error the mixer shows when a

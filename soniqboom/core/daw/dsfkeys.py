@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: 2026 S.F. Cyris
+# SPDX-FileCopyrightText: 2026, 2027 S.F. Cyris
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """A Dreamcast / Naomi DSF tune's notes, from the key log ``dsfrender -n``
 writes (1.2 and later; with ``-D``, 1.3, an ``effects`` line too;

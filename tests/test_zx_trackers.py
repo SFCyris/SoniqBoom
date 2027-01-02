@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: 2026 S.F. Cyris
+# SPDX-FileCopyrightText: 2026, 2027 S.F. Cyris
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """ZX Spectrum (SAM Coupé, Amstrad CPC) tracker modules, played by zxtune123:
 the scan's verdict (``metadata.zx_verdict``: zxtune's type for the suffix, the

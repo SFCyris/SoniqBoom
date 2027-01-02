@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: 2026 S.F. Cyris
+# SPDX-FileCopyrightText: 2026, 2027 S.F. Cyris
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Ordinary audio files' own data, as the scan stores it (a cross-check
 against ffprobe / the files' chunks found these): raw ADTS ``.aac``; WAV —

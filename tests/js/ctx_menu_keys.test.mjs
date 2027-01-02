@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 S.F. Cyris
+// SPDX-FileCopyrightText: 2026, 2027 S.F. Cyris
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // The row context menu owns the arrow keys while it is open (library.js

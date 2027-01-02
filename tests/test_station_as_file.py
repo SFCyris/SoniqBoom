@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: 2026 S.F. Cyris
+# SPDX-FileCopyrightText: 2026, 2027 S.F. Cyris
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """The station relay answered as a file (``stations._AS_FILE_SIZE``): WebKit
 gives the page's audio graph the samples of a file, not of an endless

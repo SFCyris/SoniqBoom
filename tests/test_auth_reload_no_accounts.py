@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: 2026 S.F. Cyris
+# SPDX-FileCopyrightText: 2026, 2027 S.F. Cyris
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """``POST /api/auth/reload`` while NO account is loaded (recovery, fresh
 install) takes only the CLI's run token, and a users.json put back on disk is

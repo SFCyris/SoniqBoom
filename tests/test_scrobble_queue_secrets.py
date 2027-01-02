@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: 2026 S.F. Cyris
+# SPDX-FileCopyrightText: 2026, 2027 S.F. Cyris
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """The scrobble retry queue holds no token (an item names its account; the
 token is looked up when it is sent), is owner-only, drops plays of accounts

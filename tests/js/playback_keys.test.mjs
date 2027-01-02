@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 S.F. Cyris
+// SPDX-FileCopyrightText: 2026, 2027 S.F. Cyris
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // R1 U7 — the desktop's playback keys and the shortcut sheet (app.js):

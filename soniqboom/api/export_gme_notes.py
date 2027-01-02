@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: 2026 S.F. Cyris
+# SPDX-FileCopyrightText: 2026, 2027 S.F. Cyris
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """A libgme tune's notes for its Logic Pro project (``export_daw._make_logic``,
 ``fam == "gme"``): read from each voice's own render (``core/daw/audionotes``),

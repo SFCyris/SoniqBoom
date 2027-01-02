@@ -1,4 +1,4 @@
-<!-- SPDX-FileCopyrightText: 2026 S.F. Cyris · SPDX-License-Identifier: AGPL-3.0-or-later -->
+<!-- SPDX-FileCopyrightText: 2026, 2027 S.F. Cyris · SPDX-License-Identifier: AGPL-3.0-or-later -->
 # Deploying SoniqBoom with Docker
 
 This is the copy-paste guide. If you've never used Docker before, follow it top to

@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: 2026 S.F. Cyris
+# SPDX-FileCopyrightText: 2026, 2027 S.F. Cyris
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """The radio stations (UX8 item 3): ``core/radio.py`` ``build_station`` /
 ``station_pool`` / ``station_list`` and ``GET /api/smart/stations``,

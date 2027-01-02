@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: 2026 S.F. Cyris
+# SPDX-FileCopyrightText: 2026, 2027 S.F. Cyris
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """One order per column: a small All Tracks (sorted in the browser —
 library.js ``[list-sort]``, run under Node), a large All Tracks

@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: 2026 S.F. Cyris
+# SPDX-FileCopyrightText: 2026, 2027 S.F. Cyris
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """The per-voice meters of libgme / AdLib tunes and the voice mixer
 (api/voices.py), the VUMR voice names (core/openmpt_vu.py), and the

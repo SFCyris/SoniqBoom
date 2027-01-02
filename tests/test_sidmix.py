@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: 2026 S.F. Cyris
+# SPDX-FileCopyrightText: 2026, 2027 S.F. Cyris
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """A SID tune's Mute / Solo mix through sidmix (soniqboom/native/sidmix,
 api/voices.py): it starts from the run's checkpoint before the asked frame —

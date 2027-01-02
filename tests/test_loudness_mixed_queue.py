@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: 2026 S.F. Cyris
+# SPDX-FileCopyrightText: 2026, 2027 S.F. Cyris
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """A shuffled queue across engines plays at one level (feature 2's acceptance
 test): real renders of a SID (sidplayfp), a tracker module (libopenmpt), an

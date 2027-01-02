@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: 2026 S.F. Cyris
+# SPDX-FileCopyrightText: 2026, 2027 S.F. Cyris
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Sign-in through a reverse proxy's user header (core/sso.py, api/sso.py,
 main._PeerMiddleware): honoured only from a trusted TCP peer — never from an

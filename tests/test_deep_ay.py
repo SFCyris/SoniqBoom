@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: 2026 S.F. Cyris
+# SPDX-FileCopyrightText: 2026, 2027 S.F. Cyris
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """AY-3-8910 / YM2149 tunes in a Logic Pro project: a track per voice and
 the notes read from the chip's registers (``core/daw/aynotes.py``,

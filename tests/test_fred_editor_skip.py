@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: 2026 S.F. Cyris
+# SPDX-FileCopyrightText: 2026, 2027 S.F. Cyris
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Songs saved in the Fred Editor's own format ("Fred Editor " header) have
 no player here — uade's Fred player plays the compiled modules only — so the

@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: 2026 S.F. Cyris
+# SPDX-FileCopyrightText: 2026, 2027 S.F. Cyris
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """One duplicate-grouping path: the Duplicates view re-groups through the
 scanner (incremental for what is pending, nothing when nothing is), so an

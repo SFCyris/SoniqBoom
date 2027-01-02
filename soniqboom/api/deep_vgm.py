@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: 2026 S.F. Cyris
+# SPDX-FileCopyrightText: 2026, 2027 S.F. Cyris
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """A VGM / VGZ that libgme can't play (an X68000's YM2151 and OKIM6258, a
 PC-98's YM2608, an MSX's YM2413 or AY-3-8910 …) for a Logic Pro project:

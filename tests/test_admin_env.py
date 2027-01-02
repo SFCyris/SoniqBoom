@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: 2026 S.F. Cyris
+# SPDX-FileCopyrightText: 2026, 2027 S.F. Cyris
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """The first administrator from the environment (``core/admin_env``,
 ``SONIQBOOM_ADMIN_USER`` + ``_PASSWORD_FILE`` / ``_PASSWORD``): made only

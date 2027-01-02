@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: 2026 S.F. Cyris
+# SPDX-FileCopyrightText: 2026, 2027 S.F. Cyris
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Online collections (HVSC served locally): a tune HVSC moved keeps its
 user data; one file the archive refuses leaves the collection online; a

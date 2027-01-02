@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: 2026 S.F. Cyris
+# SPDX-FileCopyrightText: 2026, 2027 S.F. Cyris
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """An Atari ST / Amiga ``.sc68`` tune in a Logic Pro project: its voices from
 sc68render (``soniqboom/native/sc68render``: the sc68 2.2.1 player with a voice

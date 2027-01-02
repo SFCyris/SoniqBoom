@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: 2026 S.F. Cyris
+# SPDX-FileCopyrightText: 2026, 2027 S.F. Cyris
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """"Not this" (UX8 D12): ``POST /api/smart/not-this`` and
 ``SubsonicState.not_this`` / ``add_not_this`` — per account, kept in the

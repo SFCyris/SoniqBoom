@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: 2026 S.F. Cyris
+# SPDX-FileCopyrightText: 2026, 2027 S.F. Cyris
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Scan worker jobs for tests/test_scan_pool_recovery.py: a file named
 ``crash*`` kills its worker process (``os._exit``), ``libcrash*`` does so

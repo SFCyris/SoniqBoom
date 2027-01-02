@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: 2026 S.F. Cyris
+# SPDX-FileCopyrightText: 2026, 2027 S.F. Cyris
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Modland changelogs (core/modland_changelog.py): the parser (every verb,
 paths with spaces / unicode / ": ", the multi-line moved / renamed records,

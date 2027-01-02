@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: 2026 S.F. Cyris
+# SPDX-FileCopyrightText: 2026, 2027 S.F. Cyris
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """The account's page preferences (``User.prefs``, ``UserStore.set_prefs``,
 ``GET/PUT /api/me/prefs``): a whitelist of keys and values, per account, any

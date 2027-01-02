@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: 2026 S.F. Cyris
+# SPDX-FileCopyrightText: 2026, 2027 S.F. Cyris
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """A fake OpenID Connect provider for the SSO tests: discovery, JWKS (keys
 made here with ``cryptography``), an authorization endpoint with a tiny login

@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: 2026 S.F. Cyris
+# SPDX-FileCopyrightText: 2026, 2027 S.F. Cyris
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """``soniqboom-setadm``'s reload notification reaches only the server that
 serves the SAME data dir, and ``POST /api/auth/reload`` only reloads for the

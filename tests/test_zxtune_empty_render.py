@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: 2026 S.F. Cyris
+# SPDX-FileCopyrightText: 2026, 2027 S.F. Cyris
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """zxtune123 sometimes renders nothing — for an old MED module it exits 0 with
 a finished WAV of no frames (``data`` of length 0, then a ``LIST`` chunk) in

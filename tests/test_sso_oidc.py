@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: 2026 S.F. Cyris
+# SPDX-FileCopyrightText: 2026, 2027 S.F. Cyris
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """OpenID Connect sign-in (core/sso.py, api/sso.py) against an in-process
 fake provider (tests/_sso_fake_idp.py through httpx.MockTransport): the

@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: 2026 S.F. Cyris
+# SPDX-FileCopyrightText: 2026, 2027 S.F. Cyris
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """The seek bar's waveform drawn while the audio renders (``?partial=1``):
 the part of a render written so far (``tracks._partial_peaks``), for a render

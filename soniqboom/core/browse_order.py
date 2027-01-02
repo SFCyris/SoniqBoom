@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: 2026 S.F. Cyris
+# SPDX-FileCopyrightText: 2026, 2027 S.F. Cyris
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """The order of the web browse lists (``api/library.py``): names that begin
 with a letter first, the rest ("#": digits, punctuation, symbols) after

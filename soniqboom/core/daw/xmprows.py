@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: 2026 S.F. Cyris
+# SPDX-FileCopyrightText: 2026, 2027 S.F. Cyris
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """The rows a module libxmp plays passes, as ``xmprender -g`` logs them
 (soniqboom/native/xmprender, 1.1): the output frame each row starts at and

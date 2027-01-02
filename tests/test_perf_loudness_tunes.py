@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: 2026 S.F. Cyris
+# SPDX-FileCopyrightText: 2026, 2027 S.F. Cyris
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Performance guard rails for loudness matching and per-tune files
 (features 2 and 7): what they add to UX-critical paths stays out of sight.

@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: 2026 S.F. Cyris
+# SPDX-FileCopyrightText: 2026, 2027 S.F. Cyris
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """A rendered tune as a DAW session: ``kind=logic`` and ``kind=midi`` of the
 export job (``api/export_audio.py`` — its limits, progress, stems cache and

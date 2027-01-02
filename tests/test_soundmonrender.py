@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: 2026 S.F. Cyris
+# SPDX-FileCopyrightText: 2026, 2027 S.F. Cyris
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """soundmonrender (soniqboom/native/soundmonrender): SoundMon modules — "BPSM"
 1.0, "V.2" 1.1 – 2.1, "V.3" 2.2 — rendered to WAV, as NostalgicPlayer's

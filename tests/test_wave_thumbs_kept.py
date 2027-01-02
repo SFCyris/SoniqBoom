@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: 2026 S.F. Cyris
+# SPDX-FileCopyrightText: 2026, 2027 S.F. Cyris
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """The playlist rows' waveform thumbnails (``POST /tracks/meta/waveforms``)
 are kept once made — and made again when the track's waveform changes."""

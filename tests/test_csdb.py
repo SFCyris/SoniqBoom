@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: 2026 S.F. Cyris
+# SPDX-FileCopyrightText: 2026, 2027 S.F. Cyris
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """CSDb data for SIDs in Track Info (``core/csdb.py``, ``GET /api/scene/csdb``):
 parsing real web-service answers (``tests/data/csdb``, captured 2026-11-25

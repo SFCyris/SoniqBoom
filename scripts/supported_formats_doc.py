@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: 2026 S.F. Cyris
+# SPDX-FileCopyrightText: 2026, 2027 S.F. Cyris
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Rewrite the UADE player table of ``docs/SUPPORTED-FORMATS.md`` (between its
 ``uade-table:begin`` / ``uade-table:end`` markers) from the installed UADE's

@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: 2026 S.F. Cyris
+# SPDX-FileCopyrightText: 2026, 2027 S.F. Cyris
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Voices, notes and instruments for a Logic Pro project of a tune the
 server has no voice mixer for (``api/export_daw.py``, ``kind=logic``).

@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: 2026 S.F. Cyris
+# SPDX-FileCopyrightText: 2026, 2027 S.F. Cyris
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """An AdLib tune's Mute / Solo mixes from checkpoints (``oplvoices --serve``,
 run by ``api/voices.py``): a branch of a checkpoint mid-tune is the ``-m``

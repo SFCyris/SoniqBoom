@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: 2026 S.F. Cyris
+# SPDX-FileCopyrightText: 2026, 2027 S.F. Cyris
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """The per-channel VU backfill (``/api/tracks/<id>/vu`` on a cache miss) runs
 for every format the stream plays through libopenmpt — decided by the

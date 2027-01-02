@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: 2026 S.F. Cyris
+# SPDX-FileCopyrightText: 2026, 2027 S.F. Cyris
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """``docs/SUPPORTED-FORMATS.md`` follows the formats SoniqBoom plays: every
 supported suffix is named in it, and its UADE player table is the installed

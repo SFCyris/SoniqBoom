@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: 2026 S.F. Cyris
+# SPDX-FileCopyrightText: 2026, 2027 S.F. Cyris
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """The upgrade's follow-up (2026-12-02): the library database put back after a
 failed upgrade that began converting it (core/db_restore via core/update_watch,

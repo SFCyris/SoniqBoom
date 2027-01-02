@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 S.F. Cyris
+// SPDX-FileCopyrightText: 2026, 2027 S.F. Cyris
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // Settings › About › Players: the words for each state of the server's check

@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: 2026 S.F. Cyris
+# SPDX-FileCopyrightText: 2026, 2027 S.F. Cyris
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Retro metadata mapping: derived genres (core/genre_derive.py), their
 Subsonic / browse surfaces, multi-value tags (NUL-joined ID3v2.4 frames) and

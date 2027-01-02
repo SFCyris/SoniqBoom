@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: 2026 S.F. Cyris
+# SPDX-FileCopyrightText: 2026, 2027 S.F. Cyris
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """XMIDI files holding several songs: each song that plays a note is a tune
 of its own (``metadata.xmidi_tune_fields``).

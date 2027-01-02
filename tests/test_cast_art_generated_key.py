@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: 2026 S.F. Cyris
+# SPDX-FileCopyrightText: 2026, 2027 S.F. Cyris
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """AirPlay now-playing covers (Cast is Beta): the kept cover of a retro track is
 keyed by its generated cover's own key, so an edit or an in-place change that

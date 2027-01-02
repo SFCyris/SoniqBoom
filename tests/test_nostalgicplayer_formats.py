@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: 2026 S.F. Cyris
+# SPDX-FileCopyrightText: 2026, 2027 S.F. Cyris
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """The formats of NostalgicPlayer's list SoniqBoom plays since 2.1.0, on the
 real files in ``internal/testdata/nostalgicplayer`` (downloaded from

@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: 2026 S.F. Cyris
+# SPDX-FileCopyrightText: 2026, 2027 S.F. Cyris
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """An AdLib player that crashes on a tune (AdPlug 2.4 on an AdLib Tracker 2
 tune with a volume effect on a channel without an instrument).

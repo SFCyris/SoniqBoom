@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: 2026 S.F. Cyris
+# SPDX-FileCopyrightText: 2026, 2027 S.F. Cyris
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Stream / render fixes from the review loop (issue #15 follow-ups, Subsonic
 delivery): subsong-exact uade lengths, unknown-length progressive play, short

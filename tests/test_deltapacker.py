@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: 2026 S.F. Cyris
+# SPDX-FileCopyrightText: 2026, 2027 S.F. Cyris
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Delta Packer modules (``core.deltapacker``): the packed Delta Music 2.0
 song is rebuilt to step its sequencer (``dm2_length``) to the true song end;

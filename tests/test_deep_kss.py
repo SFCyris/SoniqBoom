@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: 2026 S.F. Cyris
+# SPDX-FileCopyrightText: 2026, 2027 S.F. Cyris
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """An MSX MGSDRV song in a Logic Pro project: a track per chip voice (PSG,
 SCC, OPLL) — kssrender's play with libkss's channel masks — and the voices'

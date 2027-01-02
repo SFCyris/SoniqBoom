@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: 2026 S.F. Cyris
+# SPDX-FileCopyrightText: 2026, 2027 S.F. Cyris
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Mute / Solo for tracker modules (``core/tracker_voices``, ``core/trackmix``,
 ``api/voices.py``): the mix comes from libopenmpt read exactly as openmpt123

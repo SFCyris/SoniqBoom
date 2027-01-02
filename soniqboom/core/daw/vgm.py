@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: 2026 S.F. Cyris
+# SPDX-FileCopyrightText: 2026, 2027 S.F. Cyris
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """A VGM / VGZ register log (Mega Drive, Master System, BBC Micro, arcade …)
 for a Logic Pro project: its chips, its writes, the notes they play.

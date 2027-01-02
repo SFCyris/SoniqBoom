@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: 2026 S.F. Cyris
+# SPDX-FileCopyrightText: 2026, 2027 S.F. Cyris
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Background renders from review round 3: a cancelled prewarm keeps its gate
 slot while its render runs; duration probes resolve (and download) outside

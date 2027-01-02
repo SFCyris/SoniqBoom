@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: 2026 S.F. Cyris
+# SPDX-FileCopyrightText: 2026, 2027 S.F. Cyris
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """DefleMask modules (``.dmf``, Furnace): told from libopenmpt's X-Tracker /
 DSMI Compact / Software Visions ``.dmf`` by content, their header (title,

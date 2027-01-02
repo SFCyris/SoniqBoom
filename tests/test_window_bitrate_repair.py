@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: 2026 S.F. Cyris
+# SPDX-FileCopyrightText: 2026, 2027 S.F. Cyris
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """The one-time repair of network-share bitrates a scan's front window set
 (``repair.repair_window_bitrates_once``): a FLAC stored at the window's

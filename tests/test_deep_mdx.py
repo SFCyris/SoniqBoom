@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: 2026 S.F. Cyris
+# SPDX-FileCopyrightText: 2026, 2027 S.F. Cyris
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """A Sharp X68000 MDX song in a Logic Pro project: a track per channel (FM
 1-8, the ADPCM channel — or PCM8's eight), each the song played by

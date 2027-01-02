@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: 2026 S.F. Cyris
+# SPDX-FileCopyrightText: 2026, 2027 S.F. Cyris
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """HivelyTracker tunes in a Logic Pro project: a channel per track from the
 vendored replay's own render with the other voices left out of the mix, the

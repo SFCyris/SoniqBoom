@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: 2026 S.F. Cyris
+# SPDX-FileCopyrightText: 2026, 2027 S.F. Cyris
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """F1 — a reactively-lowered FTP detected cap must DECAY back up after a
 trip-free spell, so a TRANSIENT 421/530 (temporary server overload) doesn't

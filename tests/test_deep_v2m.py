@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: 2026 S.F. Cyris
+# SPDX-FileCopyrightText: 2026, 2027 S.F. Cyris
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Farbrausch V2 songs in a Logic Pro project (``core/daw/v2m.py``,
 ``api/deep_v2m.py`` — an ``export_deep`` family): the file read and written

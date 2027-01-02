@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: 2026 S.F. Cyris
+# SPDX-FileCopyrightText: 2026, 2027 S.F. Cyris
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Subsonic getStarred2 / getPlaylist with tens of thousands of songs, and
 the song memo on a library bigger than 100k (v2.2.0 review, "also worth

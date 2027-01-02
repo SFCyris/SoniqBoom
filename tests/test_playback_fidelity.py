@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: 2026 S.F. Cyris
+# SPDX-FileCopyrightText: 2026, 2027 S.F. Cyris
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Playback fidelity (2.0.0): silent renders an earlier version cached are
 dropped on their first hit; a chosen SoundFont that can't be found is never

@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: 2026 S.F. Cyris
+# SPDX-FileCopyrightText: 2026, 2027 S.F. Cyris
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """A voice's notes read from its own sound — for a tune whose voices render
 alone (a chip voice: a pulse, a triangle, a wavetable, a PSG square, noise,

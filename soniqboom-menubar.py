@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-FileCopyrightText: 2026 S.F. Cyris
+# SPDX-FileCopyrightText: 2026, 2027 S.F. Cyris
 # SPDX-License-Identifier: AGPL-3.0-or-later
 
 """SoniqBoom macOS menu bar icon.
@@ -642,7 +642,7 @@ class SoniqBoomMenuBar(rumps.App):
                 "FLAC, ALAC, MP3, Opus, plus SID, MIDI, and 20+ tracker formats.\n\n"
                 "Source:  https://github.com/SFCyris/SoniqBoom\n"
                 "License: AGPL-3.0-or-later\n"
-                "© 2026 S.F. Cyris"
+                "© 2026, 2027 S.F. Cyris"
             ),
         )
 

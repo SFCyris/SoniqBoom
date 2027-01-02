@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: 2026 S.F. Cyris
+# SPDX-FileCopyrightText: 2026, 2027 S.F. Cyris
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """The Discogs personal access token (gear → Metadata → Discogs): saved to
 SoniqBoom.conf encrypted (``discogs_token_enc``) and removed by ``/admin/discogs``,

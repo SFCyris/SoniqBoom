@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: 2026 S.F. Cyris
+# SPDX-FileCopyrightText: 2026, 2027 S.F. Cyris
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Polite crawling of volunteer archives: scene.org's crawl stops when the
 server keeps refusing and honours ``Retry-After``; a folder answering 404

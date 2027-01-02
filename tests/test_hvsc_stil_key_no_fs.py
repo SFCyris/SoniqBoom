@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: 2026 S.F. Cyris
+# SPDX-FileCopyrightText: 2026, 2027 S.F. Cyris
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """``HVSC.stil_key_for`` is string work only for a track: the library apply
 (``hvsc_apply``) calls it on the event loop for every SID, and a filesystem

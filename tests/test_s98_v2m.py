@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: 2026 S.F. Cyris
+# SPDX-FileCopyrightText: 2026, 2027 S.F. Cyris
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """S98 register dumps and Farbrausch V2 songs, played by zxtune123: the scan's
 length and tags (``metadata.s98_seconds`` / ``s98_tags`` / ``v2m_seconds``),

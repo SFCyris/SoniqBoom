@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: 2026 S.F. Cyris
+# SPDX-FileCopyrightText: 2026, 2027 S.F. Cyris
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """A share scan does not re-read unchanged files of a folder that a busy NAS
 made it list with LIST (MLSD answered "425 PASV: Address already in use",

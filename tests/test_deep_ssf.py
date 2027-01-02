@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: 2026 S.F. Cyris
+# SPDX-FileCopyrightText: 2026, 2027 S.F. Cyris
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """A Sega Saturn SSF rip in a Logic Pro project (``api/deep_ssf.py``): the
 play is zxtune123's (Highly Theoretical's SCSP + 68000); dsfrender 1.4 builds

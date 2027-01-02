@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: 2026 S.F. Cyris
+# SPDX-FileCopyrightText: 2026, 2027 S.F. Cyris
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Scoped Best match (``GET /api/search/page?rank_by=``): the phone's TITLE /
 ARTIST / ALBUM / GENRE / GAME keys send their words as an operator

@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 S.F. Cyris
+// SPDX-FileCopyrightText: 2026, 2027 S.F. Cyris
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 /**
@@ -180,7 +180,7 @@ export function mountSettings(root, ctx) {
           </div>
           <div class="m-settings-row column">
             <span class="label">License</span>
-            <span class="value">AGPL-3.0-or-later &mdash; &copy; 2026 S.F. Cyris. SoniqBoom is intended for streaming music you already own or have the right to use.</span>
+            <span class="value">AGPL-3.0-or-later &mdash; &copy; 2026, 2027 S.F. Cyris. SoniqBoom is intended for streaming music you already own or have the right to use.</span>
           </div>
           <div class="m-settings-row column">
             <span class="label">Source</span>

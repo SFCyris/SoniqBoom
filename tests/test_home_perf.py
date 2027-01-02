@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: 2026 S.F. Cyris
+# SPDX-FileCopyrightText: 2026, 2027 S.F. Cyris
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """``GET /api/home`` on a 500,000-track synthetic library (85 % online
 collection tunes, the rest own files on a local folder and an FTP share;

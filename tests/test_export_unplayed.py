@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: 2026 S.F. Cyris
+# SPDX-FileCopyrightText: 2026, 2027 S.F. Cyris
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Saving a tune with voices that hasn't played (``api/export_audio.py``:
 ``start_export`` sets ``exp.prime``; ``_run`` renders the tune as a play

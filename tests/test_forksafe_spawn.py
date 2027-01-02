@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: 2026 S.F. Cyris
+# SPDX-FileCopyrightText: 2026, 2027 S.F. Cyris
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """``forksafe``: every process the server starts, starts without ``fork()``
 on macOS — Network.framework's fork handler can crash a forked child of a

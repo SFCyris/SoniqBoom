@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: 2026 S.F. Cyris
+# SPDX-FileCopyrightText: 2026, 2027 S.F. Cyris
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """A GoatTracker song in a Logic Pro project: a track per SID voice, every
 note a region, MIDI tracks and Sampler instruments — the song converted to

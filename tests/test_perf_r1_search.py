@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: 2026 S.F. Cyris
+# SPDX-FileCopyrightText: 2026, 2027 S.F. Cyris
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Budget of the near-match retry of a search that finds nothing (U5 of the
 R1 review; ``api.search.fuzzy_fallback``, ``core/search_fuzzy``) on a

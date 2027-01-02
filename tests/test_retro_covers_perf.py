@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: 2026 S.F. Cyris
+# SPDX-FileCopyrightText: 2026, 2027 S.F. Cyris
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Performance guard for the retro covers (core/gen_cover.py, core/igdb_cover.py)
 on the paths a user feels: a page of list rows asking their covers at once,

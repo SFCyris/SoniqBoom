@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: 2026 S.F. Cyris
+# SPDX-FileCopyrightText: 2026, 2027 S.F. Cyris
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """SoundMon 1.0 modules in the server (``core/soundmon1.py``): a module uade is
 given by a SoundMon name (``song.bp``, ``bp.song``, ``song.bp1`` …) whose

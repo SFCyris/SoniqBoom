@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: 2026 S.F. Cyris
+# SPDX-FileCopyrightText: 2026, 2027 S.F. Cyris
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Performance-regression guards for the UX-critical paths that had none
 (from a v2.2.0 vs 2.3.0-dev comparison at 500K tracks, 2026-11-25):

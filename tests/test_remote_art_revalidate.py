@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: 2026 S.F. Cyris
+# SPDX-FileCopyrightText: 2026, 2027 S.F. Cyris
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """A list that got "no cover yet" (204) for a network-share track revalidates
 it (If-None-Match → 304).  The ETag can't change until the cover is cached, so

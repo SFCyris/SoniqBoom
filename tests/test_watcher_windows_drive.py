@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: 2026 S.F. Cyris
+# SPDX-FileCopyrightText: 2026, 2027 S.F. Cyris
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Under WSL a library folder on a Windows drive (``/mnt/c/…``) is never
 watched — WSL delivers no events for edits made in Windows — but ``polled``:

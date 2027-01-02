@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: 2026 S.F. Cyris
+# SPDX-FileCopyrightText: 2026, 2027 S.F. Cyris
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """The seam between the Logic export and the families that read a tune's own
 file (``api/export_deep.py`` → ``export_daw._make_logic``), with a family

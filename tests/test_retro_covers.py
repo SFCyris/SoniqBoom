@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: 2026 S.F. Cyris
+# SPDX-FileCopyrightText: 2026, 2027 S.F. Cyris
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Covers for retro tracks: the generated covers (``core/gen_cover.py``) and
 the optional IGDB game box covers (``core/igdb_cover.py``) — what is drawn,

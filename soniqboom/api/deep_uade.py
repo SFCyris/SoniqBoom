@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: 2026 S.F. Cyris
+# SPDX-FileCopyrightText: 2026, 2027 S.F. Cyris
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """An Amiga tune uade123 plays (TFMX, Future Composer, MED, AHX, Sonic
 Arranger, Oktalyzer, SoundMon … — every uade format) for a Logic Pro

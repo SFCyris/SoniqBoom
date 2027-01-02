@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: 2026 S.F. Cyris
+# SPDX-FileCopyrightText: 2026, 2027 S.F. Cyris
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """An ``artist:`` filter's first page resolves its candidates once: when the
 album-artist split finds no split (every match is an album-artist match, or

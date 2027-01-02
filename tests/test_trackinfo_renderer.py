@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: 2026 S.F. Cyris
+# SPDX-FileCopyrightText: 2026, 2027 S.F. Cyris
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """/extended names the renderer that plays a file (``renderer``) — Track
 Info's Retro VFD strip shows it.  It is ``stream.renderer_key_for`` on the

@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: 2026 S.F. Cyris
+# SPDX-FileCopyrightText: 2026, 2027 S.F. Cyris
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """gmemix: a libgme chiptune with some of its voices muted, from any point of
 the tune, at once — the voice mixer's Mute / Solo mixes of a console tune

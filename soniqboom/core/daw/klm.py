@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: 2026 S.F. Cyris
+# SPDX-FileCopyrightText: 2026, 2027 S.F. Cyris
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """A KLM song (Wacky Wheels' AdLib music) as the OPL register writes its
 player makes — for a Logic Pro project (``api/deep_klm.py``).

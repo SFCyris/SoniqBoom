@@ -268,4 +268,4 @@ Most settings are in Settings (the gear icon); the search field at the top of it
 - For music you own or have the right to use; you are responsible for complying with copyright law.
 - Third-party components, data sources and the online services SoniqBoom contacts: **[THIRD-PARTY-LICENSES.md](THIRD-PARTY-LICENSES.md)**.
 
-<p align="center"><sub>Copyright &copy; 2026 S.F. Cyris</sub></p>
+<p align="center"><sub>Copyright &copy; 2026, 2027 S.F. Cyris</sub></p>

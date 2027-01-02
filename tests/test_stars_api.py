@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: 2026 S.F. Cyris
+# SPDX-FileCopyrightText: 2026, 2027 S.F. Cyris
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """The web ♥ (UX8 D13): ``GET /api/me/stars`` and ``PUT /api/me/stars/{id}``
 are the account's Subsonic song stars — a ♥ given in the browser is in

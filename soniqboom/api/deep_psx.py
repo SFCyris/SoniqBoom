@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: 2026 S.F. Cyris
+# SPDX-FileCopyrightText: 2026, 2027 S.F. Cyris
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """A PlayStation rip whose sound driver plays one of Sony's sequences — a
 PSF with a SEQ and a VAB, a PSF2 with ``sq.irx`` playing an SQ with its HD

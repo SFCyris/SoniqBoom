@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: 2026 S.F. Cyris
+# SPDX-FileCopyrightText: 2026, 2027 S.F. Cyris
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """The scoped web browse lists on a 500,000-track synthetic library (85 %
 online collection tunes — Modland ones in 35,000 albums —, the rest own

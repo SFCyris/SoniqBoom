@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: 2026 S.F. Cyris
+# SPDX-FileCopyrightText: 2026, 2027 S.F. Cyris
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """An MSX MGSDRV song for a Logic Pro project (``api/deep_kss.py``): its
 voices and their notes, from the register log kssrender writes as it plays

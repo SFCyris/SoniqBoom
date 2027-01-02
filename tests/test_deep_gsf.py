@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: 2026 S.F. Cyris
+# SPDX-FileCopyrightText: 2026, 2027 S.F. Cyris
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Game Boy Advance GSF rips of MusicPlayer2000 songs in a Logic Pro project
 (``core/daw/mp2k.py``, ``api/deep_gsf.py`` — an ``export_deep`` family): the

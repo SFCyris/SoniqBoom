@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: 2026 S.F. Cyris
+# SPDX-FileCopyrightText: 2026, 2027 S.F. Cyris
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Musicline Editor modules: uade123 renders a tune; one it renders only as
 silence goes to mlrender (soniqboom/native/mlrender) when that is installed

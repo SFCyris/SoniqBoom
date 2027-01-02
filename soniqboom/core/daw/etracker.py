@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: 2026 S.F. Cyris
+# SPDX-FileCopyrightText: 2026, 2027 S.F. Cyris
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """An E-Tracker module (SAM Coupé, its SAA1099's six voices — ``.cop``) for
 a Logic Pro project (``api/deep_zx.py``): each voice alone, and its notes.

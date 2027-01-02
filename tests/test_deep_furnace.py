@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: 2026 S.F. Cyris
+# SPDX-FileCopyrightText: 2026, 2027 S.F. Cyris
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """FamiTracker / DefleMask modules in a Logic Pro project: a channel per
 track from Furnace's own per-channel render, the notes from the commands its

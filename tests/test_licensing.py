@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: 2026 S.F. Cyris
+# SPDX-FileCopyrightText: 2026, 2027 S.F. Cyris
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Licence housekeeping: the release's third-party source bundle must track
 the Dockerfile's pinned upstream versions, and vendored code must carry its

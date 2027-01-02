@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: 2026 S.F. Cyris
+# SPDX-FileCopyrightText: 2026, 2027 S.F. Cyris
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Amiga prefix names that also read as a suffix name (``mod.Opus``,
 ``mod.Sun``, ``MOD.cool.It``) are decided by the member's bytes

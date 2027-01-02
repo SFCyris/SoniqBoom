@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: 2026 S.F. Cyris
+# SPDX-FileCopyrightText: 2026, 2027 S.F. Cyris
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """``GET /api/search/filter?order=album``: an album's tracks in album order —
 disc, track number (none: first, as the desktop's album page sorted them),

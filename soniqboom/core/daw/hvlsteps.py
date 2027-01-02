@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: 2026 S.F. Cyris
+# SPDX-FileCopyrightText: 2026, 2027 S.F. Cyris
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """The rows and steps a HivelyTracker tune plays, as ``hvl2wav -n`` logs them
 (the vendored replay, ``soniqboom/native/hvl``: ``hvl_StepLog``):

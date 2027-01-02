@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: 2026 S.F. Cyris
+# SPDX-FileCopyrightText: 2026, 2027 S.F. Cyris
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """A VGM / VGZ's notes read from its register writes (``core/daw/vgm``) and
 its Logic Pro project through libgme (``api/export_gme_notes.vgm_timeline``,

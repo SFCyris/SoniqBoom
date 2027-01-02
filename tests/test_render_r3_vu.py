@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: 2026 S.F. Cyris
+# SPDX-FileCopyrightText: 2026, 2027 S.F. Cyris
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Amiga per-voice VU from review round 3: uade writes its Paula dump into a
 FIFO that is parsed as it arrives (nothing stored on disk), and a tune whose

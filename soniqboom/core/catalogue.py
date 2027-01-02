@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: 2026 S.F. Cyris
+# SPDX-FileCopyrightText: 2026, 2027 S.F. Cyris
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Catalogue roots: remote trees whose library tracks come from an index file
 instead of a scan (the Modland catalogue, ``core/modland_catalog.py``).

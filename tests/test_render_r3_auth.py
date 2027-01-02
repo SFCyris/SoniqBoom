@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: 2026 S.F. Cyris
+# SPDX-FileCopyrightText: 2026, 2027 S.F. Cyris
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Stream sign-in from review round 3: a ``p=`` that misses the O(1) checks
 runs its scrypt off the event loop behind /rest's 2-slot gate, and counts its

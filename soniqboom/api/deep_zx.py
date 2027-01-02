@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: 2026 S.F. Cyris
+# SPDX-FileCopyrightText: 2026, 2027 S.F. Cyris
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """The ZX Spectrum / SAM Coupé modules zxtune123 plays on a chip other than
 one AY (``api/deep_ay.py`` has those, and the TurboSound pairs) for a Logic

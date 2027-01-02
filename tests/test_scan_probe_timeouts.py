@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: 2026 S.F. Cyris
+# SPDX-FileCopyrightText: 2026, 2027 S.F. Cyris
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """A file a probe runs out of time on (``uade123 -g`` on a tune it never
 finishes: 20 s, GitHub #49) isn't read again on every scan.  It failed, so

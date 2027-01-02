@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: 2026 S.F. Cyris
+# SPDX-FileCopyrightText: 2026, 2027 S.F. Cyris
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Where a tune comes from and its scene background, for the text file of an
 export (``About these files.txt`` of the Logic Pro ZIP): ``tune_provenance``.

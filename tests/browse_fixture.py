@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: 2026 S.F. Cyris
+# SPDX-FileCopyrightText: 2026, 2027 S.F. Cyris
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """A small deterministic mixed library for the browse-list tests
 (``test_browse_scope`` / ``test_browse_order`` / ``test_genres_web``): own

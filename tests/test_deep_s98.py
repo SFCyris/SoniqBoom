@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: 2026 S.F. Cyris
+# SPDX-FileCopyrightText: 2026, 2027 S.F. Cyris
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """An S98 register log in a Logic Pro project: a track per chip voice — the
 log rewritten so one voice alone sounds, played by zxtune123 as the play is —

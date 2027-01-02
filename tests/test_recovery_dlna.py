@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: 2026 S.F. Cyris
+# SPDX-FileCopyrightText: 2026, 2027 S.F. Cyris
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Recovery (users.json unreadable on a set-up install) locks the anonymous
 DLNA Media Server too: no Browse / Search of the library, and its user-less

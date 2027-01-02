@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: 2026 S.F. Cyris
+# SPDX-FileCopyrightText: 2026, 2027 S.F. Cyris
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """A FamiTracker / DefleMask module's channels and notes, as Furnace's
 headless player plays it (``api/deep_furnace.py``).

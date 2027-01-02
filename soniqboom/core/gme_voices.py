@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: 2026 S.F. Cyris
+# SPDX-FileCopyrightText: 2026, 2027 S.F. Cyris
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """The voices of a libgme chiptune (NSF / NSFe, SPC, GBS, VGM / VGZ, AY, KSS,
 SAP, GYM, HES): the per-voice VU sidecar, and the renders of the voice

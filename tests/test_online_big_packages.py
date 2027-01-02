@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: 2026 S.F. Cyris
+# SPDX-FileCopyrightText: 2026, 2027 S.F. Cyris
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Big packages of an online collection (scene.org here): a ZIP of 4 MB or
 more is listed from its central directory by ranged reads, not fetched

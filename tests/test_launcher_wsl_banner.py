@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: 2026 S.F. Cyris
+# SPDX-FileCopyrightText: 2026, 2027 S.F. Cyris
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """The start banners under WSL 2 (Windows): in NAT networking the machine's
 own addresses are the VM's, which no other device reaches, so both banners

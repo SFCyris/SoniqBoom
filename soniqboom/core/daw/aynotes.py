@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: 2026 S.F. Cyris
+# SPDX-FileCopyrightText: 2026, 2027 S.F. Cyris
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """An AY-3-8910 / YM2149 tune's notes, from the registers its player writes
 once a frame, and the YM file of one voice alone.

@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: 2026 S.F. Cyris
+# SPDX-FileCopyrightText: 2026, 2027 S.F. Cyris
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """A Nintendo DS rip — 2SF (the game's own code, run by vio2sf) or NCSF (the
 sound library alone, played by an SSEQ player) — for a Logic Pro project: an

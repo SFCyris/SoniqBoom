@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: 2026 S.F. Cyris
+# SPDX-FileCopyrightText: 2026, 2027 S.F. Cyris
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Modland's ``_unknown`` author folder (every tune without a known composer
 in the 2026-11 index — ``- unknown`` no longer occurs) is no composer credit:

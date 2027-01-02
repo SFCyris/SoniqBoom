@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: 2026 S.F. Cyris
+# SPDX-FileCopyrightText: 2026, 2027 S.F. Cyris
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Two casts of one track at once: each writes the shared cache copy under a
 name of its own, so neither ends up in the other's file.  And a cast link that

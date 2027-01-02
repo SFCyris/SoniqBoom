@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: 2026 S.F. Cyris
+# SPDX-FileCopyrightText: 2026, 2027 S.F. Cyris
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """A C64 SID render's engine revision in its cache key
 (``conversion_cache.SID_ENGINE_PART``, 2.3.2): a render cached by the older

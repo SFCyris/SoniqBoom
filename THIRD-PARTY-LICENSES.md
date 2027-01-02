@@ -237,7 +237,7 @@ machine they run on.
 
 ---
 
-SoniqBoom itself is copyright (c) 2026 S.F. Cyris and is distributed under the
+SoniqBoom itself is copyright (c) 2026, 2027 S.F. Cyris and is distributed under the
 **GNU Affero General Public License v3.0 or later (AGPL-3.0-or-later)**. See
 the project [LICENSE](LICENSE) file for the full text.
 

@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: 2026 S.F. Cyris
+# SPDX-FileCopyrightText: 2026, 2027 S.F. Cyris
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """The update notice and the one-click upgrade (core/update_check, core/updater,
 core/update_watch, core/install_inputs, api/update).  Everything in temporary

@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: 2026 S.F. Cyris
+# SPDX-FileCopyrightText: 2026, 2027 S.F. Cyris
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """A Sharp X68000 MDX song's channels and notes for a Logic Pro project
 (``api/deep_mdx.py``), read from what mdxrender logs as it plays the song

@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: 2026 S.F. Cyris
+# SPDX-FileCopyrightText: 2026, 2027 S.F. Cyris
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """A FamiTracker or DefleMask module (played by Furnace's headless player)
 for a Logic Pro project: an ``export_deep`` family.

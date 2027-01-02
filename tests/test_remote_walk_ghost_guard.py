@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: 2026 S.F. Cyris
+# SPDX-FileCopyrightText: 2026, 2027 S.F. Cyris
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Fix G — a per-directory listing HARD-FAILURE during a remote walk must
 PROTECT that subtree's tracks from ghost cleanup, WITHOUT disabling ghost

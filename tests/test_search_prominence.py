@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: 2026 S.F. Cyris
+# SPDX-FileCopyrightText: 2026, 2027 S.F. Cyris
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Best match's prominent head (core/search_rank ``prominent_head``,
 core/search_sets ``prominent_head``): the first ``HEAD`` rows of a search's

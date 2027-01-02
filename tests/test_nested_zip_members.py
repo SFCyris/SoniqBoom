@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: 2026 S.F. Cyris
+# SPDX-FileCopyrightText: 2026, 2027 S.F. Cyris
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """A member named as an archive (``abk.mod.zip``, ``x.lha``) whose bytes are
 one is an archive, never a module — even when its name starts with an Amiga

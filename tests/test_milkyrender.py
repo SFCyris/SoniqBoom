@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: 2026 S.F. Cyris
+# SPDX-FileCopyrightText: 2026, 2027 S.F. Cyris
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Early DSIK modules (``DSM\\x10``) through milkyrender (MilkyPlay —
 soniqboom/native/milkyrender, core/milkyrender.py): routed by content (a

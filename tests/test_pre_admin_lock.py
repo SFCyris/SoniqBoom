@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: 2026 S.F. Cyris
+# SPDX-FileCopyrightText: 2026, 2027 S.F. Cyris
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Before an administrator exists, SoniqBoom is locked: every /api route
 but the first-run page's public ones refuses an anonymous caller with 401

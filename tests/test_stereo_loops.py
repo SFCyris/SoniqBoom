@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: 2026 S.F. Cyris
+# SPDX-FileCopyrightText: 2026, 2027 S.F. Cyris
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Amiga-accurate modules, stereo width, multi-SID stereo, loops / endings and
 endless play (2.3.0 — ``core/render_options.py``, ``core/endless.py``).

@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: 2026 S.F. Cyris
+# SPDX-FileCopyrightText: 2026, 2027 S.F. Cyris
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """A passing MLSD error (a busy NAS answering "425 PASV: Address already in
 use") no longer sends a folder of an MLSD share to LIST at once.

@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: 2026 S.F. Cyris
+# SPDX-FileCopyrightText: 2026, 2027 S.F. Cyris
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """``GET /api/home`` (api/home.py, core/home.py): every row's rule, the
 scopes, the per-account parts, the memo and its keys, library access,

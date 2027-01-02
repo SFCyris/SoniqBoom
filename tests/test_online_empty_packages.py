@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: 2026 S.F. Cyris
+# SPDX-FileCopyrightText: 2026, 2027 S.F. Cyris
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Packages of an online collection (Aminet here; scene.org shares the code)
 that hold nothing SoniqBoom plays, and the formats / archives that used to
