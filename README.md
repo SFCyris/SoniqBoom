@@ -21,6 +21,11 @@
 </p>
 
 <p align="center">
+  <strong><a href="https://sfcyris.github.io/SoniqWebBoom/">▶&nbsp; Try it in your browser</a></strong>
+  &nbsp;·&nbsp; a reduced web demo: internet radio, Modland and HVSC, nothing to install
+</p>
+
+<p align="center">
   <strong><a href="https://github.com/SFCyris/SoniqBoom/releases/latest/download/soniqboom-latest.zip">⬇&nbsp; Download the latest release</a></strong>
   &nbsp;·&nbsp; <a href="https://github.com/SFCyris/SoniqBoom/releases/latest">release notes</a>
   &nbsp;·&nbsp; <a href="https://sfcyris.github.io/SoniqBoom/manual/index.html">user guide</a>
